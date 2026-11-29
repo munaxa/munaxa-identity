@@ -34,7 +34,11 @@ Then they are back in Docs, signed in.
 ## Invite people from a product (School staff)
 
 A product may create a Munaxa account for a member of **its own** organisation, so a school can add
-a teacher without an operator. Off unless `IDENTITY_OIDC_ACCOUNT_INVITES=enabled`, which also needs
+a teacher without an operator. Off unless `IDENTITY_OIDC_ACCOUNT_INVITES=enabled` and the client is
+named in `IDENTITY_OIDC_INVITE_CLIENTS` (comma-separated). Startup refuses a named client that
+shares its organisation with any other client: an invited account is checked, and another product
+of that organisation (Docs with just-in-time provisioning) would accept it. Give such a school its
+own organisation first. Invitations also need
 `IDENTITY_OIDC_PROVIDER=enabled` and `IDENTITY_PASSWORD_RESET=enabled` with a working email
 transport (`password-recovery.md`): the invitation is a recovery link.
 
@@ -45,10 +49,12 @@ transport (`password-recovery.md`): the invitation is a recovery link.
 | Answer                                           | Meaning                                                                                                                                                 |
 | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `201 {"result":"invited","sub":…}`               | New account, random password nobody knows; email "You have been invited to Munaxa" with a link (`IDENTITY_OIDC_INVITE_TTL`, default 72h) to choose one. |
-| `200 {"result":"reinvited","sub":…}`             | Account exists but nobody has used a link yet: a new link is sent and the old one stops working.                                                        |
-| `200 {"result":"exists","sub":…}`                | The person already has a checked account. Nothing is changed or sent.                                                                                   |
+| `200 {"result":"reinvited","sub":…}`             | An account an invitation made, whose link nobody used yet: a new link is sent and the old one stops working.                                            |
+| `200 {"result":"exists"}`                        | Any other existing account (in use, or made by an operator). Nothing is changed or sent.                                                                |
 | `201`/`200 {"result":"company-sign-in","sub":…}` | The domain belongs to this organisation's enabled company sign-in: a password-less account bound at first company sign-in; no email.                    |
-| `200 {"result":"disabled","sub":…}`              | The account is disabled. Nothing is changed or sent.                                                                                                    |
+| `200 {"result":"disabled"}`                      | The account is disabled. Nothing is changed or sent.                                                                                                    |
+| `403 invitations_not_allowed`                    | The client is not in `IDENTITY_OIDC_INVITE_CLIENTS`.                                                                                                    |
+| `429 invited_recently`                           | One invitation per address per organisation every 10 minutes.                                                                                           |
 | `400 invalid_email`, `401 invalid_client`        | Not an email address; wrong or missing client credentials.                                                                                              |
 | `409 domain_belongs_to_another_organisation`     | Another organisation signs in with that domain. Nothing is created.                                                                                     |
 | `503 invitation_not_sent`                        | Recovery is unavailable or the email did not leave. A new account is kept and can be invited again.                                                     |

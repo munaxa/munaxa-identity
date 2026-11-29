@@ -6,8 +6,8 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { defaultPasswordHasher } from '@munaxa/crypto';
-import { toCorrelationId, type TenantId, type UserId } from '@munaxa/types';
+import { defaultPasswordHasher, sha256Hex } from '@munaxa/crypto';
+import { cacheKey, toCorrelationId, type TenantId, type UserId } from '@munaxa/types';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
@@ -47,6 +47,9 @@ const signingKey = generateKeyPairSync('ec', {
 const run = randomUUID().slice(0, 8);
 const org = { key: `invite-${run}`, id: randomUUID() as TenantId };
 const other = { key: `invite-other-${run}`, id: randomUUID() as TenantId };
+const third = { key: `invite-third-${run}`, id: randomUUID() as TenantId };
+const SIGN_IN_ONLY = 'docs-sign-in-only';
+const SIGN_IN_ONLY_SECRET = randomBytes(32).toString('base64url');
 const ISSUER = 'http://localhost:4001';
 const CLIENT = 'school-test';
 const SECRET = randomBytes(32).toString('base64url');
@@ -115,6 +118,13 @@ const mailsTo = async (address: string): Promise<{ subject: string; body: string
   return found;
 };
 
+/** Forget the one-invitation-per-window record, as if the window had passed. */
+const windowPassed = async (email: string, tenant: TenantId = org.id): Promise<void> => {
+  await security.cache.delete(
+    cacheKey('oidc', 'invite', sha256Hex(`${tenant}\n${email.trim().toLowerCase()}`)),
+  );
+};
+
 const linkIn = (body: string): URL => {
   const match = /(https?:\/\/\S+\/api\/auth\/password\/reset\?\S+)/.exec(body);
   if (match === null) throw new Error('no link in the invitation');
@@ -160,9 +170,10 @@ beforeAll(async () => {
     IDENTITY_SIGNING_PRIVATE_KEY: signingKey,
     CSRF_TRUSTED_ORIGINS: `http://localhost:3001,${ISSUER}`,
     IDENTITY_OIDC_PROVIDER: 'enabled',
-    IDENTITY_OIDC_CLIENTS: `${CLIENT}|${org.key}|https://school.example.test/callback;${OTHER_CLIENT}|${other.key}|https://other.example.test/callback`,
-    IDENTITY_OIDC_CLIENT_SECRETS: `${CLIENT}=${SECRET},${OTHER_CLIENT}=${OTHER_SECRET}`,
+    IDENTITY_OIDC_CLIENTS: `${CLIENT}|${org.key}|https://school.example.test/callback;${OTHER_CLIENT}|${other.key}|https://other.example.test/callback;${SIGN_IN_ONLY}|${third.key}|https://third.example.test/callback`,
+    IDENTITY_OIDC_CLIENT_SECRETS: `${CLIENT}=${SECRET},${OTHER_CLIENT}=${OTHER_SECRET},${SIGN_IN_ONLY}=${SIGN_IN_ONLY_SECRET}`,
     IDENTITY_OIDC_ACCOUNT_INVITES: 'enabled',
+    IDENTITY_OIDC_INVITE_CLIENTS: `${CLIENT},${OTHER_CLIENT}`,
     IDENTITY_EMAIL_TRANSPORT: 'outbox',
     IDENTITY_EMAIL_FROM: 'no-reply@example.test',
     IDENTITY_EMAIL_OUTBOX_DIR: outbox,
@@ -177,6 +188,7 @@ beforeAll(async () => {
   const owner = await ownerPool.connect();
   await createOrganisation(owner, org.key, org.id);
   await createOrganisation(owner, other.key, other.id);
+  await createOrganisation(owner, third.key, third.id);
   owner.release();
 
   // A company sign-in connection in each organisation, one domain each.
@@ -254,9 +266,10 @@ describe('inviting a new member', () => {
     expect((await account(email))?.email_verified_at).not.toBeNull();
 
     // Once the person has set their password, inviting again changes and sends nothing.
+    await windowPassed(email);
     const again = await invite(email.toLowerCase());
     expect(again.status).toBe(200);
-    expect(await again.json()).toEqual({ result: 'exists', sub: body.sub });
+    expect(await again.json()).toEqual({ result: 'exists' });
     expect(await mailsTo(email)).toHaveLength(1);
     expect((await signIn(email, NEW_PASSWORD)).ok).toBe(true);
   });
@@ -264,6 +277,9 @@ describe('inviting a new member', () => {
   it('sends the invitation again while it has not been used, revoking the first link', async () => {
     const email = `waiting-${run}@example.test`;
     const first = (await (await invite(email)).json()) as { sub: string };
+    const soon = await invite(email);
+    expect(soon.status).toBe(429);
+    await windowPassed(email);
     const second = await invite(email);
     expect(second.status).toBe(200);
     expect(await second.json()).toEqual({ result: 'reinvited', sub: first.sub });
@@ -283,8 +299,10 @@ describe('inviting a new member', () => {
     const email = `disabled-${run}@example.test`;
     const { sub } = (await (await invite(email)).json()) as { sub: string };
     await asOwner(org.id, `update identity_account set status = 'disabled' where id = $1`, [sub]);
+    await windowPassed(email);
     const response = await invite(email);
-    expect(await response.json()).toEqual({ result: 'disabled', sub });
+    expect(await response.json()).toEqual({ result: 'disabled' });
+    expect(sub).toEqual(expect.any(String));
     expect(await mailsTo(email)).toHaveLength(1);
   });
 
@@ -304,9 +322,30 @@ describe('inviting a new member', () => {
       [id, org.id, email, encoded, encoded.split('$')[1] ?? 'unknown'],
     );
     const response = await invite(email);
-    expect(await response.json()).toEqual({ result: 'exists', sub: id });
+    expect(await response.json()).toEqual({ result: 'exists' });
+    expect(id).toEqual(expect.any(String));
     expect(await mailsTo(email)).toHaveLength(0);
     expect((await signIn(email, password)).ok).toBe(true);
+  });
+});
+
+describe('accounts an invitation did not make', () => {
+  it('never sends a link to an operator-made account, even one whose address is unchecked', async () => {
+    const email = `operator-made-${run}@example.test`;
+    const encoded = await defaultPasswordHasher.hash(`Operator-set-${randomUUID()}`);
+    await asOwner(
+      org.id,
+      `insert into identity_account
+         (id, tenant_id, identifier, identifier_normalized, password_hash, password_algorithm,
+          password_updated_at, status, token_version, mfa_enrolled, must_change_password,
+          identity_source, created_by, created_at, updated_at, version)
+       values ($1, $2, $3, $3, $4, $5, now(), 'active', 1, false, false, 'local',
+               'operator:TEST-1', now(), now(), 1)`,
+      [randomUUID(), org.id, email, encoded, encoded.split('$')[1] ?? 'unknown'],
+    );
+    const response = await invite(email);
+    expect(await response.json()).toEqual({ result: 'exists' });
+    expect(await mailsTo(email)).toHaveLength(0);
   });
 });
 
@@ -323,8 +362,9 @@ describe('company sign-in', () => {
     expect(row?.identity_provider_id).not.toBeNull();
     expect(await mailsTo(email)).toHaveLength(0);
 
+    await windowPassed(email);
     const again = await invite(email);
-    expect(await again.json()).toEqual({ result: 'company-sign-in', sub: body.sub });
+    expect(await again.json()).toEqual({ result: 'company-sign-in' });
   });
 
   it('refuses an address on a domain another organisation signs in with', async () => {
@@ -358,6 +398,13 @@ describe('who may invite', () => {
     });
     expect(bare.status).toBe(401);
     expect(await account(email)).toBeUndefined();
+  });
+
+  it('refuses a client that is not allowed to invite, and creates nothing', async () => {
+    const email = `not-allowed-${run}@example.test`;
+    const response = await invite(email, { id: SIGN_IN_ONLY, secret: SIGN_IN_ONLY_SECRET });
+    expect(response.status).toBe(403);
+    expect(await account(email, third.id)).toBeUndefined();
   });
 
   it('refuses something that is not an email address', async () => {
