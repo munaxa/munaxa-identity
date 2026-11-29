@@ -24,6 +24,7 @@ import { createLogger } from './observability/logger.js';
 import { RequestLogMiddleware } from './observability/request-log.middleware.js';
 import { EdgeMiddleware } from './security/edge.middleware.js';
 import { OidcProviderController } from './oidc/oidc-provider.controller.js';
+import { OidcAccountsService } from './oidc/oidc-accounts.service.js';
 import { OidcProviderService } from './oidc/oidc-provider.service.js';
 import { SsoController } from './sso/sso.controller.js';
 import { SsoService } from './sso/sso.service.js';
@@ -55,6 +56,7 @@ import { ENVIRONMENT, LOGGER, SECURITY_STACK } from './tokens.js';
     AccountSessionsService,
     SsoService,
     OidcProviderService,
+    OidcAccountsService,
     EdgeMiddleware,
     RequestLogMiddleware,
     { provide: ENVIRONMENT, useFactory: (): IdentityEnvironment => loadEnvironment() },

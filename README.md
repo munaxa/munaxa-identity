@@ -107,7 +107,9 @@ Stated here rather than discovered later.
 - **Password reset is implemented but cannot be enabled in production yet.** There is no
   production email transport, so production requires `IDENTITY_PASSWORD_RESET=disabled`
   ([password recovery](./docs/runbooks/password-recovery.md)).
-- **There is no administration API.** Operator recovery (lost MFA device, account disable,
+- **There is no administration API.** A product can invite members of its own organisation
+  (`POST /api/auth/oidc/accounts`, off by default, [runbook](./docs/runbooks/oidc-provider.md)), but
+  nothing else about an account is managed over HTTP. Operator recovery (lost MFA device, account disable,
   enforcement roll-out, key re-encryption) is one-off commands: ADR-0006.
 - **Company sign-in (Microsoft 365, Google Workspace) is off by default** and needs pre-created
   accounts: no account is created by signing in, and there is no self-service connection setup or

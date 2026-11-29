@@ -266,20 +266,22 @@ export class OidcProviderService {
     return back({ code });
   }
 
-  // -----------------------------------------------------------------------------------------------
-  // Token
-  // -----------------------------------------------------------------------------------------------
-
-  public async token(
+  /**
+   * Authenticate a configured client by its id and secret (`client_secret_basic` or
+   * `client_secret_post`). Shared by the token endpoint and the account invitation endpoint, so
+   * both refuse exactly the same requests.
+   */
+  public authenticateClient(
     body: Readonly<Record<string, unknown>>,
     authorization: string | undefined,
     context: OidcRequestContext,
-  ): Promise<TokenOutcome> {
+  ):
+    | { readonly ok: true; readonly client: OidcClient }
+    | { readonly ok: false; readonly status: 400 | 401; readonly error: string } {
     const field = (name: string): string | undefined =>
       typeof body[name] === 'string' ? (body[name] as string) : undefined;
 
-    // Client authentication first, and for every grant: client_secret_basic or client_secret_post,
-    // never both, never neither.
+    // client_secret_basic or client_secret_post, never both, never neither.
     let clientId = field('client_id');
     let secret = field('client_secret');
     if (authorization !== undefined && authorization.startsWith('Basic ')) {
@@ -312,6 +314,25 @@ export class OidcProviderService {
       this.log('warn', 'oidc.token.client_refused', context, {});
       return { ok: false, status: 401, error: 'invalid_client' };
     }
+    return { ok: true, client };
+  }
+
+  // -----------------------------------------------------------------------------------------------
+  // Token
+  // -----------------------------------------------------------------------------------------------
+
+  public async token(
+    body: Readonly<Record<string, unknown>>,
+    authorization: string | undefined,
+    context: OidcRequestContext,
+  ): Promise<TokenOutcome> {
+    const field = (name: string): string | undefined =>
+      typeof body[name] === 'string' ? (body[name] as string) : undefined;
+
+    // Client authentication first, and for every grant.
+    const authenticated = this.authenticateClient(body, authorization, context);
+    if (!authenticated.ok) return authenticated;
+    const client = authenticated.client;
 
     if (field('grant_type') !== 'authorization_code') {
       return { ok: false, status: 400, error: 'unsupported_grant_type' };

@@ -15,6 +15,7 @@ import { randomUUID } from 'node:crypto';
 import { SESSION_COOKIE } from '../auth/cookies.js';
 import { withPageCsp } from '../ui/layout.js';
 import { oidcErrorPage } from '../ui/oidc-error.page.js';
+import { OidcAccountsService } from './oidc-accounts.service.js';
 import {
   OidcProviderService,
   type AuthorizeQuery,
@@ -28,12 +29,17 @@ import {
  *     GET  /api/auth/oidc/jwks                               the public signing key
  *     GET  /api/auth/oidc/authorize                          browser: sign in, then back with a code
  *     POST /api/auth/oidc/token                              client: the code for an id token
+ *     POST /api/auth/oidc/accounts                           client: invite a member of its organisation
  *
- * All four answer 404 unless `IDENTITY_OIDC_PROVIDER=enabled`.
+ * All five answer 404 unless `IDENTITY_OIDC_PROVIDER=enabled`; `accounts` also needs
+ * `IDENTITY_OIDC_ACCOUNT_INVITES=enabled` (`OidcAccountsService`).
  */
 @Controller('auth/oidc')
 export class OidcProviderController {
-  public constructor(private readonly oidc: OidcProviderService) {}
+  public constructor(
+    private readonly oidc: OidcProviderService,
+    private readonly accounts: OidcAccountsService,
+  ) {}
 
   @Get('.well-known/openid-configuration')
   public discovery(@Res() response: Response): void {
@@ -105,6 +111,24 @@ export class OidcProviderController {
     response.setHeader('cache-control', 'no-store').setHeader('pragma', 'no-cache');
     if (outcome.ok) {
       response.status(200).json(outcome.body);
+      return;
+    }
+    if (outcome.status === 401) response.setHeader('www-authenticate', 'Basic realm="identity"');
+    response.status(outcome.status).json({ error: outcome.error });
+  }
+
+  @Post('accounts')
+  public async invite(
+    @Body() body: Record<string, unknown>,
+    @Headers('authorization') authorization: string | undefined,
+    @Req() request: Request,
+    @Res() response: Response,
+  ): Promise<void> {
+    if (!this.accounts.enabled) throw new NotFoundException();
+    const outcome = await this.accounts.invite(body ?? {}, authorization, contextOf(request));
+    response.setHeader('cache-control', 'no-store');
+    if (outcome.ok) {
+      response.status(outcome.status).json(outcome.body);
       return;
     }
     if (outcome.status === 401) response.setHeader('www-authenticate', 'Basic realm="identity"');

@@ -32,6 +32,15 @@ export const OIDC_PROVIDER_FIELDS = {
   IDENTITY_OIDC_CODE_TTL: duration({ default: 60 * 1_000 }),
   /** The id token's lifetime. It is redeemed at once by the product, never kept. */
   IDENTITY_OIDC_ID_TOKEN_TTL: duration({ default: 5 * 60 * 1_000 }),
+  /**
+   * Whether a client may invite people into its own organisation (`POST /api/auth/oidc/accounts`):
+   * a school adding a teacher creates that teacher's Munaxa account and emails them a link to choose
+   * a password. Off by default. Needs password recovery on, because the invitation is a recovery
+   * link with a longer life and its own wording, and using it is what marks the address checked.
+   */
+  IDENTITY_OIDC_ACCOUNT_INVITES: oneOf(['enabled', 'disabled'] as const, { default: 'disabled' }),
+  /** How long an invitation link stays usable. Default 72 hours, between 1 hour and 7 days. */
+  IDENTITY_OIDC_INVITE_TTL: duration({ default: 72 * 60 * 60 * 1_000 }),
 };
 
 export interface OidcClient {
@@ -145,6 +154,9 @@ interface OidcView {
   readonly IDENTITY_OIDC_CLIENT_SECRETS: string;
   readonly IDENTITY_OIDC_CODE_TTL: number;
   readonly IDENTITY_OIDC_ID_TOKEN_TTL: number;
+  readonly IDENTITY_OIDC_ACCOUNT_INVITES: 'enabled' | 'disabled';
+  readonly IDENTITY_OIDC_INVITE_TTL: number;
+  readonly IDENTITY_PASSWORD_RESET: 'enabled' | 'disabled';
 }
 
 export const oidcProviderIssues = (resolved: OidcView): { key: string; problem: string }[] => {
@@ -157,6 +169,27 @@ export const oidcProviderIssues = (resolved: OidcView): { key: string; problem: 
     resolved.IDENTITY_OIDC_ID_TOKEN_TTL > 3_600_000
   ) {
     issues.push({ key: 'IDENTITY_OIDC_ID_TOKEN_TTL', problem: 'must be between 1m and 1h.' });
+  }
+  if (
+    resolved.IDENTITY_OIDC_INVITE_TTL < 60 * 60 * 1_000 ||
+    resolved.IDENTITY_OIDC_INVITE_TTL > 7 * 24 * 60 * 60 * 1_000
+  ) {
+    issues.push({ key: 'IDENTITY_OIDC_INVITE_TTL', problem: 'must be between 1h and 7d.' });
+  }
+  if (resolved.IDENTITY_OIDC_ACCOUNT_INVITES === 'enabled') {
+    if (resolved.IDENTITY_OIDC_PROVIDER !== 'enabled') {
+      issues.push({
+        key: 'IDENTITY_OIDC_ACCOUNT_INVITES',
+        problem: 'needs IDENTITY_OIDC_PROVIDER=enabled: invitations come from OIDC clients.',
+      });
+    }
+    if (resolved.IDENTITY_PASSWORD_RESET !== 'enabled') {
+      issues.push({
+        key: 'IDENTITY_OIDC_ACCOUNT_INVITES',
+        problem:
+          'needs IDENTITY_PASSWORD_RESET=enabled: an invitation is a link to the password page.',
+      });
+    }
   }
   if (resolved.IDENTITY_OIDC_PROVIDER === 'disabled') return issues;
 

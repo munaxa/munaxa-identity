@@ -73,6 +73,8 @@ export interface PasswordRecoveryOptions {
   readonly enabled: boolean;
   readonly resetUrl: string;
   readonly ttl: number;
+  /** Lifetime of an invitation link (`invite`). Defaults to 72 hours. */
+  readonly inviteTtl?: number;
   readonly from: string;
   readonly pepper: string;
   readonly productName?: string;
@@ -93,6 +95,9 @@ export type RequestOutcome =
   | { readonly kind: 'rate-limited'; readonly retryAfterSeconds: number }
   | { readonly kind: 'unavailable' }
   | { readonly kind: 'disabled' };
+
+/** What `invite` did. `sent` is the only outcome in which a link exists. */
+export type InviteOutcome = 'sent' | 'no-account' | 'unavailable' | 'delivery-failed';
 
 export type CompleteOutcome =
   | { readonly kind: 'completed' }
@@ -384,6 +389,71 @@ export class PasswordRecovery {
     return { kind: 'completed' };
   }
 
+  /**
+   * Email an invitation: a recovery link for an account somebody else created, with the
+   * invitation's longer lifetime and its own wording. Using it is what sets the person's first
+   * password and marks the address checked, exactly as `complete` does for any link.
+   *
+   * Unlike `request` this is not anonymous: the caller is an authenticated OIDC client inviting
+   * into its own organisation, so it runs inline and reports what happened. A link whose email did
+   * not leave is revoked at once, as in `#process`. Any earlier link for the account is revoked by
+   * Platform before the new one is issued.
+   */
+  public async invite(input: {
+    readonly tenantId: TenantId;
+    readonly organisation: string;
+    readonly identifier: string;
+    readonly invitedBy: string;
+    readonly correlationId: CorrelationId;
+  }): Promise<InviteOutcome> {
+    if (this.availability !== 'available') return 'unavailable';
+    const options = this.#options;
+    let recipient: UserId | undefined;
+    const service = new PasswordResetService({
+      store: options.store,
+      directory: options.directory,
+      hasher: options.hasher,
+      policy: options.policy,
+      ttl: options.inviteTtl ?? 72 * 60 * 60 * 1_000,
+      pepper: options.pepper,
+      deliver: async (delivery) => {
+        recipient = delivery.userId;
+        await this.#deliverInvitation(input.organisation, delivery);
+      },
+      onReset: (tenantId, userId) => options.revokeCredentials(tenantId, userId),
+    });
+    try {
+      await service.request(input.tenantId, input.identifier);
+    } catch (error) {
+      if (recipient !== undefined) {
+        await service.revokeAll(input.tenantId, recipient).catch(() => 0);
+        await this.#audit(
+          input.tenantId,
+          input.correlationId,
+          'auth.password.reset.requested',
+          'failure',
+          recipient,
+          { reason: 'delivery-failed', kind: 'invitation', invitedBy: input.invitedBy },
+        );
+      }
+      this.#log('error', 'auth.invitation.delivery_failed', {
+        correlationId: input.correlationId,
+        error: (error as Error).name,
+      });
+      return 'delivery-failed';
+    }
+    if (recipient === undefined) return 'no-account';
+    await this.#audit(
+      input.tenantId,
+      input.correlationId,
+      'auth.password.reset.requested',
+      'success',
+      recipient,
+      { kind: 'invitation', invitedBy: input.invitedBy },
+    );
+    return 'sent';
+  }
+
   /** Revoke outstanding links after a password change by any other route. Joins a unit of work. */
   public revokeOutstanding(tenantId: TenantId, userId: UserId): Promise<number> {
     return this.#reset.revokeAll(tenantId, userId);
@@ -499,6 +569,43 @@ export class PasswordRecovery {
         ? {}
         : { retryDelayMs: this.#options.retryDelayMs }),
     });
+  }
+
+  async #deliverInvitation(organisation: string, input: DeliverResetInput): Promise<void> {
+    const transport = this.#options.transport;
+    if (transport === undefined) throw new Error('no delivery transport');
+    if (!EMAIL.test(input.identifier)) throw new Error('identifier is not an email address');
+
+    const link = new URL(this.#options.resetUrl);
+    link.searchParams.set('org', organisation);
+    link.searchParams.set('token', input.token);
+    const days = Math.max(1, Math.round((input.expiresAt - Date.now()) / 86_400_000));
+    const product = this.#options.productName ?? 'Munaxa';
+    // Fixed wording: nothing the inviting person or product typed reaches the message. `invitedBy`
+    // (a configured client id) goes to the audit trail only.
+    await sendEmail(
+      transport,
+      {
+        id: prefixedId('mail'),
+        tenantId: input.tenantId,
+        channel: 'email',
+        recipient: { userId: input.userId, email: input.identifier },
+        subject: `You have been invited to ${product}`,
+        body:
+          `Your school or organisation has made a ${product} account for you. Use this link within ${String(days)} ` +
+          `day${days === 1 ? '' : 's'} to choose your password: ${link.toString()}\n\n` +
+          'Then sign in with this email address and that password. If you were not expecting this, ' +
+          'you can ignore this message.',
+        templateId: 'security.account-invitation',
+        priority: 'critical',
+        metadata: { from: this.#options.from },
+      },
+      {
+        ...(this.#options.retryDelayMs === undefined
+          ? {}
+          : { retryDelayMs: this.#options.retryDelayMs }),
+      },
+    );
   }
 
   async #notifyChanged(

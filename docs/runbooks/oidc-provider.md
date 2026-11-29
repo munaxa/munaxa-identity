@@ -31,6 +31,37 @@ Then they are back in Docs, signed in.
    created in Docs with their roles first; the first sign-in links them by email). Enable the
    tenant setting `feature.federation`. The Docs outbound allow-list must include the identity host.
 
+## Invite people from a product (School staff)
+
+A product may create a Munaxa account for a member of **its own** organisation, so a school can add
+a teacher without an operator. Off unless `IDENTITY_OIDC_ACCOUNT_INVITES=enabled`, which also needs
+`IDENTITY_OIDC_PROVIDER=enabled` and `IDENTITY_PASSWORD_RESET=enabled` with a working email
+transport (`password-recovery.md`): the invitation is a recovery link.
+
+    POST /api/auth/oidc/accounts
+    Authorization: Basic base64(client_id:client_secret)     (or client_id/client_secret in the body)
+    {"email": "teacher@school.example"}
+
+| Answer                                           | Meaning                                                                                                                                                 |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `201 {"result":"invited","sub":…}`               | New account, random password nobody knows; email "You have been invited to Munaxa" with a link (`IDENTITY_OIDC_INVITE_TTL`, default 72h) to choose one. |
+| `200 {"result":"reinvited","sub":…}`             | Account exists but nobody has used a link yet: a new link is sent and the old one stops working.                                                        |
+| `200 {"result":"exists","sub":…}`                | The person already has a checked account. Nothing is changed or sent.                                                                                   |
+| `201`/`200 {"result":"company-sign-in","sub":…}` | The domain belongs to this organisation's enabled company sign-in: a password-less account bound at first company sign-in; no email.                    |
+| `200 {"result":"disabled","sub":…}`              | The account is disabled. Nothing is changed or sent.                                                                                                    |
+| `400 invalid_email`, `401 invalid_client`        | Not an email address; wrong or missing client credentials.                                                                                              |
+| `409 domain_belongs_to_another_organisation`     | Another organisation signs in with that domain. Nothing is created.                                                                                     |
+| `503 invitation_not_sent`                        | Recovery is unavailable or the email did not leave. A new account is kept and can be invited again.                                                     |
+
+The organisation is always the client's own (`IDENTITY_OIDC_CLIENTS`), no role is granted (the
+product decides what the person may do), and no existing password, status or binding is changed.
+Using the link sets the password and marks the address checked, so the person's id token carries
+`email_verified: true`. Counted per address with the token and company sign-in routes (`SSO_ROUTES`,
+`apps/api/src/security/auth-edge-limits.ts`). Logs
+`oidc.accounts.invite` (with `result`), `oidc.accounts.invite_not_sent`,
+`oidc.accounts.domain_elsewhere`; audit `auth.password.reset.requested` with
+`kind: invitation`, or `auth.provider.linked` for a company sign-in account.
+
 ## Failures
 
 | Symptom                                     | Cause                                                                       |

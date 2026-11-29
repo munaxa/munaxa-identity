@@ -295,6 +295,7 @@ export const buildSecurityStack = async (
     enabled: environment.IDENTITY_PASSWORD_RESET === 'enabled',
     resetUrl: environment.IDENTITY_PASSWORD_RESET_URL.trim(),
     ttl: environment.IDENTITY_PASSWORD_RESET_TTL,
+    inviteTtl: environment.IDENTITY_OIDC_INVITE_TTL,
     from: environment.IDENTITY_EMAIL_FROM,
     // The same pepper as refresh tokens: a stolen table cannot be used to look a link up without it.
     pepper: environment.MUNAXA_SIGNING_SECRET,
