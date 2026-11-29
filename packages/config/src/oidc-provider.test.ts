@@ -146,12 +146,44 @@ describe('account invitations: configuration', () => {
       refusal({
         ...clients(),
         IDENTITY_OIDC_ACCOUNT_INVITES: 'enabled',
+        IDENTITY_OIDC_INVITE_CLIENTS: 'school-acme',
         IDENTITY_PASSWORD_RESET: 'disabled',
       }),
     ).toContain('IDENTITY_OIDC_ACCOUNT_INVITES: needs IDENTITY_PASSWORD_RESET=enabled');
     expect(
-      loadEnvironment({ ...clients(), IDENTITY_OIDC_ACCOUNT_INVITES: 'enabled' }),
+      loadEnvironment({
+        ...clients(),
+        IDENTITY_OIDC_ACCOUNT_INVITES: 'enabled',
+        IDENTITY_OIDC_INVITE_CLIENTS: 'school-acme',
+      }),
     ).toBeDefined();
+  });
+
+  it('needs the inviting clients named, each a configured client', () => {
+    expect(refusal({ ...clients(), IDENTITY_OIDC_ACCOUNT_INVITES: 'enabled' })).toContain(
+      'IDENTITY_OIDC_INVITE_CLIENTS: is empty',
+    );
+    expect(
+      refusal({
+        ...clients(),
+        IDENTITY_OIDC_ACCOUNT_INVITES: 'enabled',
+        IDENTITY_OIDC_INVITE_CLIENTS: 'school-other',
+      }),
+    ).toContain('school-other is not a configured client');
+  });
+
+  it('refuses an inviting client that shares its organisation with another client', () => {
+    const shared = enabled(
+      `school-acme|acme|${REDIRECT};docs-acme|acme|${REDIRECT}`,
+      `school-acme=${secret()},docs-acme=${secret()}`,
+    );
+    expect(
+      refusal({
+        ...shared,
+        IDENTITY_OIDC_ACCOUNT_INVITES: 'enabled',
+        IDENTITY_OIDC_INVITE_CLIENTS: 'school-acme',
+      }),
+    ).toContain('school-acme shares organisation acme with docs-acme');
   });
 
   it('keeps the link between an hour and a week', () => {

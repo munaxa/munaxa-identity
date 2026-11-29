@@ -1,10 +1,10 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { randomBytes, randomUUID } from 'node:crypto';
 
-import type { IdentityEnvironment } from '@identity/config';
+import { inviteClientIds, type IdentityEnvironment } from '@identity/config';
 import { anonymousAuditEvent } from '@munaxa/audit';
-import { defaultPasswordHasher } from '@munaxa/crypto';
-import { toCorrelationId, type TenantId, type UserId } from '@munaxa/types';
+import { defaultPasswordHasher, sha256Hex } from '@munaxa/crypto';
+import { cacheKey, toCorrelationId, type TenantId, type UserId } from '@munaxa/types';
 import type { Logger } from 'pino';
 
 import { PrismaService } from '../persistence/prisma.service.js';
@@ -49,9 +49,17 @@ export type AccountInviteOutcome =
   | {
       readonly ok: true;
       readonly status: 200 | 201;
-      readonly body: { readonly result: InviteResult; readonly sub: string };
+      /** `sub` only for an account this request created or invited. */
+      readonly body: { readonly result: InviteResult; readonly sub?: string };
     }
-  | { readonly ok: false; readonly status: 400 | 401 | 409 | 503; readonly error: string };
+  | {
+      readonly ok: false;
+      readonly status: 400 | 401 | 403 | 409 | 429 | 503;
+      readonly error: string;
+    };
+
+/** One invitation per address and organisation in this window, whatever the outcome. */
+const INVITE_INTERVAL_MS = 10 * 60 * 1_000;
 
 /** Same shape the rest of Identity accepts for an email identifier, bounded. */
 const EMAIL = /^[^\s@<>"]{1,64}@[^\s@<>"]+\.[^\s@<>"]+$/;
@@ -59,6 +67,7 @@ const EMAIL = /^[^\s@<>"]{1,64}@[^\s@<>"]+\.[^\s@<>"]+$/;
 @Injectable()
 export class OidcAccountsService {
   private readonly sso: SsoDirectory;
+  private readonly inviters: ReadonlySet<string>;
 
   public constructor(
     @Inject(SECURITY_STACK) private readonly security: SecurityStack,
@@ -68,6 +77,8 @@ export class OidcAccountsService {
     private readonly oidc: OidcProviderService,
   ) {
     this.sso = new SsoDirectory(prisma);
+    // Startup refused a listed client that shares its organisation (`oidcProviderIssues`).
+    this.inviters = new Set(inviteClientIds(environment.IDENTITY_OIDC_INVITE_CLIENTS));
   }
 
   public get enabled(): boolean {
@@ -82,6 +93,10 @@ export class OidcAccountsService {
     const authenticated = this.oidc.authenticateClient(body, authorization, context);
     if (!authenticated.ok) return authenticated;
     const client = authenticated.client;
+    if (!this.inviters.has(client.clientId)) {
+      this.log('warn', 'oidc.accounts.client_not_allowed', context, { client: client.clientId });
+      return { ok: false, status: 403, error: 'invitations_not_allowed' };
+    }
 
     const raw = typeof body['email'] === 'string' ? body['email'] : '';
     const identifier = raw.trim();
@@ -99,6 +114,15 @@ export class OidcAccountsService {
     }
     const correlationId = toCorrelationId(context.correlationId);
 
+    // At most one invitation per address per organisation per window: no mailbox flooding through
+    // a product's resend button, and no guessing at scale. Counted before anything is looked up.
+    const first = await this.security.cache.setIfAbsent(
+      cacheKey('oidc', 'invite', sha256Hex(`${tenantId}\n${email}`)),
+      1,
+      { ttl: INVITE_INTERVAL_MS },
+    );
+    if (!first) return { ok: false, status: 429, error: 'invited_recently' };
+
     // An existing account is reported, never changed.
     const existing = await this.prisma.withTenant(tenantId, (tx) =>
       tx.identityAccount.findFirst({
@@ -109,18 +133,28 @@ export class OidcAccountsService {
           identitySource: true,
           passwordHash: true,
           emailVerifiedAt: true,
+          createdBy: true,
+          passwordUpdatedAt: true,
+          createdAt: true,
         },
       }),
     );
     if (existing !== null) {
-      const sub = existing.id;
-      if (existing.status !== 'active') return this.done(200, 'disabled', sub, client, context);
+      if (existing.status !== 'active')
+        return this.done(200, 'disabled', undefined, client, context);
       if (existing.identitySource === 'federated') {
-        return this.done(200, 'company-sign-in', sub, client, context);
+        return this.done(200, 'company-sign-in', undefined, client, context);
       }
-      if (existing.emailVerifiedAt !== null || existing.passwordHash === null) {
-        return this.done(200, 'exists', sub, client, context);
-      }
+      // Invited again only when an invitation made it and nobody has set a password since: an
+      // account an operator made, or one in use, is never sent a link from here.
+      const unused =
+        existing.createdBy?.startsWith('oidc-client:') === true &&
+        existing.emailVerifiedAt === null &&
+        existing.passwordHash !== null &&
+        (existing.passwordUpdatedAt === null ||
+          existing.passwordUpdatedAt.getTime() <= existing.createdAt.getTime() + 60_000);
+      if (!unused) return this.done(200, 'exists', undefined, client, context);
+      const sub = existing.id;
       const sent = await this.security.recovery.invite({
         tenantId,
         organisation: client.organisation,
@@ -140,23 +174,26 @@ export class OidcAccountsService {
         return { ok: false, status: 409, error: 'domain_belongs_to_another_organisation' };
       }
       const id = randomUUID() as UserId;
-      await this.prisma.withTenant(tenantId, (tx) =>
-        tx.identityAccount.create({
-          data: {
-            id,
-            tenantId,
-            identifier,
-            identifierNormalized: email,
-            passwordHash: null,
-            status: 'active',
-            identitySource: 'federated',
-            identityProviderId: connection.id,
-            externalId: null,
-            createdBy: `oidc-client:${client.clientId}`,
-            updatedBy: `oidc-client:${client.clientId}`,
-          },
-        }),
+      const made = await this.createOnce(() =>
+        this.prisma.withTenant(tenantId, (tx) =>
+          tx.identityAccount.create({
+            data: {
+              id,
+              tenantId,
+              identifier,
+              identifierNormalized: email,
+              passwordHash: null,
+              status: 'active',
+              identitySource: 'federated',
+              identityProviderId: connection.id,
+              externalId: null,
+              createdBy: `oidc-client:${client.clientId}`,
+              updatedBy: `oidc-client:${client.clientId}`,
+            },
+          }),
+        ),
       );
+      if (!made) return { ok: false, status: 409, error: 'try_again' };
       await this.audit(tenantId, context, id, 'auth.provider.linked', {
         kind: 'invitation',
         invitedBy: client.clientId,
@@ -173,8 +210,8 @@ export class OidcAccountsService {
     // A password nobody knows, never shown or stored anywhere but as this hash: the account cannot
     // sign in until its owner chooses a password through the invitation.
     const unusable = await defaultPasswordHasher.hash(randomBytes(48).toString('base64url'));
-    try {
-      await this.prisma.withTenant(tenantId, (tx) =>
+    const created = await this.createOnce(() =>
+      this.prisma.withTenant(tenantId, (tx) =>
         tx.identityAccount.create({
           data: {
             id,
@@ -189,14 +226,9 @@ export class OidcAccountsService {
             updatedBy: `oidc-client:${client.clientId}`,
           },
         }),
-      );
-    } catch (error) {
-      // Two invitations for one address at once: the other one made the account.
-      if ((error as { code?: string }).code === 'P2002') {
-        return { ok: false, status: 409, error: 'try_again' };
-      }
-      throw error;
-    }
+      ),
+    );
+    if (!created) return { ok: false, status: 409, error: 'try_again' };
     const sent = await this.security.recovery.invite({
       tenantId,
       organisation: client.organisation,
@@ -211,15 +243,26 @@ export class OidcAccountsService {
     return this.done(201, 'invited', id, client, context);
   }
 
+  /** Run a create; `false` when another request made the same account first (unique key). */
+  private async createOnce(create: () => Promise<unknown>): Promise<boolean> {
+    try {
+      await create();
+      return true;
+    } catch (error) {
+      if ((error as { code?: string }).code === 'P2002') return false;
+      throw error;
+    }
+  }
+
   private done(
     status: 200 | 201,
     result: InviteResult,
-    sub: string,
+    sub: string | undefined,
     client: { readonly clientId: string },
     context: OidcRequestContext,
   ): AccountInviteOutcome {
     this.log('info', 'oidc.accounts.invite', context, { client: client.clientId, result });
-    return { ok: true, status, body: { result, sub } };
+    return { ok: true, status, body: sub === undefined ? { result } : { result, sub } };
   }
 
   private undelivered(

@@ -41,7 +41,21 @@ export const OIDC_PROVIDER_FIELDS = {
   IDENTITY_OIDC_ACCOUNT_INVITES: oneOf(['enabled', 'disabled'] as const, { default: 'disabled' }),
   /** How long an invitation link stays usable. Default 72 hours, between 1 hour and 7 days. */
   IDENTITY_OIDC_INVITE_TTL: duration({ default: 72 * 60 * 60 * 1_000 }),
+  /**
+   * The clients that may invite (comma-separated client ids). Empty: none may. A listed client must
+   * be the only client of its organisation, because an invitation creates a checked account the
+   * whole organisation trusts: a school must not be able to make accounts another product (Docs,
+   * with just-in-time provisioning) accepts.
+   */
+  IDENTITY_OIDC_INVITE_CLIENTS: string({ default: '', minLength: 0 }),
 };
+
+/** The client ids `IDENTITY_OIDC_INVITE_CLIENTS` names. */
+export const inviteClientIds = (value: string): string[] =>
+  value
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter((entry) => entry !== '');
 
 export interface OidcClient {
   readonly clientId: string;
@@ -156,6 +170,7 @@ interface OidcView {
   readonly IDENTITY_OIDC_ID_TOKEN_TTL: number;
   readonly IDENTITY_OIDC_ACCOUNT_INVITES: 'enabled' | 'disabled';
   readonly IDENTITY_OIDC_INVITE_TTL: number;
+  readonly IDENTITY_OIDC_INVITE_CLIENTS: string;
   readonly IDENTITY_PASSWORD_RESET: 'enabled' | 'disabled';
 }
 
@@ -244,6 +259,35 @@ export const oidcProviderIssues = (resolved: OidcView): { key: string; problem: 
       key: 'IDENTITY_OIDC_CLIENT_SECRETS',
       problem: 'two clients share a secret. Each must be its own.',
     });
+  }
+  const inviters = inviteClientIds(resolved.IDENTITY_OIDC_INVITE_CLIENTS);
+  if (resolved.IDENTITY_OIDC_ACCOUNT_INVITES === 'enabled' && inviters.length === 0) {
+    issues.push({
+      key: 'IDENTITY_OIDC_INVITE_CLIENTS',
+      problem:
+        'is empty while IDENTITY_OIDC_ACCOUNT_INVITES=enabled. Name the clients that may invite.',
+    });
+  }
+  for (const id of inviters) {
+    const client = clients.find((candidate) => candidate.clientId === id);
+    if (client === undefined) {
+      issues.push({
+        key: 'IDENTITY_OIDC_INVITE_CLIENTS',
+        problem: `${id} is not a configured client.`,
+      });
+      continue;
+    }
+    const sharing = clients.filter(
+      (other) => other.clientId !== id && other.organisation === client.organisation,
+    );
+    if (sharing.length > 0) {
+      issues.push({
+        key: 'IDENTITY_OIDC_INVITE_CLIENTS',
+        problem:
+          `${id} shares organisation ${client.organisation} with ` +
+          `${sharing.map((other) => other.clientId).join(', ')}: an inviting client must be the only client of its organisation.`,
+      });
+    }
   }
   return issues;
 };
