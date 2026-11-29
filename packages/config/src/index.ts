@@ -14,4 +14,10 @@ export {
 export { parseMfaKeys, reusesSecret, type MfaKeyEntry, type ParsedMfaKeys } from './mfa-keys.js';
 export { isLoopbackHost, redactRedisUrl, redisUrlIssues } from './redis-url.js';
 export { MAX_SSO_FLOW_TTL } from './sso.js';
-export { inviteClientIds, parseOidcClients, type OidcClient } from './oidc-provider.js';
+export {
+  ANY_ORGANISATION,
+  inviteClientIds,
+  parseOidcClients,
+  servesManyOrganisations,
+  type OidcClient,
+} from './oidc-provider.js';

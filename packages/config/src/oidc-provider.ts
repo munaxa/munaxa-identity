@@ -22,6 +22,18 @@ import { reusesSecret } from './mfa-keys.js';
  *
  * The secrets are a mounted secret (`IDENTITY_OIDC_CLIENT_SECRETS_FILE` or an ECS secret
  * reference), compared in constant time, and never logged.
+ *
+ * **Multi-organisation clients** (walkthrough H-1, 29 Nov 2026). A client whose organisation is `*`
+ * is one product deployment serving many customers, each in **its own** organisation:
+ *
+ *     IDENTITY_OIDC_CLIENTS          school-nonprod|*|https://school.example/api/v1/auth/identity/callback
+ *
+ * Which organisations it serves is data (`identity_oidc_client_organisation`), not configuration,
+ * so a new school needs no change here and no restart. Every request names the organisation
+ * (`organization` on authorize, `organisation` on an invitation) and is refused unless that client
+ * serves it. An organisation is served by at most one such client, and a client listed in
+ * `IDENTITY_OIDC_ORGANISATION_CLIENTS` may create new organisations for itself
+ * (`POST /api/auth/oidc/organisations`), never take over an existing one.
  */
 export const OIDC_PROVIDER_FIELDS = {
   /** Whether Identity answers as an OIDC provider at all. `disabled` answers the routes with 404. */
@@ -48,9 +60,22 @@ export const OIDC_PROVIDER_FIELDS = {
    * with just-in-time provisioning) accepts.
    */
   IDENTITY_OIDC_INVITE_CLIENTS: string({ default: '', minLength: 0 }),
+  /**
+   * The multi-organisation clients (organisation `*`) that may create a new organisation for
+   * themselves (comma-separated client ids): how Munaxa Control's "New school" gives a school its
+   * own Identity organisation without an operator. Empty (the default): none may.
+   */
+  IDENTITY_OIDC_ORGANISATION_CLIENTS: string({ default: '', minLength: 0 }),
 };
 
-/** The client ids `IDENTITY_OIDC_INVITE_CLIENTS` names. */
+/** The organisation of a multi-organisation client: the ones it serves are data. */
+export const ANY_ORGANISATION = '*';
+
+/** Whether a client serves many organisations, each granted in data. */
+export const servesManyOrganisations = (client: { readonly organisation: string }): boolean =>
+  client.organisation === ANY_ORGANISATION;
+
+/** The client ids `IDENTITY_OIDC_INVITE_CLIENTS` (or `..._ORGANISATION_CLIENTS`) names. */
 export const inviteClientIds = (value: string): string[] =>
   value
     .split(',')
@@ -59,7 +84,7 @@ export const inviteClientIds = (value: string): string[] =>
 
 export interface OidcClient {
   readonly clientId: string;
-  /** The Identity organisation key the client is bound to. */
+  /** The Identity organisation key the client is bound to, or `*`: the ones granted in data. */
   readonly organisation: string;
   readonly redirectUris: readonly string[];
   readonly secret: string;
@@ -105,7 +130,7 @@ export const parseOidcClients = (
       continue;
     }
     named.add(id);
-    if (!ORGANISATION.test(organisation)) {
+    if (organisation !== ANY_ORGANISATION && !ORGANISATION.test(organisation)) {
       problems.push(`IDENTITY_OIDC_CLIENTS: ${id} names no organisation key.`);
       continue;
     }
@@ -171,6 +196,7 @@ interface OidcView {
   readonly IDENTITY_OIDC_ACCOUNT_INVITES: 'enabled' | 'disabled';
   readonly IDENTITY_OIDC_INVITE_TTL: number;
   readonly IDENTITY_OIDC_INVITE_CLIENTS: string;
+  readonly IDENTITY_OIDC_ORGANISATION_CLIENTS: string;
   readonly IDENTITY_PASSWORD_RESET: 'enabled' | 'disabled';
 }
 
@@ -277,6 +303,8 @@ export const oidcProviderIssues = (resolved: OidcView): { key: string; problem: 
       });
       continue;
     }
+    // A multi-organisation client's organisations are data: each is checked when it invites.
+    if (servesManyOrganisations(client)) continue;
     const sharing = clients.filter(
       (other) =>
         other.clientId !== id &&
@@ -289,6 +317,20 @@ export const oidcProviderIssues = (resolved: OidcView): { key: string; problem: 
         problem:
           `${id} shares organisation ${client.organisation} with ` +
           `${sharing.map((other) => other.clientId).join(', ')}: an inviting client must be the only client of its organisation.`,
+      });
+    }
+  }
+  for (const id of inviteClientIds(resolved.IDENTITY_OIDC_ORGANISATION_CLIENTS)) {
+    const client = clients.find((candidate) => candidate.clientId === id);
+    if (client === undefined) {
+      issues.push({
+        key: 'IDENTITY_OIDC_ORGANISATION_CLIENTS',
+        problem: `${id} is not a configured client.`,
+      });
+    } else if (!servesManyOrganisations(client)) {
+      issues.push({
+        key: 'IDENTITY_OIDC_ORGANISATION_CLIENTS',
+        problem: `${id} is bound to one organisation. Only a client with organisation * may create organisations.`,
       });
     }
   }
