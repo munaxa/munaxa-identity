@@ -447,3 +447,83 @@ export const mfaReencrypt = async (
     applied: input.apply,
   };
 };
+
+// -------------------------------------------------------------------------------------------------
+// role-assign: give an existing account a product role
+// -------------------------------------------------------------------------------------------------
+
+/**
+ * Grant an existing account a role that is already defined in its organisation, unscoped, through
+ * `RoleAdministration` (so the permission cache is invalidated with the write), and audit it with
+ * the operator reference. For a person who already has an account and now needs a product role,
+ * such as the Testing operator joining Munaxa Work, without that account's credentials.
+ *
+ * It refuses a role that `MFA_PRIVILEGED_ROLES` names: privileged roles are granted only by the
+ * owner's bootstrap procedure, never by a one-off task anyone with run access can start. It refuses
+ * a disabled account, and an assignment that already exists changes nothing.
+ */
+export const roleAssign = async (
+  deps: OperatorDeps,
+  input: {
+    readonly organisation?: string | undefined;
+    readonly account?: string | undefined;
+    readonly accountId?: string | undefined;
+    readonly role?: string | undefined;
+    readonly reference?: string | undefined;
+    readonly apply: boolean;
+  },
+): Promise<{
+  readonly accountId: UserId;
+  readonly applied: boolean;
+  readonly already: boolean;
+}> => {
+  const tenantId = await tenantOf(deps, input.organisation);
+  const account = await accountOf(deps, tenantId, input);
+  const userId = account.userId;
+  const role = (input.role ?? '').trim();
+  if (role === '') throw new OperatorError('--role is required');
+  const known = (await deps.security.roles.listRoles(tenantId)).some((entry) => entry.id === role);
+  if (!known) throw new OperatorError(`No role ${role} in that organisation`);
+  if (deps.security.mfaPolicy.isPrivilegedRole(role)) {
+    throw new OperatorError(
+      `${role} is a privileged role (MFA_PRIVILEGED_ROLES); it is granted only by the owner bootstrap`,
+    );
+  }
+  if (account.status === 'disabled') throw new OperatorError('That account is disabled');
+  const already = (await deps.security.roles.listAssignments(tenantId, userId)).some(
+    (assignment) => assignment.roleId === role && (assignment.scope ?? '') === '',
+  );
+  if (!input.apply) {
+    deps.out(
+      `dry run: account ${userId} role ${role} held=${already}; nothing changed (add --apply)`,
+    );
+    return { accountId: userId, applied: false, already };
+  }
+  const reference = requireReference(input.reference);
+  if (already) {
+    deps.out(`unchanged: account ${userId} already holds ${role}, reference ${reference}`);
+    return { accountId: userId, applied: false, already };
+  }
+  await deps.security.roles.assign({
+    tenantId,
+    userId,
+    roleId: role,
+    assignedAt: Date.now(),
+    assignedBy: `operator:${reference}` as UserId,
+  });
+  await deps.security.audit
+    .write(
+      anonymousAuditEvent(tenantId, toCorrelationId(randomUUID()), {
+        name: 'authz.role.assigned',
+        outcome: 'success',
+        actor: operatorActor(reference),
+        target: { type: 'account', id: userId },
+        payload: { role, scope: null, reference },
+      }),
+    )
+    .catch((error: unknown) => {
+      deps.out(`warning: the audit record could not be written: ${String(error)}`);
+    });
+  deps.out(`applied: account ${userId} now holds ${role}, reference ${reference}`);
+  return { accountId: userId, applied: true, already };
+};

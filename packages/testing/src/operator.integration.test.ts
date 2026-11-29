@@ -21,6 +21,7 @@ import {
   mfaReencrypt,
   mfaReset,
   revokeUnsatisfiedSessions,
+  roleAssign,
 } from '../../../apps/api/src/ops/operator.js';
 import { parseArguments } from '../../../apps/api/src/ops/operator-cli.js';
 import { PrismaService } from '../../../apps/api/src/persistence/prisma.service.js';
@@ -473,6 +474,61 @@ describe('account-email-verified (an operator confirmed the address)', () => {
       apply: true,
     });
     expect((await checked())?.getTime()).toBe(first?.getTime());
+  });
+});
+
+describe('role-assign (a product role for an existing account)', () => {
+  it('assigns a defined role once, with a reference, and changes nothing on a dry run', async () => {
+    const roleId = randomUUID();
+    await asOwner(
+      `insert into identity_role (id, tenant_id, key, name, permissions, inherits, system, created_at, updated_at)
+       values ($1, $2, 'work-testing-org-admin', 'Work org admin', '{}', '{}', true, now(), now())
+       on conflict do nothing`,
+      [roleId, org.id],
+    );
+    const who = await person();
+    const held = async () =>
+      (
+        await asOwner<{ n: string }>(
+          `select count(*)::text as n from identity_role_assignment a join identity_role r on r.id = a.role_id
+           where a.account_id = $1 and r.key = 'work-testing-org-admin' and a.scope = ''`,
+          [who.id],
+        )
+      )[0]?.n;
+    const input = { organisation: org.key, accountId: who.id, role: 'work-testing-org-admin' };
+    const sink = out();
+    expect((await roleAssign(deps(a, sink), { ...input, apply: false })).applied).toBe(false);
+    expect(await held()).toBe('0');
+    expect(sink.lines.join('\n')).not.toContain(who.email);
+    await expect(roleAssign(deps(a), { ...input, apply: true })).rejects.toBeInstanceOf(
+      OperatorError,
+    );
+    const first = await roleAssign(deps(a), { ...input, reference: 'TKT-601', apply: true });
+    expect(first.applied).toBe(true);
+    expect(await held()).toBe('1');
+    const second = await roleAssign(deps(a), { ...input, reference: 'TKT-602', apply: true });
+    expect(second).toMatchObject({ applied: false, already: true });
+    expect(await held()).toBe('1');
+  });
+
+  it('refuses a privileged role, an unknown role and a missing role', async () => {
+    const who = await person();
+    for (const role of ['operator-admin', 'no-such-role', undefined]) {
+      await expect(
+        roleAssign(deps(a), {
+          organisation: org.key,
+          accountId: who.id,
+          role,
+          reference: 'TKT-603',
+          apply: true,
+        }),
+      ).rejects.toBeInstanceOf(OperatorError);
+    }
+    const rows = await asOwner<{ n: string }>(
+      'select count(*)::text as n from identity_role_assignment where account_id = $1',
+      [who.id],
+    );
+    expect(rows[0]?.n).toBe('0');
   });
 });
 

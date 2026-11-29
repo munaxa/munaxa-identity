@@ -9,6 +9,7 @@ import {
   mfaReencrypt,
   mfaReset,
   revokeUnsatisfiedSessions,
+  roleAssign,
   type OperatorDeps,
 } from './operator.js';
 import {
@@ -30,6 +31,7 @@ import {
  *   account-disable              disable an account, end every session        --account-id --reference
  *   sessions-revoke-unsatisfied  end pre-enforcement sessions of covered accounts       --reference
  *   mfa-reencrypt                re-seal TOTP secrets under the primary MFA key          --reference
+ *   role-assign                  give an account a defined, non-privileged role  --account-id --role
  *
  * Company sign-in (`sso-operator.ts`, `docs/runbooks/sso.md`):
  *
@@ -47,7 +49,7 @@ import {
  */
 
 const USAGE =
-  'usage: operator-cli <mfa-reset|account-disable|account-email-verified|sessions-revoke-unsatisfied|mfa-reencrypt|' +
+  'usage: operator-cli <mfa-reset|account-disable|account-email-verified|sessions-revoke-unsatisfied|mfa-reencrypt|role-assign|' +
   'sso-connection-add|sso-connection-enable|sso-connection-disable|sso-connection-list|' +
   'sso-account-create|sso-account-convert> ' +
   '--organisation <key> [--account-id <id> | --account <identifier>] [--reference <ticket>] [--apply]';
@@ -111,6 +113,16 @@ export const runCommand = async (deps: OperatorDeps, argv: readonly string[]): P
         organisation: options.organisation,
         account: options.account,
         accountId: options['account-id'],
+        reference: options.reference,
+        apply,
+      });
+      return;
+    case 'role-assign':
+      await roleAssign(deps, {
+        organisation: options.organisation,
+        account: options.account,
+        accountId: options['account-id'],
+        role: options.role,
         reference: options.reference,
         apply,
       });

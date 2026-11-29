@@ -22,6 +22,11 @@ export class MfaPolicy {
     return this.mode !== 'off';
   }
 
+  /** Whether holding this role makes an account privileged under `MFA_PRIVILEGED_ROLES`. */
+  public isPrivilegedRole(roleKey: string): boolean {
+    return this.privilegedRoles.includes(roleKey);
+  }
+
   public async requires(tenantId: TenantId, userId: UserId): Promise<boolean> {
     if (this.mode === 'off') return false;
     if (this.mode === 'all') return true;
