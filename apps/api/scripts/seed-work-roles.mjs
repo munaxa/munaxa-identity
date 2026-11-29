@@ -23,6 +23,10 @@
  *
  *   DIRECT_DATABASE_URL=… node apps/api/scripts/seed-work-roles.mjs --organisation <slug>
  *
+ * The production roles (`work-org-admin`, `work-hr-admin`, `work-hr-officer`, `work-payroll-admin`,
+ * `work-payroll-approver`, `work-manager`, `work-employee`) are always provisioned, beside the
+ * staging roles.
+ *
  * The eight Testing persona roles (MW-003, keys `work-testing-*`) are provisioned only on request,
  * and only outside production:
  *
@@ -53,7 +57,7 @@ const flag = (name) => process.argv.includes(`--${name}`);
 const declared = new Set(workCatalogue());
 
 /** The role definitions live in `work-roles.mjs`, where the token-size test measures them too. */
-const { staging, testing } = workRoles();
+const { staging, testing, production } = workRoles();
 
 const fail = (message) => {
   process.stderr.write(`${message}\n`);
@@ -79,7 +83,10 @@ const run = async () => {
       databaseRefusal(connection, process.env);
     if (refusal !== undefined) fail(`Refused: ${refusal}`);
   }
-  const roles = withPersonas ? [...staging, ...testing] : staging;
+  // The production roles (C-3) are what a customer's people are given, so they are always seeded.
+  const roles = withPersonas
+    ? [...staging, ...production, ...testing]
+    : [...staging, ...production];
 
   for (const role of roles) {
     if (role.key.startsWith(TESTING_PERSONA_PREFIX) !== testing.includes(role))
@@ -133,7 +140,7 @@ const run = async () => {
       process.stdout.write(`${role.key}: ${grants.length} Work grants in organisation ${slug}.\n`);
     }
     process.stdout.write(
-      'Assignments are not made here. Grant a role to an account with db:bootstrap-account --role.\n\nRESTART IDENTITY BEFORE THESE ROLES TAKE EFFECT.\n  This script writes role rows straight to the database, which is correct for provisioning and\n  insufficient on its own: the PermissionResolver caches role *definitions* in process,\n  and that cache is invalidated by RoleAdministration — a path a standalone script connecting\n  over pg cannot take. Neither the 60s Redis entry nor FLUSHALL clears it. Measured: a role\n  edited here kept resolving its previous grants indefinitely, and one restart fixed it.\n  This matters most when a grant is REMOVED, because the stale definition is the permissive one.\n',
+      'Assignments are not made here. Grant a role with db:bootstrap-account --role, the organisation administrator API, or operator-cli role-assign.\n\nMunaxa Work sees these definitions on its next session check (its grants are resolved fresh by introspection, ADR-0009). For anything still read from the token, RESTART IDENTITY BEFORE A CHANGED ROLE TAKES EFFECT.\n  This script writes role rows straight to the database, which is correct for provisioning and\n  insufficient on its own: the PermissionResolver caches role *definitions* in process,\n  and that cache is invalidated by RoleAdministration — a path a standalone script connecting\n  over pg cannot take. Neither the 60s Redis entry nor FLUSHALL clears it. Measured: a role\n  edited here kept resolving its previous grants indefinitely, and one restart fixed it.\n  This matters most when a grant is REMOVED, because the stale definition is the permissive one.\n',
     );
   } finally {
     client.release();

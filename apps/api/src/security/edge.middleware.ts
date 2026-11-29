@@ -56,6 +56,18 @@ const SERVER_TO_SERVER_ROUTES: ReadonlySet<string> = new Set([
   '/api/auth/oidc/organisations',
 ]);
 
+/**
+ * Route prefixes that authenticate with `Authorization: Bearer` only and never read a cookie, so a
+ * browser's cookies have nothing to ride into: a product's API calls them on a person's behalf,
+ * with no Origin (ADR-0009, `OrganisationRolesController`). Any method.
+ */
+const SERVER_TO_SERVER_PREFIXES: readonly string[] = ['/api/auth/organisation/'];
+
+/** Whether the origin check is skipped for this request; see the two lists above. */
+export const isServerToServer = (method: string, route: string): boolean =>
+  (method.toUpperCase() === 'POST' && SERVER_TO_SERVER_ROUTES.has(route)) ||
+  SERVER_TO_SERVER_PREFIXES.some((prefix) => route.startsWith(prefix));
+
 @Injectable()
 export class EdgeMiddleware implements NestMiddleware {
   private readonly pipeline: ReturnType<typeof securityPipeline>;
@@ -120,10 +132,7 @@ export class EdgeMiddleware implements NestMiddleware {
     };
 
     const platformResponse = emptyResponse();
-    const pipeline =
-      request.method === 'POST' && SERVER_TO_SERVER_ROUTES.has(route)
-        ? this.serverToServer
-        : this.pipeline;
+    const pipeline = isServerToServer(request.method, route) ? this.serverToServer : this.pipeline;
     const short = await pipeline(platformRequest, platformResponse);
 
     for (const [name, value] of Object.entries(platformResponse.headers)) {

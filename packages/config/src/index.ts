@@ -21,3 +21,4 @@ export {
   servesManyOrganisations,
   type OidcClient,
 } from './oidc-provider.js';
+export { WORK_PRIVILEGED_ROLES } from './work-roles.js';

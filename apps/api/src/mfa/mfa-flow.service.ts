@@ -48,6 +48,8 @@ export type MfaRefusal =
   | 'not-enrolled'
   | 'already-enrolled'
   | 'required-by-policy'
+  /** Both factors were right, but the session would not fit in a browser cookie (Work H-2). */
+  | 'session-too-large'
   | 'unavailable';
 
 export type Outcome<T> =
@@ -171,7 +173,11 @@ export class MfaFlowService {
       ipAddress: context.ipAddress,
       userAgent: context.userAgent,
     });
-    if (!signedIn.ok) return refuse('unavailable');
+    if (!signedIn.ok) {
+      return refuse(
+        signedIn.failure.kind === 'session-too-large' ? 'session-too-large' : 'unavailable',
+      );
+    }
     await this.audit(tenantId, userId, context, 'auth.mfa.succeeded', 'success', {
       method,
       ...(method === 'recovery-code'

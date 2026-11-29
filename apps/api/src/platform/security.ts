@@ -40,6 +40,7 @@ import { createIntrospectionLimiter, isIntrospection } from '../auth/token-intro
 import { AuthEdgeLimiter, type AuthEdgePolicy } from '../security/auth-edge-limits.js';
 import { openCache, type CacheHandle } from './cache.js';
 import { RoleAdministration } from './role-administration.js';
+import { ProductGrants } from '../auth/product-grants.js';
 import { loadSigningKey, type SigningKey } from './signing.js';
 
 /**
@@ -72,6 +73,11 @@ export interface SecurityStack {
   /** Records a user- or system-initiated revocation after it commits. Never throws. */
   readonly revocationAudit: RevocationAuditor;
   readonly resolver: PermissionResolver;
+  /**
+   * A product's grants resolved fresh from the database, for introspection (ADR-0009). Reads only;
+   * every change still goes through `roles`.
+   */
+  readonly productGrants: ProductGrants;
   readonly roles: RoleAdministration;
   readonly audit: AuditService;
   readonly rateLimiter: RateLimiter;
@@ -356,6 +362,7 @@ export const buildSecurityStack = async (
       });
     },
     resolver,
+    productGrants: new ProductGrants(roleRepository, roleAssignments),
     roles: new RoleAdministration(roleRepository, roleAssignments, resolver),
     audit,
     rateLimiter: new RateLimiter({ cache, rules: edgeRules() }),

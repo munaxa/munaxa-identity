@@ -52,7 +52,7 @@ export const REFRESH_PATH = '/api/auth/refresh';
  */
 export const REFRESH_COOKIE = '__Secure-mx_refresh';
 
-const serialize = (instruction: CookieInstruction): string => {
+export const serializeCookie = (instruction: CookieInstruction): string => {
   const { name, value, options } = instruction;
   const parts = [`${name}=${encodeURIComponent(value)}`];
 
@@ -77,7 +77,7 @@ export const setCookies = (
 ): void => {
   const existing = response.getHeader('Set-Cookie');
   const previous = existing === undefined ? [] : ([] as string[]).concat(existing as string[]);
-  response.setHeader('Set-Cookie', [...previous, ...instructions.map(serialize)]);
+  response.setHeader('Set-Cookie', [...previous, ...instructions.map(serializeCookie)]);
 };
 
 export const issueCookies = (

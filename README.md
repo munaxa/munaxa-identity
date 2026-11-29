@@ -41,6 +41,12 @@ pnpm --filter @identity/api dev
 The last command prints the account's `sub`. That value is what Munaxa Work needs:
 `pnpm db:bootstrap --platform-user-id <sub>`.
 
+`db:seed-work-roles` always provisions the production Work roles (`work-org-admin`,
+`work-hr-admin`, `work-hr-officer`, `work-payroll-admin`, `work-payroll-approver`, `work-manager`,
+`work-employee`; `node apps/api/scripts/work-roles.mjs --production` prints them). Give the first
+administrator `work-org-admin` with `db:bootstrap-account --role`; after that the organisation's
+administrator manages roles through Munaxa Work.
+
 The eight Testing persona roles (`work-testing-*`: organization administrator, HR records officer,
 time and leave officer, payroll preparer, payroll approver, recruiter, approver and manager,
 employee) are seeded only on request and never in production. They are defined in
@@ -59,29 +65,30 @@ IDENTITY_BASE_URL=https://id.test.munaxa.com \
 
 ## The API
 
-|                                                             |                                                                             |
-| ----------------------------------------------------------- | --------------------------------------------------------------------------- |
-| `GET /api/auth/login`                                       | The sign-in page. A plain form; works without JavaScript.                   |
-| `POST /api/auth/login`                                      | Credentials in, `__Host-mx_session` and `__Secure-mx_refresh` out.          |
-| `POST /api/auth/refresh`                                    | Rotates both, re-resolves permissions, detects reuse.                       |
-| `POST /api/auth/logout`                                     | Revokes the session and the lineage. Works on an expired token.             |
-| `GET /api/auth/session`                                     | Subject and expiry. Never a token, never a permission set.                  |
-| `GET /api/auth/introspect`                                  | For products: is this bearer access token's session still live?             |
-| `GET /api/auth/sessions`                                    | The caller's live sessions: times, network prefix, device label.            |
-| `DELETE /api/auth/sessions/:id`                             | Signs out one of the caller's own sessions, lineage included.               |
-| `POST /api/auth/sessions/revoke-others`                     | Signs out every session except the one making the request.                  |
-| `POST /api/auth/mfa/verify`                                 | Redeems the `__Host-mx_mfa` challenge with a TOTP or recovery code.         |
-| `GET /api/auth/mfa/status`                                  | Whether a factor is active and how many recovery codes remain.              |
-| `POST /api/auth/reauthenticate`                             | Password, plus the factor when enrolled; opens the step-up window.          |
-| `POST /api/auth/mfa/enrollment`                             | Starts TOTP enrollment (session after step-up, or a challenge).             |
-| `POST /api/auth/mfa/enrollment/confirm`                     | Confirms it; returns recovery codes once, ends other sessions.              |
-| `POST /api/auth/mfa/recovery-codes`                         | Replaces every recovery code. Requires a recent step-up.                    |
-| `DELETE /api/auth/mfa`                                      | Removes the factor. Step-up required; refused when policy needs it.         |
-| `GET /api/auth/sso`                                         | Company sign-in page (Microsoft or Google), when enabled.                   |
-| `POST /api/auth/sso/start`                                  | Work email in, redirect to the company's Microsoft or Google out.           |
-| `GET /api/auth/sso/callback`                                | Back from the provider: session cookies, or the MFA challenge.              |
-| `GET /api/auth/oidc/authorize`, `POST /api/auth/oidc/token` | Identity as the OIDC provider for Docs and School (ADR-0008), when enabled. |
-| `GET /api/auth/health/{live,ready}`                         | Readiness touches the database.                                             |
+|                                                             |                                                                                                                                                  |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `GET /api/auth/login`                                       | The sign-in page. A plain form; works without JavaScript.                                                                                        |
+| `POST /api/auth/login`                                      | Credentials in, `__Host-mx_session` and `__Secure-mx_refresh` out.                                                                               |
+| `POST /api/auth/refresh`                                    | Rotates both, re-resolves permissions, detects reuse.                                                                                            |
+| `POST /api/auth/logout`                                     | Revokes the session and the lineage. Works on an expired token.                                                                                  |
+| `GET /api/auth/session`                                     | Subject and expiry. Never a token, never a permission set.                                                                                       |
+| `GET /api/auth/introspect`                                  | For products: is this bearer access token's session still live? `?grants=munaxa-work` also answers the session's current Work grants (ADR-0009). |
+| `/api/auth/organisation/products/:product/...`              | An organisation administrator lists, gives and takes the product's roles ([contract](./docs/runbooks/organisation-roles.md)).                    |
+| `GET /api/auth/sessions`                                    | The caller's live sessions: times, network prefix, device label.                                                                                 |
+| `DELETE /api/auth/sessions/:id`                             | Signs out one of the caller's own sessions, lineage included.                                                                                    |
+| `POST /api/auth/sessions/revoke-others`                     | Signs out every session except the one making the request.                                                                                       |
+| `POST /api/auth/mfa/verify`                                 | Redeems the `__Host-mx_mfa` challenge with a TOTP or recovery code.                                                                              |
+| `GET /api/auth/mfa/status`                                  | Whether a factor is active and how many recovery codes remain.                                                                                   |
+| `POST /api/auth/reauthenticate`                             | Password, plus the factor when enrolled; opens the step-up window.                                                                               |
+| `POST /api/auth/mfa/enrollment`                             | Starts TOTP enrollment (session after step-up, or a challenge).                                                                                  |
+| `POST /api/auth/mfa/enrollment/confirm`                     | Confirms it; returns recovery codes once, ends other sessions.                                                                                   |
+| `POST /api/auth/mfa/recovery-codes`                         | Replaces every recovery code. Requires a recent step-up.                                                                                         |
+| `DELETE /api/auth/mfa`                                      | Removes the factor. Step-up required; refused when policy needs it.                                                                              |
+| `GET /api/auth/sso`                                         | Company sign-in page (Microsoft or Google), when enabled.                                                                                        |
+| `POST /api/auth/sso/start`                                  | Work email in, redirect to the company's Microsoft or Google out.                                                                                |
+| `GET /api/auth/sso/callback`                                | Back from the provider: session cookies, or the MFA challenge.                                                                                   |
+| `GET /api/auth/oidc/authorize`, `POST /api/auth/oidc/token` | Identity as the OIDC provider for Docs and School (ADR-0008), when enabled.                                                                      |
+| `GET /api/auth/health/{live,ready}`                         | Readiness touches the database.                                                                                                                  |
 
 ## Documentation
 
@@ -107,7 +114,11 @@ Stated here rather than discovered later.
 - **Password reset is implemented but cannot be enabled in production yet.** There is no
   production email transport, so production requires `IDENTITY_PASSWORD_RESET=disabled`
   ([password recovery](./docs/runbooks/password-recovery.md)).
-- **There is no administration API.** A product can invite members of its own organisation
+- **Work's grants are not in the token** (ADR-0009): Munaxa Work reads them from introspection,
+  so a role change reaches Work within 5 s with no restart. The only administration over HTTP is
+  an organisation administrator giving and taking a product's roles in their own organisation
+  ([contract](./docs/runbooks/organisation-roles.md)).
+- **There is no other administration API.** A product can invite members of its own organisation
   (`POST /api/auth/oidc/accounts`, off by default, [runbook](./docs/runbooks/oidc-provider.md)), but
   nothing else about an account is managed over HTTP. Operator recovery (lost MFA device, account disable,
   enforcement roll-out, key re-encryption) is one-off commands: ADR-0006.

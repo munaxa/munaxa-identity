@@ -24,6 +24,7 @@ import { parseMfaKeys, reusesSecret } from './mfa-keys.js';
 import { redactRedisUrl, redisUrlIssues } from './redis-url.js';
 import { OIDC_PROVIDER_FIELDS, oidcProviderIssues } from './oidc-provider.js';
 import { SSO_FIELDS, ssoIssues } from './sso.js';
+import { WORK_PRIVILEGED_ROLES } from './work-roles.js';
 
 /**
  * Identity's environment contract.
@@ -196,8 +197,15 @@ export const IDENTITY_SCHEMA = extendConfig(
      * exempt account and no bypass flag: the policy is the same for everybody it names.
      */
     MFA_POLICY: oneOf(['off', 'privileged', 'all'] as const, { default: 'off' }),
-    /** Role keys whose holders count as privileged under `MFA_POLICY=privileged`. */
-    MFA_PRIVILEGED_ROLES: list({ default: [] }),
+    /**
+     * Role keys whose holders count as privileged under `MFA_POLICY=privileged`.
+     *
+     * Defaults to the Munaxa Work roles that reach people identifiers, pay, payroll, documents or
+     * member and role administration (`WORK_PRIVILEGED_ROLES`), so a deployment that turns the
+     * policy on covers them without having to know their keys. Setting the variable replaces the
+     * default rather than adding to it: list the Work roles again beside any Control roles.
+     */
+    MFA_PRIVILEGED_ROLES: list({ default: [...WORK_PRIVILEGED_ROLES] }),
     /** How long the sign-in second-factor challenge lives after the password is accepted. */
     MFA_CHALLENGE_TTL: duration({ default: 5 * 60 * 1_000 }),
     /** How long the enrolment-only challenge lives when policy requires MFA and none is enrolled. */
@@ -219,6 +227,19 @@ export const IDENTITY_SCHEMA = extendConfig(
      * The full address is never returned under either setting.
      */
     IDENTITY_SESSION_LIST_IP: oneOf(['hidden', 'prefix'] as const, { default: 'prefix' }),
+
+    /**
+     * Whether a product's grants travel in the access token, or are answered by introspection
+     * (ADR-0009, Work MW-012).
+     *
+     * `omit` (the default) leaves every `work:` grant out of the token: Munaxa Work resolves them
+     * from `GET /api/auth/introspect?grants=munaxa-work` on each session check, so the cookie stays
+     * small however many Work grants a person holds, and a role change reaches Work within its
+     * session-check window without a restart. `embed` is the previous behaviour, for a Work
+     * deployment that predates that contract; it is the only way a token can outgrow the browser's
+     * cookie limit, which sign-in then refuses rather than letting the browser drop it silently.
+     */
+    IDENTITY_TOKEN_PRODUCT_GRANTS: oneOf(['omit', 'embed'] as const, { default: 'omit' }),
 
     /**
      * Edge limits on the credential routes (`apps/api/src/security/auth-edge-limits.ts`).
