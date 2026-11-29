@@ -11,13 +11,13 @@ port and transports), `apps/api/src/ui/password-recovery.page.ts` (pages),
 
 ## Deployment prerequisites (blocking)
 
-- **Production refuses to start unless recovery is disabled.** `IDENTITY_PASSWORD_RESET`
-  defaults to `enabled` and `PRODUCTION_EMAIL_TRANSPORTS` is empty, so with `NODE_ENV=production`
-  (which every AWS task definition sets) Identity exits at startup unless the task definition sets
-  `IDENTITY_PASSWORD_RESET=disabled`. Add that variable before rolling out any image built from
-  this code.
-- **Password reset is unusable in production** until an SES task-role transport is implemented
-  and added to `PRODUCTION_EMAIL_TRANSPORTS` (see "Email delivery on AWS").
+- **Production starts with recovery enabled only with the `ses` transport.** `IDENTITY_PASSWORD_RESET`
+  defaults to `enabled` and `PRODUCTION_EMAIL_TRANSPORTS` is `['ses']`, so with `NODE_ENV=production`
+  (which every AWS task definition sets) Identity exits at startup unless the task definition
+  either sets `IDENTITY_PASSWORD_RESET=disabled` or configures `ses` completely (below).
+- **The SES side exists first.** A verified domain identity with DKIM, a configuration set, the
+  account out of the SES sandbox, and a task role allowed to send from `IDENTITY_EMAIL_FROM` only.
+  In munaxa-platform that is `identity_email_config` (`infra/aws/stack/identity-email.tf`).
 - **Reset links carry the token in the query string.** The request log records only the path,
   but an ALB, CloudFront or other proxy access log on `/api/auth/password/reset` records the full
   URL, so those logs contain live bearer credentials for up to the link TTL. Before enabling
@@ -79,50 +79,68 @@ Audit events (hash-chained trail): `auth.password.reset.requested` (success, or 
 
 ## Configuration
 
-| Variable                      | Default   | Meaning                                                                                                                                                                  |
-| ----------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `IDENTITY_PASSWORD_RESET`     | `enabled` | `disabled` removes every route (404).                                                                                                                                    |
-| `IDENTITY_PASSWORD_RESET_URL` | empty     | Absolute URL of the reset page. Origin must be in `CSRF_TRUSTED_ORIGINS`; https in production; no query, fragment or credentials. Required once a transport is selected. |
-| `IDENTITY_PASSWORD_RESET_TTL` | `30m`     | 1 minute to 1 hour.                                                                                                                                                      |
-| `IDENTITY_EMAIL_TRANSPORT`    | `none`    | `none` or `outbox`.                                                                                                                                                      |
-| `IDENTITY_EMAIL_FROM`         | empty     | Sender address; required for any transport other than `none`.                                                                                                            |
-| `IDENTITY_EMAIL_OUTBOX_DIR`   | empty     | Directory for `outbox`.                                                                                                                                                  |
+| Variable                               | Default   | Meaning                                                                                                                                                                  |
+| -------------------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `IDENTITY_PASSWORD_RESET`              | `enabled` | `disabled` removes every route (404).                                                                                                                                    |
+| `IDENTITY_PASSWORD_RESET_URL`          | empty     | Absolute URL of the reset page. Origin must be in `CSRF_TRUSTED_ORIGINS`; https in production; no query, fragment or credentials. Required once a transport is selected. |
+| `IDENTITY_PASSWORD_RESET_TTL`          | `30m`     | 1 minute to 1 hour.                                                                                                                                                      |
+| `IDENTITY_EMAIL_TRANSPORT`             | `none`    | `none`, `outbox` (development) or `ses` (Amazon SES; the only one production accepts).                                                                                   |
+| `IDENTITY_EMAIL_FROM`                  | empty     | Sender address; required for any transport other than `none`. For `ses`, an address on the verified domain.                                                              |
+| `IDENTITY_EMAIL_FROM_NAME`             | empty     | Optional display name in the From header, e.g. `Munaxa`. Printable ASCII without quotes, angle brackets or backslashes.                                                  |
+| `IDENTITY_EMAIL_OUTBOX_DIR`            | empty     | Directory for `outbox`.                                                                                                                                                  |
+| `IDENTITY_EMAIL_SES_REGION`            | empty     | Region of the SES identity, e.g. `eu-central-1`. Required for `ses`.                                                                                                     |
+| `IDENTITY_EMAIL_SES_CONFIGURATION_SET` | empty     | SES configuration set sent with every message. Required for `ses` in production.                                                                                         |
 
 Startup refuses, in production (`NODE_ENV=production`, which the AWS task definitions set):
 
-- `IDENTITY_PASSWORD_RESET=enabled` without a production-grade transport. **There is none yet**,
-  so every production deployment must set `IDENTITY_PASSWORD_RESET=disabled` until the SES
-  adapter below exists. This is deliberate: a reset flow that mails nothing is worse than none.
+- `IDENTITY_PASSWORD_RESET=enabled` without the `ses` transport, or `ses` without a region,
+  sender or configuration set. This is deliberate: a reset flow that mails nothing is worse than
+  none.
 - `IDENTITY_EMAIL_TRANSPORT=outbox`, whatever the recovery setting: it writes live links to disk.
 
 In development, `IDENTITY_EMAIL_TRANSPORT=outbox` with `IDENTITY_EMAIL_OUTBOX_DIR=./.outbox` and
 `IDENTITY_PASSWORD_RESET_URL=http://localhost:4001/api/auth/password/reset` gives a working flow:
 each message is a `0600` JSON file holding the link.
 
-## Email delivery on AWS (not built yet)
+## Email delivery on AWS
 
-The delivery port is Platform's `NotificationTransportPort` (`send(message) → {delivered,
-retryable}`); a provider is one class implementing it, registered in `emailTransportFor` and added
-to `PRODUCTION_EMAIL_TRANSPORTS`. The preferred AWS integration:
+`SesEmailTransport` (`apps/api/src/delivery/email.ts`) implements Platform's
+`NotificationTransportPort` with Amazon SES v2 `SendEmail` (`@aws-sdk/client-sesv2`):
 
-- **Amazon SES v2 `SendEmail` API over HTTPS, signed with the ECS task role.** No SMTP, and no IAM
-  user: SES SMTP credentials are a long-lived IAM-user secret, which this project does not create.
-- Task-role permission limited to `ses:SendEmail` on the verified sending identity, with the
-  `ses:FromAddress` condition pinned to `IDENTITY_EMAIL_FROM`.
-- A verified domain identity with DKIM, a configuration set with bounce and complaint
-  notifications, and the account out of the SES sandbox.
-- A VPC route to the SES endpoint (NAT or an interface endpoint) from the private subnets.
-- Map SES throttling and 5xx to `retryable: true`; a rejected recipient to `retryable: false`.
+- **Signed with the ECS task role** through the SDK's default credential chain. No SMTP, no IAM
+  user, no access key, nothing secret in configuration.
+- **The sender is configuration only** (`IDENTITY_EMAIL_FROM`, optional `IDENTITY_EMAIL_FROM_NAME`);
+  a message's metadata never chooses it. The task role allows `ses:SendEmail` on the verified
+  identity and the configuration set only, with `ses:FromAddress` pinned to that address.
+- **Every message carries the configuration set** (`IDENTITY_EMAIL_SES_CONFIGURATION_SET`):
+  account-level suppression of bounced and complaining addresses, and TLS required to the
+  receiving server. One SES tag, `template`, names the kind of message; never an address or id.
+- **Failures are classified, and leak nothing.** Throttling, SES 5xx, timeouts and network errors
+  are `retryable` (`sendEmail` tries up to three times); everything else (rejected or suppressed
+  address, unverified sender, sending paused, access denied) is permanent, so the link is revoked
+  at once. Only the error _name_ is kept (`ses:MessageRejected`): SES puts recipient addresses in
+  some error messages. The SDK's own retries are off so the two layers do not multiply.
+- **Timeouts.** 3 s to connect, 10 s per request. Delivery runs off the request path.
+- **Network.** Identity's tasks have a public address and egress on 443, so they reach the
+  regional SES endpoint without NAT or an interface endpoint.
 
-None of this exists, and none of it was created by this change. Adding the adapter needs a new
-dependency (`@aws-sdk/client-sesv2`, or a SigV4 signer), which needs a lockfile update by someone
-with access to the package registry, plus the AWS resources above. Until then production runs
-with recovery disabled.
+The AWS resources (domain identity with DKIM, configuration set, task role) are munaxa-platform
+`infra/aws/stack/identity-email.tf`. Two things are outside Terraform and done once per account
+and domain: publishing the DKIM CNAME records in DNS, and the SES production access request
+(the account starts in the sandbox, where it can send only to verified addresses).
 
 `@munaxa/notifications` (Platform's `NotificationService`, with retries, deduplication and a
-secret-leak guard) is not used yet for the same lockfile reason; `sendEmail` here does bounded
-retries, and the message bodies follow Platform's `security.password-reset-requested` and
-`security.password-changed` wording.
+secret-leak guard) is still not used; `sendEmail` here does bounded retries, and the message
+bodies follow Platform's `security.password-reset-requested` and `security.password-changed`
+wording.
+
+## Finding the reset page
+
+The sign-in page shows **Forgot your password?** (Arabic: نسيت كلمة المرور؟) whenever recovery is
+enabled _and_ can deliver (`availability === 'available'`), linking to
+`/api/auth/password/forgot`. When recovery is disabled or has no transport the link is not shown,
+so nobody is sent to a page that answers 404 or 503. After a reset the person signs in again from
+the product they came from.
 
 ## Changing a password while signed in
 
@@ -146,14 +164,15 @@ when that lands.
 
 ## Operational failures
 
-| Symptom                                        | Meaning                                                                                                                                                | Action                                                            |
-| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------- |
-| Startup fails naming `IDENTITY_PASSWORD_RESET` | Production with recovery on and no production transport                                                                                                | Set `IDENTITY_PASSWORD_RESET=disabled`, or wire a real transport  |
-| All recovery routes `404`                      | Recovery disabled                                                                                                                                      | Expected unless it should be on                                   |
-| `503 AUTH_RESET_UNAVAILABLE` on every request  | No transport or no reset URL; or Redis unreachable (log `auth.password_reset.limiter_unavailable`)                                                     | Check configuration; check Redis like any login outage            |
-| Users get `202` but no email                   | Delivery failing: log `auth.password_reset.request_failed`, audit `auth.password.reset.requested` with `reason: delivery-failed`. The link was revoked | Fix the transport. Users ask again                                |
-| `auth.password_reset.backlog_full`             | More than 64 request jobs in flight on one replica; extra requests dropped (still `202`)                                                               | Investigate a flood; the per-address limit should have stopped it |
-| Completion returns `503`                       | Database failure during the transaction; nothing changed                                                                                               | The same link works again once the database is healthy            |
+| Symptom                                        | Meaning                                                                                                                                                                                                                                          | Action                                                            |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------- |
+| Startup fails naming `IDENTITY_PASSWORD_RESET` | Production with recovery on and no production transport                                                                                                                                                                                          | Set `IDENTITY_PASSWORD_RESET=disabled`, or configure `ses`        |
+| Audit `delivery-failed`, log reason `ses:…`    | SES refused the message. `MessageRejected`/`AccountSuspendedException`/`SendingPausedException`: account-level; `AccessDeniedException`: task role or `ses:FromAddress`; a suppressed address: the person's mailbox bounced or complained before | Fix the SES side; the person asks again                           |
+| All recovery routes `404`                      | Recovery disabled                                                                                                                                                                                                                                | Expected unless it should be on                                   |
+| `503 AUTH_RESET_UNAVAILABLE` on every request  | No transport or no reset URL; or Redis unreachable (log `auth.password_reset.limiter_unavailable`)                                                                                                                                               | Check configuration; check Redis like any login outage            |
+| Users get `202` but no email                   | Delivery failing: log `auth.password_reset.request_failed`, audit `auth.password.reset.requested` with `reason: delivery-failed`. The link was revoked                                                                                           | Fix the transport. Users ask again                                |
+| `auth.password_reset.backlog_full`             | More than 64 request jobs in flight on one replica; extra requests dropped (still `202`)                                                                                                                                                         | Investigate a flood; the per-address limit should have stopped it |
+| Completion returns `503`                       | Database failure during the transaction; nothing changed                                                                                                                                                                                         | The same link works again once the database is healthy            |
 
 ## Incident response
 
@@ -177,7 +196,8 @@ gone) and expire within the TTL.
 
 ## What remains
 
-- No production email transport (above). Production recovery is off until one exists.
+- Recovery trusts the mailbox: whoever controls the address can reset the password (MFA, when
+  enrolled, is still asked for at the next sign-in).
 - Access tokens are stateless JWTs. After a reset, Identity's own routes and refresh refuse the
   old session at once, but an access token already issued stays acceptable to services that only
   verify its signature until it expires (`ACCESS_TOKEN_TTL`, 15 minutes by default).

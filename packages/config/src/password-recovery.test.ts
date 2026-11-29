@@ -130,4 +130,74 @@ describe('password recovery configuration', () => {
       }),
     ).toContain('IDENTITY_EMAIL_FROM');
   });
+
+  describe('the ses transport', () => {
+    const ses = {
+      IDENTITY_EMAIL_TRANSPORT: 'ses',
+      IDENTITY_EMAIL_FROM: 'no-reply@id.example.test',
+      IDENTITY_EMAIL_SES_REGION: 'eu-central-1',
+      IDENTITY_EMAIL_SES_CONFIGURATION_SET: 'identity-test',
+      IDENTITY_PASSWORD_RESET_URL: 'https://id.example.test/api/auth/password/reset',
+    };
+
+    it('starts production with recovery enabled', () => {
+      const env = loadEnvironment({ ...production, ...ses });
+      expect(env.IDENTITY_PASSWORD_RESET).toBe('enabled');
+      expect(env.IDENTITY_EMAIL_TRANSPORT).toBe('ses');
+    });
+
+    it('accepts a plain display name', () => {
+      expect(problems({ ...production, ...ses, IDENTITY_EMAIL_FROM_NAME: 'Munaxa' })).toBe('');
+    });
+
+    it('requires a region', () => {
+      expect(problems({ ...production, ...ses, IDENTITY_EMAIL_SES_REGION: '' })).toContain(
+        'IDENTITY_EMAIL_SES_REGION',
+      );
+      expect(
+        problems({ ...production, ...ses, IDENTITY_EMAIL_SES_REGION: 'https://evil.example' }),
+      ).toContain('IDENTITY_EMAIL_SES_REGION');
+    });
+
+    it('requires a configuration set in production, and a well-formed one anywhere', () => {
+      expect(
+        problems({ ...production, ...ses, IDENTITY_EMAIL_SES_CONFIGURATION_SET: '' }),
+      ).toContain('IDENTITY_EMAIL_SES_CONFIGURATION_SET');
+      expect(problems({ ...base, ...ses, IDENTITY_EMAIL_SES_CONFIGURATION_SET: '' })).not.toContain(
+        'IDENTITY_EMAIL_SES_CONFIGURATION_SET',
+      );
+      expect(
+        problems({ ...production, ...ses, IDENTITY_EMAIL_SES_CONFIGURATION_SET: 'a b' }),
+      ).toContain('IDENTITY_EMAIL_SES_CONFIGURATION_SET');
+    });
+
+    it('requires a sender address', () => {
+      expect(problems({ ...production, ...ses, IDENTITY_EMAIL_FROM: '' })).toContain(
+        'IDENTITY_EMAIL_FROM',
+      );
+    });
+
+    it('refuses a display name that could break out of the From header', () => {
+      for (const name of [
+        'Munaxa\r\nBcc: x@evil.example',
+        'A "quoted" name',
+        'Evil <x@evil.example>',
+        'back\\slash',
+      ]) {
+        expect(problems({ ...production, ...ses, IDENTITY_EMAIL_FROM_NAME: name })).toContain(
+          'IDENTITY_EMAIL_FROM_NAME',
+        );
+      }
+    });
+
+    it('still requires an https reset URL on a trusted origin', () => {
+      expect(
+        problems({
+          ...production,
+          ...ses,
+          IDENTITY_PASSWORD_RESET_URL: 'https://evil.example/api/auth/password/reset',
+        }),
+      ).toContain('CSRF_TRUSTED_ORIGINS');
+    });
+  });
 });

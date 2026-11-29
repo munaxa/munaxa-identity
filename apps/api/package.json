@@ -20,6 +20,7 @@
     "ops": "node dist/ops/operator-cli.js"
   },
   "dependencies": {
+    "@aws-sdk/client-sesv2": "3.1169.0",
     "@identity/config": "workspace:*",
     "@munaxa/audit": "^2.5.0",
     "@munaxa/auth": "^2.5.0",

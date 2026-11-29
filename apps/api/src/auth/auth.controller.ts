@@ -83,6 +83,7 @@ export class AuthController {
               ? organisation
               : undefined,
           companySignIn: this.auth.companySignInEnabled,
+          passwordRecovery: this.auth.passwordRecoveryAvailable,
         }),
       );
   }

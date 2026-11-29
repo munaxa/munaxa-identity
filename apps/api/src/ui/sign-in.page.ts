@@ -35,6 +35,12 @@ export interface SignInPageOptions {
   readonly organisation?: string | undefined;
   /** Whether company sign-in is enabled on this deployment; adds the "company account" link. */
   readonly companySignIn?: boolean;
+  /**
+   * Whether self-service password reset can deliver a link on this deployment; adds the "Forgot
+   * your password?" link. Off whenever recovery is disabled or has no transport, so the page never
+   * offers a route that answers 404 or 503.
+   */
+  readonly passwordRecovery?: boolean;
 }
 
 const COPY = {
@@ -54,6 +60,7 @@ const COPY = {
     unavailable: 'Sign-in is temporarily unavailable. Please try again in a moment.',
     or: 'or',
     company: 'Sign in with Microsoft or Google',
+    forgot: 'Forgot your password?',
     sso: 'Sign-in with your company account could not be completed. Try again, or ask your administrator.',
   },
   ar: {
@@ -70,6 +77,7 @@ const COPY = {
     unavailable: 'تسجيل الدخول غير متاح مؤقتًا. يرجى المحاولة بعد قليل.',
     or: 'أو',
     company: 'تسجيل الدخول عبر Microsoft أو Google',
+    forgot: 'نسيت كلمة المرور؟',
     sso: 'تعذّر إكمال تسجيل الدخول بحساب مؤسستك. حاول مرة أخرى أو تواصل مع المسؤول.',
   },
 } as const;
@@ -142,6 +150,11 @@ export const signInPage = (options: SignInPageOptions): string => {
     }
     <button type="submit">${escape(copy.submit)}</button>
     </form>${
+      options.passwordRecovery === true
+        ? `
+    <a class="link" href="/api/auth/password/forgot?lang=${options.language}">${escape(copy.forgot)}</a>`
+        : ''
+    }${
       options.companySignIn === true
         ? `
     <p class="divider">${escape(copy.or)}</p>

@@ -11,17 +11,20 @@ import { duration, oneOf, string } from '@munaxa/config';
  * owner is told "check your email", nothing arrives, and the only artefact is a live credential in
  * a table. So there are exactly two honest production states — recovery `disabled`, said out loud
  * in the deployment's configuration, or `enabled` with a transport that actually delivers — and
- * none in between. No transport in this repository is production-grade yet (see
- * `docs/runbooks/password-recovery.md`, "Email delivery on AWS"), so today a production deployment
- * sets `IDENTITY_PASSWORD_RESET=disabled`.
+ * none in between. The one production-grade transport is `ses` (Amazon SES v2 `SendEmail`, signed
+ * with the ECS task role; `docs/runbooks/password-recovery.md`, "Email delivery on AWS"). A
+ * deployment without it sets `IDENTITY_PASSWORD_RESET=disabled`.
  */
 
-/** `none` delivers nothing and makes recovery answer "unavailable"; `outbox` writes files, for development. */
-export const IDENTITY_EMAIL_TRANSPORTS = ['none', 'outbox'] as const;
+/**
+ * `none` delivers nothing and makes recovery answer "unavailable"; `outbox` writes files, for
+ * development; `ses` sends through Amazon SES with the task's own AWS credentials.
+ */
+export const IDENTITY_EMAIL_TRANSPORTS = ['none', 'outbox', 'ses'] as const;
 export type IdentityEmailTransport = (typeof IDENTITY_EMAIL_TRANSPORTS)[number];
 
-/** Transports allowed to carry a reset link in production. Empty until a real provider adapter lands. */
-export const PRODUCTION_EMAIL_TRANSPORTS: readonly IdentityEmailTransport[] = [];
+/** Transports allowed to carry a reset link in production. */
+export const PRODUCTION_EMAIL_TRANSPORTS: readonly IdentityEmailTransport[] = ['ses'];
 
 /** A reset link is a bearer credential in a mailbox. One hour is the ceiling, half that the default. */
 export const MAX_PASSWORD_RESET_TTL = 60 * 60 * 1_000;
@@ -48,8 +51,23 @@ export const PASSWORD_RECOVERY_FIELDS = {
   /** The sender address. Required whenever a transport other than `none` is selected. */
   IDENTITY_EMAIL_FROM: string({ default: '', minLength: 0 }),
 
+  /**
+   * The display name in the From header, e.g. `Munaxa`. Optional. Never part of the address, so it
+   * cannot widen what the task role's `ses:FromAddress` condition allows.
+   */
+  IDENTITY_EMAIL_FROM_NAME: string({ default: '', minLength: 0 }),
+
   /** Where the `outbox` transport writes one JSON file per message. Development only. */
   IDENTITY_EMAIL_OUTBOX_DIR: string({ default: '', minLength: 0 }),
+
+  /** The AWS Region of the SES sending identity, e.g. `eu-central-1`. Required for `ses`. */
+  IDENTITY_EMAIL_SES_REGION: string({ default: '', minLength: 0 }),
+
+  /**
+   * The SES configuration set every message is sent with (bounce and complaint handling, sending
+   * events). Optional, but every AWS deployment names one.
+   */
+  IDENTITY_EMAIL_SES_CONFIGURATION_SET: string({ default: '', minLength: 0 }),
 };
 
 interface RecoveryView {
@@ -60,10 +78,22 @@ interface RecoveryView {
   readonly IDENTITY_PASSWORD_RESET_TTL: number;
   readonly IDENTITY_EMAIL_TRANSPORT: IdentityEmailTransport;
   readonly IDENTITY_EMAIL_FROM: string;
+  readonly IDENTITY_EMAIL_FROM_NAME: string;
   readonly IDENTITY_EMAIL_OUTBOX_DIR: string;
+  readonly IDENTITY_EMAIL_SES_REGION: string;
+  readonly IDENTITY_EMAIL_SES_CONFIGURATION_SET: string;
 }
 
 const EMAIL = /^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/;
+/** An AWS Region name such as `eu-central-1` or `us-gov-west-1`. */
+const AWS_REGION = /^[a-z]{2}(-[a-z]+)+-\d$/;
+/** SES's own rule for a configuration set name. */
+const SES_CONFIGURATION_SET = /^[A-Za-z0-9_-]{1,64}$/;
+/**
+ * A display name goes into the From header as a quoted string: printable ASCII without quotes,
+ * angle brackets or backslashes (so no header injection and no MIME encoding is needed).
+ */
+const DISPLAY_NAME = /^[\x20\x21\x23-\x3b\x3d\x3f-\x5b\x5d-\x7e]{1,64}$/;
 
 /** Every reason the recovery configuration is unsafe, in one list. */
 export const passwordRecoveryIssues = (
@@ -94,6 +124,34 @@ export const passwordRecoveryIssues = (
     issues.push({
       key: 'IDENTITY_EMAIL_OUTBOX_DIR',
       problem: 'must name a directory when IDENTITY_EMAIL_TRANSPORT=outbox.',
+    });
+  }
+  const fromName = resolved.IDENTITY_EMAIL_FROM_NAME;
+  if (fromName !== '' && !DISPLAY_NAME.test(fromName)) {
+    issues.push({
+      key: 'IDENTITY_EMAIL_FROM_NAME',
+      problem:
+        'must be 1-64 printable ASCII characters without quotes, angle brackets or backslashes.',
+    });
+  }
+  if (transport === 'ses' && !AWS_REGION.test(resolved.IDENTITY_EMAIL_SES_REGION)) {
+    issues.push({
+      key: 'IDENTITY_EMAIL_SES_REGION',
+      problem: 'must name the AWS Region of the SES sending identity (e.g. eu-central-1).',
+    });
+  }
+  const configurationSet = resolved.IDENTITY_EMAIL_SES_CONFIGURATION_SET;
+  if (configurationSet !== '' && !SES_CONFIGURATION_SET.test(configurationSet)) {
+    issues.push({
+      key: 'IDENTITY_EMAIL_SES_CONFIGURATION_SET',
+      problem: 'must be 1-64 characters of letters, digits, hyphens and underscores.',
+    });
+  }
+  if (production && transport === 'ses' && configurationSet === '') {
+    issues.push({
+      key: 'IDENTITY_EMAIL_SES_CONFIGURATION_SET',
+      problem:
+        'is required for ses in production: the configuration set carries bounce and complaint handling.',
     });
   }
   if (production && transport === 'outbox') {
