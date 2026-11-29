@@ -31,6 +31,22 @@ Then they are back in Docs, signed in.
    created in Docs with their roles first; the first sign-in links them by email). Enable the
    tenant setting `feature.federation`. The Docs outbound allow-list must include the identity host.
 
+## A product that needs two-step verification (School administrators)
+
+A client that needs the person signed in with a second factor adds `acr_values=mfa` to the
+authorize request (discovery lists `acr_values_supported: ["mfa"]`; the id token then carries
+`acr: "mfa"`). When the person's Identity session has no second factor:
+
+| Person                                      | What Identity does                                                                                                                             |
+| ------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| Not set up yet, signed in recently          | Two-step setup page ("Your role needs two-step verification…", QR code, recovery codes to copy or download), then back to the request          |
+| Not set up yet, signed in a while ago       | Sign-in first, then the setup page                                                                                                             |
+| Set up                                      | Sign-in page ("Please sign in again. You will be asked for the code…"), password and code, then back with `acr: "mfa"`                         |
+| Set up, signed in again and still no factor | Back to the client with `error=access_denied&error_description=mfa_required` (no loop; for example a company sign-in whose own MFA is trusted) |
+
+`prompt=none` with no second factor answers `interaction_required`. Logs
+`oidc.authorize.step_up`, `oidc.authorize.mfa_unavailable`.
+
 ## Invite people from a product (School staff)
 
 A product may create a Munaxa account for a member of **its own** organisation, so a school can add

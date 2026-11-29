@@ -71,6 +71,8 @@ export class OidcProviderController {
       'code_challenge',
       'code_challenge_method',
       'prompt',
+      'acr_values',
+      'mfa_step',
     ] as const) {
       const value = query[key];
       params[key] = typeof value === 'string' ? value : undefined;
@@ -92,6 +94,16 @@ export class OidcProviderController {
         response.redirect(
           303,
           `/api/auth/login?organisation=${encodeURIComponent(outcome.organisation)}&returnTo=${encodeURIComponent(outcome.returnTo)}`,
+        );
+        return;
+      case 'step-up':
+        // Not enrolled: the signed-in person sets up two-step verification, then comes back here,
+        // which (now enrolled) asks for a fresh sign-in with the code.
+        response.redirect(
+          303,
+          outcome.enrolled
+            ? `/api/auth/login?organisation=${encodeURIComponent(outcome.organisation)}&reason=mfa&returnTo=${encodeURIComponent(outcome.returnTo)}`
+            : `/api/auth/mfa/enroll?reason=required&returnTo=${encodeURIComponent(outcome.returnTo)}`,
         );
         return;
       default:

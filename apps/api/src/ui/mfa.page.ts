@@ -10,6 +10,7 @@
  */
 
 import { alert, escapeHtml as escape, field, frame } from './layout.js';
+import { qrSvg } from './qr-code.js';
 
 export type MfaPageState =
   | { readonly kind: 'verify' }
@@ -22,6 +23,8 @@ export interface MfaPageOptions {
   readonly returnTo: string;
   readonly state: MfaPageState;
   readonly error?: 'invalid' | 'expired' | 'locked' | 'unavailable' | undefined;
+  /** `required`: a product sent the person here because their role needs a second factor. */
+  readonly reason?: 'required' | undefined;
 }
 
 const COPY = {
@@ -35,12 +38,17 @@ const COPY = {
     enrollLead:
       'This account must use an authenticator app. Start setup, add the key to your app, then enter the code it shows.',
     start: 'Start setup',
-    key: 'Setup key (enter it in your authenticator app)',
+    required:
+      'Your role needs two-step verification before you can continue. Setup takes about a minute: you need an authenticator app (such as Microsoft Authenticator or Google Authenticator) on your phone.',
+    scan: 'Scan this code with your authenticator app',
+    key: 'Or enter this setup key in the app',
     link: 'Or open this link on the device with the app',
     confirm: 'Confirm',
     codesTitle: 'Save your recovery codes',
     codesLead:
       'Each code works once if you lose your device. They are shown only now. Store them somewhere safe.',
+    codesCopy: 'All codes, to copy',
+    download: 'Download the codes',
     continue: 'Continue',
     invalid: 'That code was not accepted. Try again.',
     expired: 'This sign-in has expired. Sign in again.',
@@ -58,11 +66,16 @@ const COPY = {
     enrollLead:
       'يجب أن يستخدم هذا الحساب تطبيق مصادقة. ابدأ الإعداد وأضف المفتاح إلى التطبيق ثم أدخل الرمز الذي يظهر.',
     start: 'بدء الإعداد',
-    key: 'مفتاح الإعداد (أدخله في تطبيق المصادقة)',
+    required:
+      'يحتاج دورك إلى التحقق بخطوتين قبل المتابعة. يستغرق الإعداد نحو دقيقة: تحتاج إلى تطبيق مصادقة (مثل Microsoft Authenticator أو Google Authenticator) على هاتفك.',
+    scan: 'امسح هذا الرمز بتطبيق المصادقة',
+    key: 'أو أدخل مفتاح الإعداد هذا في التطبيق',
     link: 'أو افتح هذا الرابط على الجهاز الذي فيه التطبيق',
     confirm: 'تأكيد',
     codesTitle: 'احفظ رموز الاسترداد',
     codesLead: 'كل رمز يعمل مرة واحدة إذا فقدت جهازك. تُعرض الآن فقط. احفظها في مكان آمن.',
+    codesCopy: 'كل الرموز، للنسخ',
+    download: 'تنزيل الرموز',
     continue: 'متابعة',
     invalid: 'لم يُقبل هذا الرمز. حاول مرة أخرى.',
     expired: 'انتهت صلاحية تسجيل الدخول هذا. سجّل الدخول مجددًا.',
@@ -104,12 +117,18 @@ export const mfaPage = (options: MfaPageOptions): string => {
     ${hidden}
     <button type="submit">${escape(copy.start)}</button>
   </form>`;
-      lead = terminal ? undefined : copy.enrollLead;
+      lead = terminal
+        ? undefined
+        : options.reason === 'required'
+          ? `${copy.required} ${copy.enrollLead}`
+          : copy.enrollLead;
       break;
     case 'enroll-confirm':
       title = copy.enrollTitle;
       lead = copy.enrollLead;
       body = `<div class="field">
+    <p class="lead">${escape(copy.scan)}</p>
+    ${qrSvg(options.state.uri, copy.scan)}
     <p class="lead">${escape(copy.key)}</p>
     <p class="secret"><code>${escape(options.state.secret.replaceAll(/(.{4})/g, '$1 ').trim())}</code></p>
     <p><a class="link" href="${escape(options.state.uri)}">${escape(copy.link)}</a></p>
@@ -123,8 +142,14 @@ export const mfaPage = (options: MfaPageOptions): string => {
     case 'recovery-codes':
       title = copy.codesTitle;
       lead = copy.codesLead;
+      // Walkthrough L-4: a way to keep them without retyping. No script runs on this page, so the
+      // copy is a read-only text box (select all, copy) and the download a data: link.
       body = `<ul class="codes">${options.state.codes.map((code) => `<li><code>${escape(code)}</code></li>`).join('')}</ul>
-  <a class="button" href="${escape(options.state.next)}">${escape(copy.continue)}</a>`;
+  ${field('allCodes', copy.codesCopy, `<textarea id="allCodes" readonly rows="${String(Math.min(options.state.codes.length, 10))}" spellcheck="false" autocomplete="off">${escape(options.state.codes.join('\n'))}</textarea>`, false)}
+  <div class="actions">
+    <a class="button secondary" download="munaxa-recovery-codes.txt" href="data:text/plain;charset=utf-8,${encodeURIComponent(`${copy.codesTitle}\n\n${options.state.codes.join('\n')}\n`)}">${escape(copy.download)}</a>
+    <a class="button" href="${escape(options.state.next)}">${escape(copy.continue)}</a>
+  </div>`;
       break;
   }
 

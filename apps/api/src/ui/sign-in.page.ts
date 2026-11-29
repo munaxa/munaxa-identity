@@ -41,6 +41,11 @@ export interface SignInPageOptions {
    * offers a route that answers 404 or 503.
    */
   readonly passwordRecovery?: boolean;
+  /**
+   * `mfa`: a product needs this person signed in with their second factor, and the current sign-in
+   * did not use it (walkthrough H-2). Said up front, so signing in again does not look like a loop.
+   */
+  readonly reason?: 'mfa' | undefined;
 }
 
 const COPY = {
@@ -62,6 +67,8 @@ const COPY = {
     company: 'Sign in with Microsoft or Google',
     forgot: 'Forgot your password?',
     sso: 'Sign-in with your company account could not be completed. Try again, or ask your administrator.',
+    stepUp:
+      'Please sign in again. You will be asked for the code from your authenticator app, which this service needs.',
   },
   ar: {
     title: 'تسجيل الدخول إلى مُناخة',
@@ -79,6 +86,8 @@ const COPY = {
     company: 'تسجيل الدخول عبر Microsoft أو Google',
     forgot: 'نسيت كلمة المرور؟',
     sso: 'تعذّر إكمال تسجيل الدخول بحساب مؤسستك. حاول مرة أخرى أو تواصل مع المسؤول.',
+    stepUp:
+      'يرجى تسجيل الدخول مجددًا. سيُطلب منك الرمز من تطبيق المصادقة، وهو ما تحتاجه هذه الخدمة.',
   },
 } as const;
 
@@ -121,6 +130,7 @@ export const signInPage = (options: SignInPageOptions): string => {
       <p class="lead">${escape(copy.lead)}</p>
     </header>
     ${alert('danger', 'alert', messageFor(options.error, copy))}
+    ${options.error === undefined && options.reason === 'mfa' ? alert('info', 'status', copy.stepUp) : ''}
     <form method="post" action="/api/auth/login">
     <input type="hidden" name="returnTo" value="${escape(options.returnTo)}">
     <input type="hidden" name="lang" value="${options.language}">
