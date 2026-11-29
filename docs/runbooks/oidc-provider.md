@@ -54,7 +54,12 @@ a teacher without an operator. Off unless `IDENTITY_OIDC_ACCOUNT_INVITES=enabled
 named in `IDENTITY_OIDC_INVITE_CLIENTS` (comma-separated). Startup refuses a named client that
 shares its organisation with any other client: an invited account is checked, and another product
 of that organisation (Docs with just-in-time provisioning) would accept it. Give such a school its
-own organisation first. Invitations also need
+own organisation first: one organisation per customer, created empty with
+
+    DIRECT_DATABASE_URL=… node apps/api/scripts/bootstrap-account.mjs \
+      --organisation al-noor --organisation-name 'Al Noor School' --organisation-only
+
+(no address, no password; the school then invites its administrator and staff). Invitations also need
 `IDENTITY_OIDC_PROVIDER=enabled` and `IDENTITY_PASSWORD_RESET=enabled` with a working email
 transport (`password-recovery.md`): the invitation is a recovery link.
 
