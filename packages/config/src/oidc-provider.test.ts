@@ -117,3 +117,51 @@ describe('Identity as an OIDC provider: configuration', () => {
     }
   });
 });
+
+describe('account invitations: configuration', () => {
+  const refusal = (source: Record<string, string>): string => {
+    try {
+      loadEnvironment(source);
+      return '';
+    } catch (error) {
+      return String((error as Error).message);
+    }
+  };
+  const clients = () => enabled(`school-acme|acme|${REDIRECT}`, `school-acme=${secret()}`);
+
+  it('is off by default, with a 72 hour link', () => {
+    const env = loadEnvironment(clients());
+    expect(env.IDENTITY_OIDC_ACCOUNT_INVITES).toBe('disabled');
+    expect(env.IDENTITY_OIDC_INVITE_TTL).toBe(72 * 60 * 60 * 1_000);
+  });
+
+  it('needs the provider on, because invitations come from its clients', () => {
+    expect(refusal({ ...complete, IDENTITY_OIDC_ACCOUNT_INVITES: 'enabled' })).toContain(
+      'IDENTITY_OIDC_ACCOUNT_INVITES: needs IDENTITY_OIDC_PROVIDER=enabled',
+    );
+  });
+
+  it('needs password recovery on, because the invitation is a recovery link', () => {
+    expect(
+      refusal({
+        ...clients(),
+        IDENTITY_OIDC_ACCOUNT_INVITES: 'enabled',
+        IDENTITY_PASSWORD_RESET: 'disabled',
+      }),
+    ).toContain('IDENTITY_OIDC_ACCOUNT_INVITES: needs IDENTITY_PASSWORD_RESET=enabled');
+    expect(
+      loadEnvironment({ ...clients(), IDENTITY_OIDC_ACCOUNT_INVITES: 'enabled' }),
+    ).toBeDefined();
+  });
+
+  it('keeps the link between an hour and a week', () => {
+    for (const ttl of ['30m', '8d']) {
+      expect(refusal({ ...clients(), IDENTITY_OIDC_INVITE_TTL: ttl })).toContain(
+        'IDENTITY_OIDC_INVITE_TTL',
+      );
+    }
+    expect(
+      loadEnvironment({ ...clients(), IDENTITY_OIDC_INVITE_TTL: '7d' }).IDENTITY_OIDC_INVITE_TTL,
+    ).toBe(7 * 24 * 60 * 60 * 1_000);
+  });
+});

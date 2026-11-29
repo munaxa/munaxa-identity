@@ -47,8 +47,12 @@ import type { IdentityEnvironment } from '@identity/config';
  * `CORRELATION` is set before anything else so a rejection at the edge is still traceable: a 429
  * with no correlation id is a support ticket nobody can answer.
  */
-/** The one route a product calls server to server: no browser, no cookie, no Origin. */
-const OIDC_TOKEN_ROUTE = '/api/auth/oidc/token';
+/** The routes a product calls server to server: no browser, no cookie, no Origin. */
+const SERVER_TO_SERVER_ROUTES: ReadonlySet<string> = new Set([
+  '/api/auth/oidc/token',
+  // A product inviting a member of its organisation (`OidcAccountsService`): client secret only.
+  '/api/auth/oidc/accounts',
+]);
 
 @Injectable()
 export class EdgeMiddleware implements NestMiddleware {
@@ -115,7 +119,9 @@ export class EdgeMiddleware implements NestMiddleware {
 
     const platformResponse = emptyResponse();
     const pipeline =
-      request.method === 'POST' && route === OIDC_TOKEN_ROUTE ? this.serverToServer : this.pipeline;
+      request.method === 'POST' && SERVER_TO_SERVER_ROUTES.has(route)
+        ? this.serverToServer
+        : this.pipeline;
     const short = await pipeline(platformRequest, platformResponse);
 
     for (const [name, value] of Object.entries(platformResponse.headers)) {
