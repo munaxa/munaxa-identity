@@ -84,17 +84,18 @@ Audit events (hash-chained trail): `auth.password.reset.requested` (success, or 
 | `IDENTITY_PASSWORD_RESET`              | `enabled` | `disabled` removes every route (404).                                                                                                                                    |
 | `IDENTITY_PASSWORD_RESET_URL`          | empty     | Absolute URL of the reset page. Origin must be in `CSRF_TRUSTED_ORIGINS`; https in production; no query, fragment or credentials. Required once a transport is selected. |
 | `IDENTITY_PASSWORD_RESET_TTL`          | `30m`     | 1 minute to 1 hour.                                                                                                                                                      |
-| `IDENTITY_EMAIL_TRANSPORT`             | `none`    | `none`, `outbox` (development) or `ses` (Amazon SES; the only one production accepts).                                                                                   |
+| `IDENTITY_EMAIL_TRANSPORT`             | `none`    | `none`, `outbox` (development), `ses` (Amazon SES) or `resend` (Resend). Production accepts `ses` and `resend`.                                                          |
 | `IDENTITY_EMAIL_FROM`                  | empty     | Sender address; required for any transport other than `none`. For `ses`, an address on the verified domain.                                                              |
 | `IDENTITY_EMAIL_FROM_NAME`             | empty     | Optional display name in the From header, e.g. `Munaxa`. Printable ASCII without quotes, angle brackets or backslashes.                                                  |
 | `IDENTITY_EMAIL_OUTBOX_DIR`            | empty     | Directory for `outbox`.                                                                                                                                                  |
+| `IDENTITY_EMAIL_RESEND_API_KEY`        | empty     | Secret. Resend API key (`re_…`), required for `resend`. A sending-only key for the sending domain. Never logged, redacted from the configuration.                        |
 | `IDENTITY_EMAIL_SES_REGION`            | empty     | Region of the SES identity, e.g. `eu-central-1`. Required for `ses`.                                                                                                     |
 | `IDENTITY_EMAIL_SES_CONFIGURATION_SET` | empty     | SES configuration set sent with every message. Required for `ses` in production.                                                                                         |
 
 Startup refuses, in production (`NODE_ENV=production`, which the AWS task definitions set):
 
-- `IDENTITY_PASSWORD_RESET=enabled` without the `ses` transport, or `ses` without a region,
-  sender or configuration set. This is deliberate: a reset flow that mails nothing is worse than
+- `IDENTITY_PASSWORD_RESET=enabled` without a production transport (`ses` or `resend`), `ses`
+  without a region, sender or configuration set, or `resend` without a key. This is deliberate: a reset flow that mails nothing is worse than
   none.
 - `IDENTITY_EMAIL_TRANSPORT=outbox`, whatever the recovery setting: it writes live links to disk.
 
@@ -102,7 +103,23 @@ In development, `IDENTITY_EMAIL_TRANSPORT=outbox` with `IDENTITY_EMAIL_OUTBOX_DI
 `IDENTITY_PASSWORD_RESET_URL=http://localhost:4001/api/auth/password/reset` gives a working flow:
 each message is a `0600` JSON file holding the link.
 
-## Email delivery on AWS
+## Email delivery with Resend (Munaxa's choice, owner decision 29 Nov 2026)
+
+`ResendEmailTransport` (`apps/api/src/delivery/email.ts`): one `fetch` to
+`POST https://api.resend.com/emails`, no SDK.
+
+- **Key**: `IDENTITY_EMAIL_RESEND_API_KEY`, from the secret bundle. Use a sending-only key limited
+  to the sending domain. It is never logged and never part of a delivery result.
+- **Sender** from configuration only (`IDENTITY_EMAIL_FROM` on a domain verified in Resend, optional
+  `IDENTITY_EMAIL_FROM_NAME`).
+- **Idempotency**: the message id is sent as `Idempotency-Key`, so a retry after a timeout that in
+  fact succeeded sends nothing twice.
+- **Failures**: 429 and 5xx, timeouts (10 s) and network errors are retryable; any other 4xx
+  (rejected address, unverified domain, bad or revoked key) is permanent and the link is revoked.
+  Only `resend:<status>` is kept: never the response body, which can name the recipient.
+- **Bounces and complaints** are handled by Resend's own suppression list.
+
+## Email delivery on AWS (SES, alternative)
 
 `SesEmailTransport` (`apps/api/src/delivery/email.ts`) implements Platform's
 `NotificationTransportPort` with Amazon SES v2 `SendEmail` (`@aws-sdk/client-sesv2`):

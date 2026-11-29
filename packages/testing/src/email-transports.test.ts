@@ -3,6 +3,7 @@ import type { TenantId, UserId } from '@munaxa/types';
 import { describe, expect, it } from 'vitest';
 
 import {
+  ResendEmailTransport,
   SesEmailTransport,
   emailTransportFor,
   sendEmail,
@@ -11,6 +12,8 @@ import {
 import { signInPage } from '../../../apps/api/src/ui/sign-in.page.js';
 
 /**
+ * The production email transports (SES and Resend), against stubs of the one call each makes.
+ *
  * The SES transport, against a stub of the one SES call it makes. What matters: the sender comes
  * from configuration and never from the message, the configuration set is always attached, and a
  * failure is classified (retry or revoke) without the recipient's address ever reaching the result,
@@ -170,10 +173,123 @@ describe('SesEmailTransport', () => {
       IDENTITY_EMAIL_FROM_NAME: 'Munaxa',
       IDENTITY_EMAIL_SES_REGION: 'eu-central-1',
       IDENTITY_EMAIL_SES_CONFIGURATION_SET: 'identity-test',
+      IDENTITY_EMAIL_RESEND_API_KEY: '',
     });
     expect(selected).toBeInstanceOf(SesEmailTransport);
     expect(selected?.productionGrade).toBe(true);
     expect(selected?.name).toBe('ses');
+  });
+});
+
+const KEY = 're_test_0123456789abcdefghij';
+
+const respond = (status: number, body: unknown = {}): Response =>
+  new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+
+const resend = (handler: (url: string, init: RequestInit) => Promise<Response>) => {
+  const calls: { url: string; init: RequestInit }[] = [];
+  const transport = new ResendEmailTransport({
+    apiKey: KEY,
+    from: 'no-reply@munaxa.example',
+    fromName: 'Munaxa',
+    timeoutMs: 50,
+    fetch: ((url: string, init: RequestInit) => {
+      calls.push({ url, init });
+      return handler(url, init);
+    }) as unknown as typeof fetch,
+  });
+  return { transport, calls };
+};
+
+describe('ResendEmailTransport', () => {
+  it('posts one message from the configured sender, keyed for idempotency', async () => {
+    const { transport, calls } = resend(() => Promise.resolve(respond(200, { id: 'rs-1' })));
+    expect(await transport.send(message())).toEqual({ delivered: true, providerMessageId: 'rs-1' });
+
+    expect(calls).toHaveLength(1);
+    const { url, init } = calls[0]!;
+    expect(url).toBe('https://api.resend.com/emails');
+    expect(init.method).toBe('POST');
+    const headers = init.headers as Record<string, string>;
+    expect(headers.authorization).toBe(`Bearer ${KEY}`);
+    expect(headers['idempotency-key']).toBe('mail_1');
+    const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+    expect(body).toEqual({
+      from: '"Munaxa" <no-reply@munaxa.example>',
+      to: [RECIPIENT],
+      subject: 'Reset your Munaxa password',
+      text: message().body,
+      tags: [{ name: 'template', value: 'security_password-reset-requested' }],
+    });
+    expect(String(init.body)).not.toContain('evil.example');
+  });
+
+  it('calls 429 and 5xx retryable and every other refusal permanent', async () => {
+    for (const [status, retryable] of [
+      [429, true],
+      [500, true],
+      [503, true],
+      [400, false],
+      [401, false],
+      [403, false],
+      [422, false],
+    ] as const) {
+      const { transport } = resend(() =>
+        Promise.resolve(respond(status, { message: `The ${RECIPIENT} address was rejected` })),
+      );
+      const result = await transport.send(message());
+      expect(result).toEqual({ delivered: false, error: `resend:${String(status)}`, retryable });
+      // Neither the response body (it can name the recipient) nor the key reaches the result.
+      expect(JSON.stringify(result)).not.toContain(RECIPIENT);
+      expect(JSON.stringify(result)).not.toContain(KEY);
+    }
+  });
+
+  it('calls a network failure or a timeout retryable', async () => {
+    const down = resend(() => Promise.reject(new TypeError('fetch failed')));
+    expect(await down.transport.send(message())).toEqual({
+      delivered: false,
+      error: 'resend:NetworkError',
+      retryable: true,
+    });
+
+    const hung = resend(
+      (_url, init) =>
+        new Promise((_resolve, reject) => {
+          init.signal?.addEventListener('abort', () => {
+            reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+          });
+        }),
+    );
+    expect(await hung.transport.send(message())).toEqual({
+      delivered: false,
+      error: 'resend:Timeout',
+      retryable: true,
+    });
+  });
+
+  it('refuses a message without an address, without calling Resend', async () => {
+    const { transport, calls } = resend(() => Promise.resolve(respond(200, { id: 'x' })));
+    expect(await transport.send(message({ recipient: { userId: 'u' as UserId } }))).toEqual({
+      delivered: false,
+      error: 'resend:NoRecipient',
+      retryable: false,
+    });
+    expect(calls).toHaveLength(0);
+  });
+
+  it('is production-grade and selected by IDENTITY_EMAIL_TRANSPORT=resend', () => {
+    const selected = emailTransportFor({
+      IDENTITY_EMAIL_TRANSPORT: 'resend',
+      IDENTITY_EMAIL_OUTBOX_DIR: '',
+      IDENTITY_EMAIL_FROM: 'no-reply@munaxa.example',
+      IDENTITY_EMAIL_FROM_NAME: 'Munaxa',
+      IDENTITY_EMAIL_SES_REGION: '',
+      IDENTITY_EMAIL_SES_CONFIGURATION_SET: '',
+      IDENTITY_EMAIL_RESEND_API_KEY: KEY,
+    });
+    expect(selected).toBeInstanceOf(ResendEmailTransport);
+    expect(selected?.productionGrade).toBe(true);
   });
 });
 

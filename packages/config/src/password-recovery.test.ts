@@ -200,4 +200,32 @@ describe('password recovery configuration', () => {
       ).toContain('CSRF_TRUSTED_ORIGINS');
     });
   });
+
+  describe('the resend transport', () => {
+    const key = 're_test_0123456789abcdefghij';
+    const resend = {
+      IDENTITY_EMAIL_TRANSPORT: 'resend',
+      IDENTITY_EMAIL_FROM: 'no-reply@id.example.test',
+      IDENTITY_EMAIL_RESEND_API_KEY: key,
+      IDENTITY_PASSWORD_RESET_URL: 'https://id.example.test/api/auth/password/reset',
+    };
+
+    it('starts production with recovery enabled', () => {
+      const env = loadEnvironment({ ...production, ...resend });
+      expect(env.IDENTITY_PASSWORD_RESET).toBe('enabled');
+      expect(env.IDENTITY_EMAIL_TRANSPORT).toBe('resend');
+    });
+
+    it('requires an API key that looks like one', () => {
+      for (const value of ['', 'not-a-key', 're_short']) {
+        expect(
+          problems({ ...production, ...resend, IDENTITY_EMAIL_RESEND_API_KEY: value }),
+        ).toContain('IDENTITY_EMAIL_RESEND_API_KEY');
+      }
+    });
+
+    it('never names the key in a startup error', () => {
+      expect(problems({ ...production, ...resend, IDENTITY_EMAIL_FROM: '' })).not.toContain(key);
+    });
+  });
 });
