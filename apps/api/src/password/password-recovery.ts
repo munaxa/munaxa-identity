@@ -418,7 +418,7 @@ export class PasswordRecovery {
       pepper: options.pepper,
       deliver: async (delivery) => {
         recipient = delivery.userId;
-        await this.#deliverInvitation(input.organisation, input.invitedBy, delivery);
+        await this.#deliverInvitation(input.organisation, delivery);
       },
       onReset: (tenantId, userId) => options.revokeCredentials(tenantId, userId),
     });
@@ -571,11 +571,7 @@ export class PasswordRecovery {
     });
   }
 
-  async #deliverInvitation(
-    organisation: string,
-    invitedBy: string,
-    input: DeliverResetInput,
-  ): Promise<void> {
+  async #deliverInvitation(organisation: string, input: DeliverResetInput): Promise<void> {
     const transport = this.#options.transport;
     if (transport === undefined) throw new Error('no delivery transport');
     if (!EMAIL.test(input.identifier)) throw new Error('identifier is not an email address');
@@ -585,8 +581,8 @@ export class PasswordRecovery {
     link.searchParams.set('token', input.token);
     const days = Math.max(1, Math.round((input.expiresAt - Date.now()) / 86_400_000));
     const product = this.#options.productName ?? 'Munaxa';
-    // `invitedBy` is the product's name for itself (a configured client id), never free text from
-    // the inviting person, so nothing a user typed reaches the message.
+    // Fixed wording: nothing the inviting person or product typed reaches the message. `invitedBy`
+    // (a configured client id) goes to the audit trail only.
     await sendEmail(
       transport,
       {
@@ -596,7 +592,7 @@ export class PasswordRecovery {
         recipient: { userId: input.userId, email: input.identifier },
         subject: `You have been invited to ${product}`,
         body:
-          `An account has been made for you (${invitedBy}). Use this link within ${String(days)} ` +
+          `Your school or organisation has made a ${product} account for you. Use this link within ${String(days)} ` +
           `day${days === 1 ? '' : 's'} to choose your password: ${link.toString()}\n\n` +
           'Then sign in with this email address and that password. If you were not expecting this, ' +
           'you can ignore this message.',
