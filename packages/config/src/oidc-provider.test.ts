@@ -186,6 +186,20 @@ describe('account invitations: configuration', () => {
     ).toContain('school-acme shares organisation acme with docs-acme');
   });
 
+  it('treats organisation keys that differ only in letter case as one organisation', () => {
+    const shared = enabled(
+      `school-acme|Acme|${REDIRECT};docs-acme|acme|${REDIRECT}`,
+      `school-acme=${secret()},docs-acme=${secret()}`,
+    );
+    expect(
+      refusal({
+        ...shared,
+        IDENTITY_OIDC_ACCOUNT_INVITES: 'enabled',
+        IDENTITY_OIDC_INVITE_CLIENTS: 'school-acme',
+      }),
+    ).toContain('school-acme shares organisation Acme with docs-acme');
+  });
+
   it('keeps the link between an hour and a week', () => {
     for (const ttl of ['30m', '8d']) {
       expect(refusal({ ...clients(), IDENTITY_OIDC_INVITE_TTL: ttl })).toContain(
