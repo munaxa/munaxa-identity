@@ -23,6 +23,14 @@
  *   DIRECT_DATABASE_URL=… IDENTITY_OWNER_EMAIL=… IDENTITY_OWNER_PASSWORD=… \
  *     node apps/api/scripts/bootstrap-account.mjs --organisation acme [--role work-staging-operator]
  *
+ * `--organisation-only` creates the organisation and nothing else: no address, no password. Used
+ * for a customer whose people are then invited by the product they bought (a school invites its
+ * administrator and staff through `POST /api/auth/oidc/accounts`), so nobody at Munaxa ever holds
+ * a password for them.
+ *
+ *   DIRECT_DATABASE_URL=… node apps/api/scripts/bootstrap-account.mjs \
+ *     --organisation al-noor --organisation-name 'Al Noor School' --organisation-only
+ *
  * **The password never travels as a command-line value or a task override.** On ECS it is injected
  * from a one-run secret bundle (`docs/runbooks/aws.md`), where the task definition holds only the
  * secret's ARN; anywhere else `IDENTITY_OWNER_PASSWORD_FILE` names a file holding it. An override
@@ -75,6 +83,38 @@ const withTenant = async (client, tenantId, work) => {
   }
 };
 
+/** Create the organisation when it does not exist; report it when it does. Writes nothing else. */
+const createOrganisationOnly = async (connection, slug, organisationName) => {
+  const pool = new pg.Pool({ connectionString: connection, max: 1 });
+  const client = await pool.connect();
+  try {
+    const created = await client.query(
+      `insert into identity_tenant (id, key, name, status, created_at)
+       values ($1, $2, $3, 'active', now())
+       on conflict (key) do nothing
+       returning id`,
+      [randomUUID(), slug.toLowerCase(), organisationName],
+    );
+    if (created.rows[0] !== undefined) {
+      process.stdout.write(
+        `Created organisation ${slug.toLowerCase()} (${organisationName}): ${created.rows[0].id}\n`,
+      );
+      return;
+    }
+    const found = await client.query(
+      'select id, name, status from identity_tenant where key = $1',
+      [slug.toLowerCase()],
+    );
+    process.stdout.write(
+      `Organisation ${slug.toLowerCase()} already exists (${found.rows[0]?.name}, ${found.rows[0]?.status}): ` +
+        `${found.rows[0]?.id}. Nothing was written.\n`,
+    );
+  } finally {
+    client.release();
+    await pool.end();
+  }
+};
+
 const run = async () => {
   const connection =
     process.env.DIRECT_DATABASE_URL ??
@@ -85,6 +125,7 @@ const run = async () => {
   const slug = (argument('organisation') ?? process.env.IDENTITY_DEFAULT_ORGANISATION ?? '').trim();
   const organisationName = argument('organisation-name') ?? slug;
   const roleKey = argument('role');
+  const organisationOnly = process.argv.includes('--organisation-only');
 
   if (!connection) {
     fail(
@@ -92,9 +133,17 @@ const run = async () => {
         'an organisation is not something the application role may do, and this script does not ask it to.',
     );
   }
-  if (email === '') fail('Set IDENTITY_OWNER_EMAIL.');
   if (slug === '')
     fail('Give --organisation <slug>: an account belongs to exactly one organisation.');
+  if (organisationOnly && roleKey !== undefined)
+    fail('--organisation-only creates no account, so it cannot be given --role.');
+  if (!/^[a-z0-9][a-z0-9._-]{0,127}$/i.test(slug))
+    fail('--organisation is a key of letters, digits, ".", "_" and "-", at most 128.');
+  if (organisationOnly) {
+    await createOrganisationOnly(connection, slug, organisationName);
+    return;
+  }
+  if (email === '') fail('Set IDENTITY_OWNER_EMAIL.');
 
   // The real policy, not a relaxed one, checked before anything is written. Violations are listed
   // all at once so an operator fixes them in one attempt. No password is fine at this point: it is
