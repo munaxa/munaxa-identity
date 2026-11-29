@@ -105,6 +105,11 @@ export class AuthService {
     return this.environment.IDENTITY_SSO === 'enabled';
   }
 
+  /** Whether the sign-in page offers "Forgot your password?": recovery is on and can deliver. */
+  public get passwordRecoveryAvailable(): boolean {
+    return this.security.recovery.availability === 'available';
+  }
+
   /** Whether the sign-in form must ask which organisation somebody belongs to. */
   public get hasDefaultOrganisation(): boolean {
     return this.environment.IDENTITY_DEFAULT_ORGANISATION.trim() !== '';

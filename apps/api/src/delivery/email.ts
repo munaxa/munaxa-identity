@@ -1,6 +1,7 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import { SESv2Client, SendEmailCommand, type SendEmailCommandInput } from '@aws-sdk/client-sesv2';
 import type {
   DeliveryResult,
   NotificationMessage,
@@ -12,17 +13,18 @@ import type { IdentityEnvironment } from '@identity/config';
  * Email delivery: the port, and the transports this repository ships.
  *
  * The port is Platform's `NotificationTransportPort`, unchanged — one `send` that returns whether
- * the message was accepted and whether a failure is worth retrying. Identity adds no provider SDK
- * and no provider credentials. A real provider (on AWS, the SES v2 `SendEmail` API called with the
- * ECS task role, never an SMTP user with a long-lived password) is one more class implementing this
- * interface; see `docs/runbooks/password-recovery.md`.
+ * the message was accepted and whether a failure is worth retrying. See
+ * `docs/runbooks/password-recovery.md`.
  *
- * What ships today:
+ * What ships:
  *
  * - **none** — there is no transport. Recovery reports itself unavailable and creates no tokens.
  * - **outbox** — writes each message to a JSON file in a directory. For development and tests: a
  *   developer can follow a reset link without a mail server, and nothing about the message reaches
  *   a log. The configuration refuses it in production.
+ * - **ses** — Amazon SES v2 `SendEmail` over HTTPS, signed with whatever credentials the AWS SDK's
+ *   default chain finds: on ECS, the task role. No SMTP user, no access key, nothing secret in
+ *   configuration. The only production-grade transport.
  *
  * A transport never logs a message body or a recipient. The reset link *is* the credential, so a
  * log line holding it is a log line that can take over an account.
@@ -78,13 +80,170 @@ export class MemoryEmailTransport implements EmailTransport {
   }
 }
 
+/** The one SES call this transport makes; the real client, or a stub in tests. */
+export interface SesSender {
+  send(command: SendEmailCommand): Promise<{ readonly MessageId?: string | undefined }>;
+}
+
+export interface SesEmailTransportOptions {
+  /** The verified sender address. The task role may send only from this address. */
+  readonly from: string;
+  /** Optional display name, e.g. `Munaxa`. */
+  readonly fromName?: string;
+  readonly region: string;
+  /** SES configuration set: suppression, bounce and complaint handling. */
+  readonly configurationSet?: string;
+  /** Injected in tests. Defaults to an SES v2 client for `region` with the default credential chain. */
+  readonly client?: SesSender;
+}
+
+/**
+ * SES failures that a later attempt can fix: throttling, SES-side faults and the network. Anything
+ * else (a rejected or suppressed address, an unverified sender, sending paused, access denied) is
+ * permanent for this message, so the recovery service revokes the link it carried at once.
+ */
+const SES_RETRYABLE = new Set([
+  'TooManyRequestsException',
+  'ThrottlingException',
+  'LimitExceededException',
+  'InternalFailure',
+  'InternalServiceError',
+  'ServiceUnavailable',
+  'ServiceUnavailableException',
+  'RequestTimeout',
+  'RequestTimeoutException',
+  'TimeoutError',
+  'NetworkingError',
+  'ECONNRESET',
+  'ECONNREFUSED',
+  'ETIMEDOUT',
+  'EAI_AGAIN',
+]);
+
+const sesFailure = (error: unknown): DeliveryResult => {
+  const failure = error as {
+    readonly name?: unknown;
+    readonly code?: unknown;
+    readonly $metadata?: { readonly httpStatusCode?: unknown };
+    readonly $fault?: unknown;
+  };
+  // Only the error's *name* leaves this function. SES puts the recipient's address in some error
+  // messages ("... failed the check: someone@example.com"), and a log line must never hold one.
+  const name =
+    typeof failure.name === 'string' && /^[A-Za-z0-9_]{1,64}$/.test(failure.name)
+      ? failure.name
+      : typeof failure.code === 'string' && /^[A-Z0-9_]{1,32}$/.test(failure.code)
+        ? failure.code
+        : 'Error';
+  const status = failure.$metadata?.httpStatusCode;
+  const retryable =
+    SES_RETRYABLE.has(name) ||
+    (typeof failure.code === 'string' && SES_RETRYABLE.has(failure.code)) ||
+    failure.$fault === 'server' ||
+    (typeof status === 'number' && (status === 429 || status >= 500));
+  return { delivered: false, error: `ses:${name}`, retryable };
+};
+
+/** Header-safe display name: the configuration already refuses quotes, brackets and line breaks. */
+const formatFrom = (address: string, name: string | undefined): string =>
+  name === undefined || name === '' ? address : `"${name}" <${address}>`;
+
+/**
+ * Amazon SES v2 `SendEmail`. One message, one recipient, plain text (and HTML when the message
+ * has it), sent from the configured address only: the message's own metadata never chooses the
+ * sender. The SDK's retries are off (`maxAttempts: 1`) because `sendEmail` below already retries
+ * what is retryable; two layers of retry would multiply into nine attempts.
+ */
+export class SesEmailTransport implements EmailTransport {
+  public readonly channel = 'email' as const;
+  public readonly name = 'ses';
+  public readonly productionGrade = true;
+  readonly #client: SesSender;
+  readonly #options: SesEmailTransportOptions;
+
+  public constructor(options: SesEmailTransportOptions) {
+    this.#options = options;
+    this.#client =
+      options.client ??
+      new SESv2Client({
+        region: options.region,
+        maxAttempts: 1,
+        // A hung connection must not hold a request job forever (recovery runs off the request
+        // path, but its in-flight cap is per replica).
+        requestHandler: { connectionTimeout: 3_000, requestTimeout: 10_000 },
+      });
+  }
+
+  public async send(message: NotificationMessage): Promise<DeliveryResult> {
+    const to = message.recipient.email;
+    if (to === undefined || to === '') {
+      return { delivered: false, error: 'ses:NoRecipient', retryable: false };
+    }
+    const input: SendEmailCommandInput = {
+      FromEmailAddress: formatFrom(this.#options.from, this.#options.fromName),
+      Destination: { ToAddresses: [to] },
+      Content: {
+        Simple: {
+          Subject: { Data: message.subject ?? '', Charset: 'UTF-8' },
+          Body: {
+            Text: { Data: message.body, Charset: 'UTF-8' },
+            ...(message.html === undefined
+              ? {}
+              : { Html: { Data: message.html, Charset: 'UTF-8' } }),
+          },
+        },
+      },
+      ...(this.#options.configurationSet === undefined || this.#options.configurationSet === ''
+        ? {}
+        : { ConfigurationSetName: this.#options.configurationSet }),
+      // Tags reach SES sending events (bounces, complaints) so a failure can be tied to the kind
+      // of message. Only the template id: never an address, a user id or anything from the link.
+      ...(message.templateId === undefined
+        ? {}
+        : {
+            EmailTags: [
+              { Name: 'template', Value: message.templateId.replace(/[^A-Za-z0-9_-]/g, '_') },
+            ],
+          }),
+    };
+    try {
+      const output = await this.#client.send(new SendEmailCommand(input));
+      return {
+        delivered: true,
+        ...(output.MessageId === undefined ? {} : { providerMessageId: output.MessageId }),
+      };
+    } catch (error) {
+      return sesFailure(error);
+    }
+  }
+
+  public healthy(): Promise<boolean> {
+    return Promise.resolve(true);
+  }
+}
+
 /** The transport the configuration selects, or `undefined` for `none`. */
 export const emailTransportFor = (
-  environment: Pick<IdentityEnvironment, 'IDENTITY_EMAIL_TRANSPORT' | 'IDENTITY_EMAIL_OUTBOX_DIR'>,
+  environment: Pick<
+    IdentityEnvironment,
+    | 'IDENTITY_EMAIL_TRANSPORT'
+    | 'IDENTITY_EMAIL_OUTBOX_DIR'
+    | 'IDENTITY_EMAIL_FROM'
+    | 'IDENTITY_EMAIL_FROM_NAME'
+    | 'IDENTITY_EMAIL_SES_REGION'
+    | 'IDENTITY_EMAIL_SES_CONFIGURATION_SET'
+  >,
 ): EmailTransport | undefined => {
   switch (environment.IDENTITY_EMAIL_TRANSPORT) {
     case 'outbox':
       return new OutboxEmailTransport(environment.IDENTITY_EMAIL_OUTBOX_DIR);
+    case 'ses':
+      return new SesEmailTransport({
+        from: environment.IDENTITY_EMAIL_FROM,
+        fromName: environment.IDENTITY_EMAIL_FROM_NAME,
+        region: environment.IDENTITY_EMAIL_SES_REGION,
+        configurationSet: environment.IDENTITY_EMAIL_SES_CONFIGURATION_SET,
+      });
     default:
       return undefined;
   }
