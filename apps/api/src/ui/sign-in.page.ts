@@ -147,16 +147,20 @@ export const signInPage = (options: SignInPageOptions): string => {
       true,
     )}
     ${
-      options.organisationRequired
-        ? field(
-            'organisation',
-            copy.organisation,
-            `<input id="organisation" name="organisation" autocomplete="organization" spellcheck="false" required${
-              options.organisation === undefined ? '' : ` value="${escape(options.organisation)}"`
-            }>`,
-            true,
-          )
-        : ''
+      options.organisationRequired && options.organisation !== undefined
+        ? // A product sent the person here for its own organisation (the school code they already
+          // typed there): do not ask again (walkthrough L-3). Identity still checks it.
+          `<input type="hidden" name="organisation" value="${escape(options.organisation)}">`
+        : options.organisationRequired
+          ? field(
+              'organisation',
+              copy.organisation,
+              `<input id="organisation" name="organisation" autocomplete="organization" spellcheck="false" required${
+                options.organisation === undefined ? '' : ` value="${escape(options.organisation)}"`
+              }>`,
+              true,
+            )
+          : ''
     }
     <button type="submit">${escape(copy.submit)}</button>
     </form>${

@@ -98,4 +98,15 @@ describe('two-step pages (walkthrough H-2, M-15, L-4)', () => {
     });
     expect(page).toContain('Please sign in again. You will be asked for the code');
   });
+
+  it('does not ask again for an organisation a product already named (walkthrough L-3)', () => {
+    const page = signInPage({
+      language: 'en',
+      returnTo: '/',
+      organisationRequired: true,
+      organisation: 'munaxa-test-school',
+    });
+    expect(page).toContain('<input type="hidden" name="organisation" value="munaxa-test-school">');
+    expect(page).not.toContain('id="organisation"');
+  });
 });
