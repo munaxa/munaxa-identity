@@ -11,20 +11,22 @@ import { duration, oneOf, string } from '@munaxa/config';
  * owner is told "check your email", nothing arrives, and the only artefact is a live credential in
  * a table. So there are exactly two honest production states — recovery `disabled`, said out loud
  * in the deployment's configuration, or `enabled` with a transport that actually delivers — and
- * none in between. The one production-grade transport is `ses` (Amazon SES v2 `SendEmail`, signed
- * with the ECS task role; `docs/runbooks/password-recovery.md`, "Email delivery on AWS"). A
- * deployment without it sets `IDENTITY_PASSWORD_RESET=disabled`.
+ * none in between. The production-grade transports are `resend` (Resend's HTTPS API with an API
+ * key) and `ses` (Amazon SES v2 `SendEmail`, signed with the ECS task role); see
+ * `docs/runbooks/password-recovery.md`. A deployment without one sets
+ * `IDENTITY_PASSWORD_RESET=disabled`.
  */
 
 /**
  * `none` delivers nothing and makes recovery answer "unavailable"; `outbox` writes files, for
- * development; `ses` sends through Amazon SES with the task's own AWS credentials.
+ * development; `ses` sends through Amazon SES with the task's own AWS credentials; `resend` sends
+ * through Resend's HTTPS API with an API key.
  */
-export const IDENTITY_EMAIL_TRANSPORTS = ['none', 'outbox', 'ses'] as const;
+export const IDENTITY_EMAIL_TRANSPORTS = ['none', 'outbox', 'ses', 'resend'] as const;
 export type IdentityEmailTransport = (typeof IDENTITY_EMAIL_TRANSPORTS)[number];
 
 /** Transports allowed to carry a reset link in production. */
-export const PRODUCTION_EMAIL_TRANSPORTS: readonly IdentityEmailTransport[] = ['ses'];
+export const PRODUCTION_EMAIL_TRANSPORTS: readonly IdentityEmailTransport[] = ['ses', 'resend'];
 
 /** A reset link is a bearer credential in a mailbox. One hour is the ceiling, half that the default. */
 export const MAX_PASSWORD_RESET_TTL = 60 * 60 * 1_000;
@@ -68,6 +70,13 @@ export const PASSWORD_RECOVERY_FIELDS = {
    * events). Optional, but every AWS deployment names one.
    */
   IDENTITY_EMAIL_SES_CONFIGURATION_SET: string({ default: '', minLength: 0 }),
+
+  /**
+   * The Resend API key, for `resend`. A secret: supplied through the secret mechanism (on AWS, a
+   * key of the identity bundle), redacted from every rendering of the configuration, never logged.
+   * A sending-only key restricted to the sending domain is enough and is what to issue.
+   */
+  IDENTITY_EMAIL_RESEND_API_KEY: string({ secret: true, default: '', minLength: 0 }),
 };
 
 interface RecoveryView {
@@ -82,6 +91,7 @@ interface RecoveryView {
   readonly IDENTITY_EMAIL_OUTBOX_DIR: string;
   readonly IDENTITY_EMAIL_SES_REGION: string;
   readonly IDENTITY_EMAIL_SES_CONFIGURATION_SET: string;
+  readonly IDENTITY_EMAIL_RESEND_API_KEY: string;
 }
 
 const EMAIL = /^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/;
@@ -145,6 +155,15 @@ export const passwordRecoveryIssues = (
     issues.push({
       key: 'IDENTITY_EMAIL_SES_CONFIGURATION_SET',
       problem: 'must be 1-64 characters of letters, digits, hyphens and underscores.',
+    });
+  }
+  if (
+    transport === 'resend' &&
+    !/^re_[\x21-\x7e]{16,}$/.test(resolved.IDENTITY_EMAIL_RESEND_API_KEY)
+  ) {
+    issues.push({
+      key: 'IDENTITY_EMAIL_RESEND_API_KEY',
+      problem: 'must be a Resend API key (re_...) when IDENTITY_EMAIL_TRANSPORT=resend.',
     });
   }
   if (production && transport === 'ses' && configurationSet === '') {

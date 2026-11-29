@@ -24,7 +24,9 @@ import type { IdentityEnvironment } from '@identity/config';
  *   a log. The configuration refuses it in production.
  * - **ses** — Amazon SES v2 `SendEmail` over HTTPS, signed with whatever credentials the AWS SDK's
  *   default chain finds: on ECS, the task role. No SMTP user, no access key, nothing secret in
- *   configuration. The only production-grade transport.
+ *   configuration. Production-grade.
+ * - **resend** — Resend's `POST /emails` HTTPS API with an API key from the secret bundle. No SDK:
+ *   one `fetch`. Production-grade.
  *
  * A transport never logs a message body or a recipient. The reset link *is* the credential, so a
  * log line holding it is a log line that can take over an account.
@@ -222,6 +224,113 @@ export class SesEmailTransport implements EmailTransport {
   }
 }
 
+export interface ResendEmailTransportOptions {
+  readonly apiKey: string;
+  /** The sender address, on a domain verified in Resend. Configuration only. */
+  readonly from: string;
+  readonly fromName?: string;
+  /** Defaults to Resend's API. Overridable only in tests. */
+  readonly endpoint?: string;
+  readonly timeoutMs?: number;
+  /** Injected in tests; defaults to the global `fetch`. */
+  readonly fetch?: typeof fetch;
+}
+
+/**
+ * Resend, over its HTTPS API (`POST https://api.resend.com/emails`).
+ *
+ * Classification is by HTTP status: 2xx delivered; 429 (rate) and 5xx retryable; any other 4xx
+ * (rejected address, unverified domain, bad or revoked key) permanent, so the link is revoked at
+ * once. A network failure or the timeout is retryable: Resend gave no verdict. The message id is
+ * sent as `Idempotency-Key`, so a retry after a timeout that in fact succeeded is not a second
+ * email. Only `resend:<status>` leaves this class: never the response body (it can name the
+ * recipient) and never the key.
+ */
+export class ResendEmailTransport implements EmailTransport {
+  public readonly channel = 'email' as const;
+  public readonly name = 'resend';
+  public readonly productionGrade = true;
+  readonly #options: ResendEmailTransportOptions;
+  readonly #fetch: typeof fetch;
+
+  public constructor(options: ResendEmailTransportOptions) {
+    this.#options = options;
+    this.#fetch = options.fetch ?? fetch;
+  }
+
+  public async send(message: NotificationMessage): Promise<DeliveryResult> {
+    const to = message.recipient.email;
+    if (to === undefined || to === '') {
+      return { delivered: false, error: 'resend:NoRecipient', retryable: false };
+    }
+    const abort = new AbortController();
+    const timer = setTimeout(() => {
+      abort.abort();
+    }, this.#options.timeoutMs ?? 10_000);
+    try {
+      const response = await this.#fetch(
+        this.#options.endpoint ?? 'https://api.resend.com/emails',
+        {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${this.#options.apiKey}`,
+            'content-type': 'application/json',
+            'idempotency-key': message.id,
+          },
+          body: JSON.stringify({
+            from: formatFrom(this.#options.from, this.#options.fromName),
+            to: [to],
+            subject: message.subject ?? '',
+            text: message.body,
+            ...(message.html === undefined ? {} : { html: message.html }),
+            // Only the kind of message: never an address, a user id or anything from the link.
+            ...(message.templateId === undefined
+              ? {}
+              : {
+                  tags: [
+                    { name: 'template', value: message.templateId.replace(/[^A-Za-z0-9_-]/g, '_') },
+                  ],
+                }),
+          }),
+          signal: abort.signal,
+          redirect: 'error',
+        },
+      );
+      if (response.ok) {
+        let id: string | undefined;
+        try {
+          const parsed = (await response.json()) as { id?: unknown };
+          id = typeof parsed.id === 'string' ? parsed.id : undefined;
+        } catch {
+          id = undefined;
+        }
+        return { delivered: true, ...(id === undefined ? {} : { providerMessageId: id }) };
+      }
+      // Drain the body without reading it into any result.
+      await response.body?.cancel().catch(() => undefined);
+      const status = response.status;
+      return {
+        delivered: false,
+        error: `resend:${String(status)}`,
+        retryable: status === 429 || status >= 500,
+      };
+    } catch (error) {
+      const name = (error as { name?: unknown }).name;
+      return {
+        delivered: false,
+        error: `resend:${name === 'AbortError' ? 'Timeout' : 'NetworkError'}`,
+        retryable: true,
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  public healthy(): Promise<boolean> {
+    return Promise.resolve(true);
+  }
+}
+
 /** The transport the configuration selects, or `undefined` for `none`. */
 export const emailTransportFor = (
   environment: Pick<
@@ -232,6 +341,7 @@ export const emailTransportFor = (
     | 'IDENTITY_EMAIL_FROM_NAME'
     | 'IDENTITY_EMAIL_SES_REGION'
     | 'IDENTITY_EMAIL_SES_CONFIGURATION_SET'
+    | 'IDENTITY_EMAIL_RESEND_API_KEY'
   >,
 ): EmailTransport | undefined => {
   switch (environment.IDENTITY_EMAIL_TRANSPORT) {
@@ -243,6 +353,12 @@ export const emailTransportFor = (
         fromName: environment.IDENTITY_EMAIL_FROM_NAME,
         region: environment.IDENTITY_EMAIL_SES_REGION,
         configurationSet: environment.IDENTITY_EMAIL_SES_CONFIGURATION_SET,
+      });
+    case 'resend':
+      return new ResendEmailTransport({
+        apiKey: environment.IDENTITY_EMAIL_RESEND_API_KEY,
+        from: environment.IDENTITY_EMAIL_FROM,
+        fromName: environment.IDENTITY_EMAIL_FROM_NAME,
       });
     default:
       return undefined;
