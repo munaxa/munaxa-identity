@@ -57,6 +57,10 @@ export interface AuthorizeQuery {
   readonly code_challenge?: string | undefined;
   readonly code_challenge_method?: string | undefined;
   readonly prompt?: string | undefined;
+  /** `mfa`: the client needs the person signed in with a second factor (ADR-0008, H-2). */
+  readonly acr_values?: string | undefined;
+  /** Set by this provider on the return path of a step-up, so a step-up is tried once, not looped. */
+  readonly mfa_step?: string | undefined;
   /** The organisation, for a multi-organisation client (organisation `*`). Required there. */
   readonly organization?: string | undefined;
 }
@@ -72,6 +76,16 @@ export type AuthorizeOutcome =
   | { readonly kind: 'invalid'; readonly reason: string }
   /** No live session: sign in at Identity, then come back to this exact request. */
   | { readonly kind: 'login'; readonly returnTo: string; readonly organisation: string }
+  /**
+   * The client asked for a second factor and this session has none: set one up (not enrolled), or
+   * sign in again, which asks for the code (enrolled). Either way back to `returnTo` afterwards.
+   */
+  | {
+      readonly kind: 'step-up';
+      readonly enrolled: boolean;
+      readonly returnTo: string;
+      readonly organisation: string;
+    }
   /** Back to the client, with a code or an OAuth error. */
   | { readonly kind: 'redirect'; readonly url: string };
 
@@ -155,6 +169,7 @@ export class OidcProviderService {
       subject_types_supported: ['public'],
       id_token_signing_alg_values_supported: ['ES256'],
       scopes_supported: ['openid', 'email', 'profile'],
+      acr_values_supported: ['mfa'],
       token_endpoint_auth_methods_supported: ['client_secret_post', 'client_secret_basic'],
       code_challenge_methods_supported: ['S256'],
       claims_supported: [
@@ -266,6 +281,45 @@ export class OidcProviderService {
     const account = await this.security.directory.findById(principal.tenantId, principal.userId);
     if (account === undefined || account.status !== 'active')
       return back({ error: 'access_denied' });
+
+    // A client that needs a second factor (School's privileged roles) says so with acr_values=mfa.
+    // Without this, a person who signed in with a password only, then turned two-step verification
+    // on, kept getting the same password-only session and the same refusal (walkthrough H-2).
+    const wantsMfa = (query.acr_values ?? '').split(' ').includes('mfa');
+    if (wantsMfa && principal.claims.mfa !== true) {
+      if (query.prompt === 'none') return back({ error: 'interaction_required' });
+      const enrolled = await this.mfaEnrolled(principal.tenantId, principal.userId);
+      if (enrolled && query.mfa_step !== undefined) {
+        // Signed in again and still no second factor (a company sign-in whose own MFA is trusted
+        // but was not used, say): tell the client rather than send the person round again.
+        this.log('warn', 'oidc.authorize.mfa_unavailable', context, { client: client.clientId });
+        return back({ error: 'access_denied', error_description: 'mfa_required' });
+      }
+      this.log('info', 'oidc.authorize.step_up', context, {
+        client: client.clientId,
+        enrolled,
+      });
+      if (!enrolled) {
+        // Setting a factor up from a session needs a recent sign-in (`MfaFlowService`): an older
+        // session signs in again first, and comes back here fresh.
+        const recent = await this.security.reauthentication.isRecent(
+          principal.tenantId,
+          principal.sessionId,
+          principal.session.createdAt,
+        );
+        if (!recent) {
+          return { kind: 'login', returnTo: requestPath, organisation: served.key };
+        }
+        return {
+          kind: 'step-up',
+          enrolled,
+          returnTo: requestPath,
+          organisation: served.key,
+        };
+      }
+      const returnTo = `${requestPath}${requestPath.includes('?') ? '&' : '?'}mfa_step=1`;
+      return { kind: 'step-up', enrolled, returnTo, organisation: served.key };
+    }
 
     const code = secureToken(32);
     const now = Date.now();
@@ -511,6 +565,16 @@ export class OidcProviderService {
    * checked once a recovery link sent to it was used, or a Munaxa operator recorded that they
    * confirmed it (`account-email-verified`).
    */
+  private async mfaEnrolled(tenantId: TenantId, userId: UserId): Promise<boolean> {
+    const row = await this.prisma.withTenant(tenantId, (tx) =>
+      tx.identityAccount.findFirst({
+        where: { tenantId, id: userId },
+        select: { mfaEnrolled: true },
+      }),
+    );
+    return row?.mfaEnrolled === true;
+  }
+
   private async emailVerified(tenantId: TenantId, userId: UserId): Promise<boolean> {
     const row = await this.prisma.withTenant(tenantId, (tx) =>
       tx.identityAccount.findFirst({

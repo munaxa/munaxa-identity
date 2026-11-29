@@ -81,6 +81,7 @@ export class MfaController {
     @Query('lang') language: string | undefined,
     @Query('returnTo') returnTo: string | undefined,
     @Query('error') error: string | undefined,
+    @Query('reason') reason: string | undefined,
     @Res() response: Response,
   ): void {
     this.page(response, 200, {
@@ -88,6 +89,7 @@ export class MfaController {
       returnTo: safeReturnTo(returnTo),
       state: { kind: 'enroll-start' },
       error: pageError(error),
+      reason: reason === 'required' ? 'required' : undefined,
     });
   }
 

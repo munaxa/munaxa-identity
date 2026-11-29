@@ -77,6 +77,22 @@ function `identity_create_organisation` (SECURITY DEFINER, migration `2026112921
 ever adds. Logs `oidc.organisations.created` / `.taken` / `.reserved`; audit `config.changed` with
 `change: organisation.created`.
 
+## A product that needs two-step verification (School administrators)
+
+A client that needs the person signed in with a second factor adds `acr_values=mfa` to the
+authorize request (discovery lists `acr_values_supported: ["mfa"]`; the id token then carries
+`acr: "mfa"`). When the person's Identity session has no second factor:
+
+| Person                                      | What Identity does                                                                                                                             |
+| ------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| Not set up yet, signed in recently          | Two-step setup page ("Your role needs two-step verification…", QR code, recovery codes to copy or download), then back to the request          |
+| Not set up yet, signed in a while ago       | Sign-in first, then the setup page                                                                                                             |
+| Set up                                      | Sign-in page ("Please sign in again. You will be asked for the code…"), password and code, then back with `acr: "mfa"`                         |
+| Set up, signed in again and still no factor | Back to the client with `error=access_denied&error_description=mfa_required` (no loop; for example a company sign-in whose own MFA is trusted) |
+
+`prompt=none` with no second factor answers `interaction_required`. Logs
+`oidc.authorize.step_up`, `oidc.authorize.mfa_unavailable`.
+
 ## Invite people from a product (School staff)
 
 A product may create a Munaxa account for a member of **its own** organisation, so a school can add
@@ -84,7 +100,12 @@ a teacher without an operator. Off unless `IDENTITY_OIDC_ACCOUNT_INVITES=enabled
 named in `IDENTITY_OIDC_INVITE_CLIENTS` (comma-separated). Startup refuses a named client that
 shares its organisation with any other client: an invited account is checked, and another product
 of that organisation (Docs with just-in-time provisioning) would accept it. Give such a school its
-own organisation first. Invitations also need
+own organisation first: one organisation per customer, created empty with
+
+    DIRECT_DATABASE_URL=… node apps/api/scripts/bootstrap-account.mjs \
+      --organisation al-noor --organisation-name 'Al Noor School' --organisation-only
+
+(no address, no password; the school then invites its administrator and staff). Invitations also need
 `IDENTITY_OIDC_PROVIDER=enabled` and `IDENTITY_PASSWORD_RESET=enabled` with a working email
 transport (`password-recovery.md`): the invitation is a recovery link.
 

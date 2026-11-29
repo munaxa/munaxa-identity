@@ -227,6 +227,77 @@ describe('discovery and keys', () => {
   });
 });
 
+const enrol = async (tenant: TenantId, id: UserId): Promise<void> => {
+  const owner = await ownerPool.connect();
+  try {
+    await owner.query('begin');
+    await owner.query('select set_config($1, $2, true)', ['identity.tenant_id', tenant]);
+    await owner.query(`update identity_account set mfa_enrolled = true where id = $1`, [id]);
+    await owner.query('commit');
+  } finally {
+    owner.release();
+  }
+};
+
+describe('a client that needs a second factor (acr_values=mfa, walkthrough H-2)', () => {
+  it('advertises mfa in discovery', async () => {
+    const response = await fetch(`${base}/api/auth/oidc/.well-known/openid-configuration`);
+    expect(((await response.json()) as Record<string, unknown>).acr_values_supported).toEqual([
+      'mfa',
+    ]);
+  });
+
+  it('sends a password-only session that has no second factor to set one up, then back', async () => {
+    const someone = await person();
+    const url = authorizeUrl({ acr_values: 'mfa' });
+    const response = await authorize(url, await sessionFor(someone.identifier));
+    expect(response.status).toBe(303);
+    const location = response.headers.get('location')!;
+    expect(location.startsWith('/api/auth/mfa/enroll?reason=required&returnTo=')).toBe(true);
+    const returnTo = decodeURIComponent(location.split('returnTo=')[1]!);
+    expect(returnTo).toBe(new URL(url).pathname + new URL(url).search);
+  });
+
+  it('asks an enrolled person with a password-only session to sign in again, once', async () => {
+    const someone = await person();
+    const session = await sessionFor(someone.identifier);
+    await enrol(org.id, someone.id);
+    const url = authorizeUrl({ acr_values: 'mfa' });
+    const response = await authorize(url, session);
+    expect(response.status).toBe(303);
+    const location = response.headers.get('location')!;
+    expect(
+      location.startsWith(`/api/auth/login?organisation=${org.key}&reason=mfa&returnTo=`),
+    ).toBe(true);
+    const returnTo = decodeURIComponent(location.split('returnTo=')[1]!);
+    expect(returnTo).toBe(`${new URL(url).pathname}${new URL(url).search}&mfa_step=1`);
+
+    // Back from that sign-in still without a second factor: the client hears why, no loop.
+    const again = await authorize(`${base}${returnTo}`, session);
+    const back = new URL(again.headers.get('location')!);
+    expect(back.origin + back.pathname).toBe(REDIRECT);
+    expect(back.searchParams.get('error')).toBe('access_denied');
+    expect(back.searchParams.get('error_description')).toBe('mfa_required');
+    expect(back.searchParams.get('code')).toBeNull();
+  });
+
+  it('answers prompt=none with interaction_required', async () => {
+    const someone = await person();
+    const response = await authorize(
+      authorizeUrl({ acr_values: 'mfa', prompt: 'none' }),
+      await sessionFor(someone.identifier),
+    );
+    const location = new URL(response.headers.get('location')!);
+    expect(location.searchParams.get('error')).toBe('interaction_required');
+  });
+
+  it('changes nothing for a client that does not ask', async () => {
+    const someone = await person();
+    const { code } = await codeFrom(await sessionFor(someone.identifier));
+    expect(code).toMatch(/^[A-Za-z0-9_-]{40,}$/);
+  });
+});
+
 describe('the browser leg', () => {
   it('sends a person without a session to sign in, then back to this exact request', async () => {
     const url = authorizeUrl();

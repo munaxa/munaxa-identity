@@ -67,6 +67,7 @@ export class AuthController {
     @Query('returnTo') returnTo: string | undefined,
     @Query('error') error: string | undefined,
     @Query('organisation') organisation: string | undefined,
+    @Query('reason') reason: string | undefined,
     @Res() response: Response,
   ): void {
     withPageCsp(response)
@@ -84,6 +85,7 @@ export class AuthController {
               : undefined,
           companySignIn: this.auth.companySignInEnabled,
           passwordRecovery: this.auth.passwordRecoveryAvailable,
+          reason: reason === 'mfa' ? 'mfa' : undefined,
         }),
       );
   }

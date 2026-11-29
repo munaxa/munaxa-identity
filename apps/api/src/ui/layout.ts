@@ -109,6 +109,8 @@ const STYLES = `
   .secret code, .codes code { font-size: 1.05rem; letter-spacing: .05em; word-break: break-all; direction: ltr; }
   .secret { padding: .75rem; border-radius: .5rem; background: var(--background); }
   .codes { columns: 2; margin: 0; padding-inline-start: 1.25rem; }
+  .qr { display: block; margin: .5rem auto; max-width: 100%; height: auto; border: 1px solid var(--input); border-radius: .5rem; }
+  .actions { display: flex; flex-direction: column; gap: .5rem; }
   .audited { margin: 0 0 1.25rem; text-align: center; font-size: .75rem; color: var(--muted-foreground); }
   @media (max-width: 420px) { main { padding: 1rem; } .card { padding: 1.5rem; } }
 `;
