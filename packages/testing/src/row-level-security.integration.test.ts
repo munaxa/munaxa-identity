@@ -197,7 +197,7 @@ describe('the owner, whom FORCE also applies to', () => {
 });
 
 describe('what Identity deliberately does not copy from Munaxa Work', () => {
-  it('has no SECURITY DEFINER function, because it has no cross-tenant read to make', async () => {
+  it('has no SECURITY DEFINER function for reading, because it has no cross-tenant read to make', async () => {
     const { rows } = await app.client.query(
       `select p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace
         where n.nspname = 'public' and p.prosecdef`,
@@ -206,7 +206,10 @@ describe('what Identity deliberately does not copy from Munaxa Work', () => {
     // Work needs one to answer "which tenants may this person act in?" before a tenant exists.
     // Every Platform port method here takes a tenant as its first argument, so the question never
     // arises — and a mechanism added by analogy would be a hole opened for a problem we do not have.
-    expect(rows).toEqual([]);
+    // The one SECURITY DEFINER function is a writer that only adds a new organisation (walkthrough
+    // H-1, migration 20261129210000), so the runtime role needs no INSERT on `identity_tenant`; it
+    // reads no account, session or other personal data.
+    expect(rows).toEqual([{ proname: 'identity_create_organisation' }]);
   });
 });
 

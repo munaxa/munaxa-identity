@@ -31,6 +31,52 @@ Then they are back in Docs, signed in.
    created in Docs with their roles first; the first sign-in links them by email). Enable the
    tenant setting `feature.federation`. The Docs outbound allow-list must include the identity host.
 
+## One client per School deployment: each school its own organisation (no restarts)
+
+The way to run School (walkthrough H-1, 29 Nov 2026). One client for the whole School deployment,
+with organisation `*`; the schools it serves are rows in `identity_oidc_client_organisation`, so
+adding a school changes no configuration and restarts nothing.
+
+| Variable                             | Example                                                                           |
+| ------------------------------------ | --------------------------------------------------------------------------------- |
+| `IDENTITY_OIDC_CLIENTS`              | `school-nonprod\|*\|https://school.test.munaxa.com/api/v1/auth/identity/callback` |
+| `IDENTITY_OIDC_CLIENT_SECRETS`       | `school-nonprod=<secret>` (the same value School holds)                           |
+| `IDENTITY_OIDC_ORGANISATION_CLIENTS` | `school-nonprod`: it may create a new school's organisation                       |
+| `IDENTITY_OIDC_INVITE_CLIENTS`       | `school-nonprod`: it may invite staff into the organisations it serves            |
+
+- Every authorize request from it names the organisation (`organization=<key>`), and every
+  invitation (`"organisation": "<key>"`). Anything else, an organisation it does not serve, or one
+  another configured client is bound to is refused (`invalid_request`, `403
+organisation_not_served` / `organisation_shared`). The id token's `org` is that key.
+- An organisation is served by at most one such client (unique index), so a school's organisation
+  is never also another product's through here. One Identity organisation per customer; Munaxa
+  Group's own `munaxa-group` is never a customer's.
+- Existing single-organisation clients keep working unchanged.
+
+### Create a new customer's organisation
+
+Called by School when Munaxa Control's **New school** reaches it (`munaxa-control` docs, School
+`docs/security/identity-sign-in.md`); an operator never needs to.
+
+    POST /api/auth/oidc/organisations
+    Authorization: Basic base64(client_id:client_secret)
+    {"key": "al-noor", "name": "Al Noor School"}
+
+| Answer                                              | Meaning                                                                                                     |
+| --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `201 {"result":"created","organisation":"al-noor"}` | A new, empty organisation (no members, roles or connections), served by this client.                        |
+| `200 {"result":"exists","organisation":"al-noor"}`  | This client already serves it (a retry). Nothing changed.                                                   |
+| `409 organisation_taken`                            | The key exists and this client does not serve it, or a configured client is bound to it. Never handed over. |
+| `403 organisation_reserved`                         | `munaxa…` and a few words (`root`, `admin`, `system`, `support`, `test`, …) are Munaxa's own.               |
+| `403 organisations_not_allowed`                     | Not a `*` client listed in `IDENTITY_OIDC_ORGANISATION_CLIENTS`.                                            |
+| `429 too_many_organisations`                        | 20 created by this client in the last hour.                                                                 |
+| `400 invalid_organisation`, `401 invalid_client`    | Key not 3-64 of `a-z 0-9 -` (no leading/trailing `-`), name not 1-200 characters; wrong credentials.        |
+
+The runtime role cannot write `identity_tenant` or the grants: the only way in is the database
+function `identity_create_organisation` (SECURITY DEFINER, migration `20261129210000`), which only
+ever adds. Logs `oidc.organisations.created` / `.taken` / `.reserved`; audit `config.changed` with
+`change: organisation.created`.
+
 ## Invite people from a product (School staff)
 
 A product may create a Munaxa account for a member of **its own** organisation, so a school can add
@@ -59,7 +105,9 @@ transport (`password-recovery.md`): the invitation is a recovery link.
 | `409 domain_belongs_to_another_organisation`     | Another organisation signs in with that domain. Nothing is created.                                                                                     |
 | `503 invitation_not_sent`                        | Recovery is unavailable or the email did not leave. A new account is kept and can be invited again.                                                     |
 
-The organisation is always the client's own (`IDENTITY_OIDC_CLIENTS`), no role is granted (the
+The organisation is always the client's own (`IDENTITY_OIDC_CLIENTS`), or for a `*` client the one
+the request names, which it must serve (`400 organisation_required`, `403 organisation_not_served`,
+`403 organisation_shared`). No role is granted (the
 product decides what the person may do), and no existing password, status or binding is changed.
 Using the link sets the password and marks the address checked, so the person's id token carries
 `email_verified: true`. Counted per address with the token and company sign-in routes (`SSO_ROUTES`,

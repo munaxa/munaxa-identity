@@ -1,7 +1,11 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { randomBytes, randomUUID } from 'node:crypto';
 
-import { inviteClientIds, type IdentityEnvironment } from '@identity/config';
+import {
+  inviteClientIds,
+  servesManyOrganisations,
+  type IdentityEnvironment,
+} from '@identity/config';
 import { anonymousAuditEvent } from '@munaxa/audit';
 import { defaultPasswordHasher, sha256Hex } from '@munaxa/crypto';
 import { cacheKey, toCorrelationId, type TenantId, type UserId } from '@munaxa/types';
@@ -27,7 +31,10 @@ import { OidcProviderService, type OidcRequestContext } from './oidc-provider.se
  * What it guarantees:
  *
  * - **Only into the client's own organisation.** The organisation is the one the client is bound to
- *   in `IDENTITY_OIDC_CLIENTS`; nothing in the request names one.
+ *   in `IDENTITY_OIDC_CLIENTS`. A multi-organisation client (organisation `*`) names it
+ *   (`organisation`), and it must be one that client serves (`identity_oidc_client_organisation`)
+ *   and that no other configured client is bound to: an invitation makes a checked account the
+ *   whole organisation trusts.
  * - **No password is ever chosen for anybody.** A new local account gets a random password nobody
  *   knows, and the person chooses their own through the emailed link, which also marks the address
  *   checked. Until then the account cannot sign in.
@@ -105,13 +112,30 @@ export class OidcAccountsService {
       return { ok: false, status: 400, error: 'invalid_email' };
     }
 
-    const tenantId = await this.security.tenants.idForKey(client.organisation);
-    if (tenantId === undefined) {
+    const named = typeof body['organisation'] === 'string' ? body['organisation'] : undefined;
+    if (servesManyOrganisations(client) && named === undefined) {
+      return { ok: false, status: 400, error: 'organisation_required' };
+    }
+    const served = await this.oidc.organisationFor(client, named);
+    if (served === undefined) {
       this.log('warn', 'oidc.accounts.organisation_unavailable', context, {
         client: client.clientId,
       });
-      return { ok: false, status: 503, error: 'organisation_unavailable' };
+      return named !== undefined
+        ? { ok: false, status: 403, error: 'organisation_not_served' }
+        : { ok: false, status: 503, error: 'organisation_unavailable' };
     }
+    // Startup refused a configured inviter sharing its organisation; a served organisation is data,
+    // so the same rule is checked here, now (the review M-1 guard of identity#39).
+    const shared = servesManyOrganisations(client)
+      ? this.oidc.configuredClientsOf(served.key, client.clientId).length > 0
+      : await this.oidc.servedByAnotherClient(served.tenantId, client.clientId);
+    if (shared) {
+      this.log('warn', 'oidc.accounts.organisation_shared', context, { client: client.clientId });
+      return { ok: false, status: 403, error: 'organisation_shared' };
+    }
+    const tenantId = served.tenantId;
+    const organisation = served.key;
     const correlationId = toCorrelationId(context.correlationId);
 
     // At most one invitation per address per organisation per window: no mailbox flooding through
@@ -157,7 +181,7 @@ export class OidcAccountsService {
       const sub = existing.id;
       const sent = await this.security.recovery.invite({
         tenantId,
-        organisation: client.organisation,
+        organisation,
         identifier,
         invitedBy: client.clientId,
         correlationId,
@@ -231,7 +255,7 @@ export class OidcAccountsService {
     if (!created) return { ok: false, status: 409, error: 'try_again' };
     const sent = await this.security.recovery.invite({
       tenantId,
-      organisation: client.organisation,
+      organisation,
       identifier,
       invitedBy: client.clientId,
       correlationId,

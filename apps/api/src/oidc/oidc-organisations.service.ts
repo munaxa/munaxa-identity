@@ -1,0 +1,158 @@
+import { Inject, Injectable } from '@nestjs/common';
+
+import {
+  inviteClientIds,
+  servesManyOrganisations,
+  type IdentityEnvironment,
+} from '@identity/config';
+import { anonymousAuditEvent } from '@munaxa/audit';
+import { toCorrelationId, type TenantId } from '@munaxa/types';
+import type { Logger } from 'pino';
+
+import { PrismaService } from '../persistence/prisma.service.js';
+import type { SecurityStack } from '../platform/security.js';
+import { ENVIRONMENT, LOGGER, SECURITY_STACK } from '../tokens.js';
+import { OidcProviderService, type OidcRequestContext } from './oidc-provider.service.js';
+
+/**
+ * A product deployment creates the Identity organisation of a new customer (walkthrough H-1).
+ *
+ *     POST /api/auth/oidc/organisations      client_id + client_secret, key, name
+ *
+ * When Munaxa Control's "New school" reaches the School deployment, School asks for the school's
+ * own organisation here, then invites the principal into it (`/api/auth/oidc/accounts`). No
+ * operator, no configuration change, no restart.
+ *
+ * What it guarantees:
+ *
+ * - **Only clients allowed to.** A multi-organisation client (organisation `*`) named in
+ *   `IDENTITY_OIDC_ORGANISATION_CLIENTS`. Off (404) when that list is empty.
+ * - **Only new organisations.** An existing key is never handed to the caller: it answers `exists`
+ *   only when this same client already serves it (a retry), otherwise `organisation_taken`.
+ * - **Never Munaxa's own.** Keys beginning `munaxa` (Munaxa Group's own `munaxa-group` among them)
+ *   and a few words (`root`, `admin`, …) are reserved: a customer's school is never in Munaxa's
+ *   organisation.
+ * - **Bounded.** At most 20 new organisations per client per hour.
+ * - **Least privilege in the database.** The runtime role cannot write `identity_tenant`; the one
+ *   way in is `identity_create_organisation`, which only adds (see its migration).
+ * - **Grants nothing.** The organisation has no members, roles or connections until the product
+ *   invites someone; what people may do stays in the product.
+ */
+
+export type OrganisationOutcome =
+  | {
+      readonly ok: true;
+      readonly status: 200 | 201;
+      readonly body: { readonly result: 'created' | 'exists'; readonly organisation: string };
+    }
+  | {
+      readonly ok: false;
+      readonly status: 400 | 401 | 403 | 409 | 429;
+      readonly error: string;
+    };
+
+const KEY = /^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$/;
+
+@Injectable()
+export class OidcOrganisationsService {
+  private readonly creators: ReadonlySet<string>;
+
+  public constructor(
+    @Inject(SECURITY_STACK) private readonly security: SecurityStack,
+    @Inject(ENVIRONMENT) environment: IdentityEnvironment,
+    @Inject(LOGGER) private readonly logger: Logger,
+    private readonly prisma: PrismaService,
+    private readonly oidc: OidcProviderService,
+  ) {
+    // Startup refused a listed client that is not a multi-organisation client.
+    this.creators = new Set(inviteClientIds(environment.IDENTITY_OIDC_ORGANISATION_CLIENTS));
+  }
+
+  public get enabled(): boolean {
+    return this.oidc.enabled && this.creators.size > 0;
+  }
+
+  public async create(
+    body: Readonly<Record<string, unknown>>,
+    authorization: string | undefined,
+    context: OidcRequestContext,
+  ): Promise<OrganisationOutcome> {
+    const authenticated = this.oidc.authenticateClient(body, authorization, context);
+    if (!authenticated.ok) return authenticated;
+    const client = authenticated.client;
+    if (!this.creators.has(client.clientId) || !servesManyOrganisations(client)) {
+      this.log('warn', 'oidc.organisations.client_not_allowed', context, {
+        client: client.clientId,
+      });
+      return { ok: false, status: 403, error: 'organisations_not_allowed' };
+    }
+
+    const key = typeof body['key'] === 'string' ? body['key'].trim().toLowerCase() : '';
+    const name = typeof body['name'] === 'string' ? body['name'].trim() : '';
+    if (!KEY.test(key) || name.length === 0 || name.length > 200 || /[\u0000-\u001f]/.test(name)) {
+      return { ok: false, status: 400, error: 'invalid_organisation' };
+    }
+
+    // A key a configured client is bound to (Docs' `docs-acme|acme|…`) belongs to that product's
+    // customer, even before anybody created it: never hand it to another product.
+    if (this.oidc.configuredClientsOf(key, client.clientId).length > 0) {
+      this.log('warn', 'oidc.organisations.taken', context, { client: client.clientId, key });
+      return { ok: false, status: 409, error: 'organisation_taken' };
+    }
+
+    const rows = await this.prisma.$queryRaw<{ status: string; tenant_id: string | null }[]>`
+      select status, tenant_id from identity_create_organisation(
+        ${key}, ${name}, ${client.clientId}, ${`oidc-client:${client.clientId}`})`;
+    const outcome = rows[0];
+    switch (outcome?.status) {
+      case 'created':
+        await this.audit(outcome.tenant_id as TenantId, context, client.clientId, key);
+        this.log('info', 'oidc.organisations.created', context, { client: client.clientId, key });
+        return { ok: true, status: 201, body: { result: 'created', organisation: key } };
+      case 'exists':
+        return { ok: true, status: 200, body: { result: 'exists', organisation: key } };
+      case 'taken':
+        this.log('warn', 'oidc.organisations.taken', context, { client: client.clientId, key });
+        return { ok: false, status: 409, error: 'organisation_taken' };
+      case 'reserved':
+        this.log('warn', 'oidc.organisations.reserved', context, { client: client.clientId, key });
+        return { ok: false, status: 403, error: 'organisation_reserved' };
+      case 'limited':
+        return { ok: false, status: 429, error: 'too_many_organisations' };
+      default:
+        return { ok: false, status: 400, error: 'invalid_organisation' };
+    }
+  }
+
+  private async audit(
+    tenantId: TenantId,
+    context: OidcRequestContext,
+    clientId: string,
+    key: string,
+  ): Promise<void> {
+    await this.security.audit
+      .write(
+        anonymousAuditEvent(tenantId, toCorrelationId(context.correlationId), {
+          name: 'config.changed',
+          outcome: 'success',
+          actor: { kind: 'service' as const, id: `oidc-client:${clientId}` },
+          payload: { change: 'organisation.created', organisation: key, client: clientId },
+        }),
+      )
+      .catch((error: unknown) => {
+        process.stderr.write(
+          `[identity] oidc organisations audit write failed: ${String(error)}\n`,
+        );
+      });
+  }
+
+  /** Structured, and never a secret or a token. An organisation key is not personal data. */
+  private log(
+    level: 'info' | 'warn',
+    event: string,
+    context: OidcRequestContext,
+    fields: Readonly<Record<string, unknown>>,
+  ): void {
+    this.logger[level]({ event, correlationId: context.correlationId, ...fields }, event);
+  }
+}

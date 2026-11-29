@@ -47,6 +47,20 @@ Docs and School sign people in by pointing their relying-party code at it.
 - `prompt=login` and `max_age` are not implemented; a client needing a fresh sign-in cannot ask for
   one yet.
 
+### Amendment (29 Nov 2026): multi-organisation clients, organisations as data
+
+A new school needed an operator to add a client to configuration and restart Identity and School
+(walkthrough H-1). A client may now have organisation `*`: one client per product deployment, the
+organisations it serves are rows (`identity_oidc_client_organisation`), each request names one and
+is refused unless the client serves it, and an organisation is served by at most one such client.
+A client in `IDENTITY_OIDC_ORGANISATION_CLIENTS` may create a **new** organisation for itself,
+never take an existing one or Munaxa's own (`munaxa…`). The runtime role still cannot write
+`identity_tenant`: the one way in is a SECURITY DEFINER function that only adds. This is the
+"organizations" model of the large identity providers (one application, many organisations, the
+organisation named on the request and carried in the token). The security boundary is unchanged:
+a School deployment already held every school's secret, so one secret per deployment gives it no
+more reach, and each school still only receives people from its own organisation.
+
 ## Consequences
 
 - One Munaxa sign-in (password, MFA, lockout, Microsoft/Google company sign-in from ADR-0007) for

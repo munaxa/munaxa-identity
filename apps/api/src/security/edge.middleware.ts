@@ -52,6 +52,8 @@ const SERVER_TO_SERVER_ROUTES: ReadonlySet<string> = new Set([
   '/api/auth/oidc/token',
   // A product inviting a member of its organisation (`OidcAccountsService`): client secret only.
   '/api/auth/oidc/accounts',
+  // A product creating a new customer's organisation (`OidcOrganisationsService`): client secret only.
+  '/api/auth/oidc/organisations',
 ]);
 
 @Injectable()

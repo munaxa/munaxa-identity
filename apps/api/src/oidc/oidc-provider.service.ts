@@ -1,7 +1,12 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { createHash, createPublicKey, timingSafeEqual } from 'node:crypto';
 
-import { parseOidcClients, type IdentityEnvironment, type OidcClient } from '@identity/config';
+import {
+  parseOidcClients,
+  servesManyOrganisations,
+  type IdentityEnvironment,
+  type OidcClient,
+} from '@identity/config';
 import { anonymousAuditEvent } from '@munaxa/audit';
 import { secureToken, sha256Hex } from '@munaxa/crypto';
 import {
@@ -52,6 +57,14 @@ export interface AuthorizeQuery {
   readonly code_challenge?: string | undefined;
   readonly code_challenge_method?: string | undefined;
   readonly prompt?: string | undefined;
+  /** The organisation, for a multi-organisation client (organisation `*`). Required there. */
+  readonly organization?: string | undefined;
+}
+
+/** The organisation a request acts in: its key (lower case, as stored) and identifier. */
+export interface ServedOrganisation {
+  readonly key: string;
+  readonly tenantId: TenantId;
 }
 
 export type AuthorizeOutcome =
@@ -211,15 +224,28 @@ export class OidcProviderService {
       }
     }
 
+    // Which organisation this request is for: the client's own, or (organisation `*`) the one it
+    // names, which must be one this client serves (walkthrough H-1).
+    if (servesManyOrganisations(client) && query.organization === undefined) {
+      return back({ error: 'invalid_request', error_description: 'organization is required' });
+    }
+    const served = await this.organisationFor(client, query.organization);
+    if (served === undefined) {
+      this.log('warn', 'oidc.authorize.organisation_not_served', context, {
+        client: client.clientId,
+      });
+      return back({ error: 'invalid_request', error_description: 'unknown organization' });
+    }
+
     const resolved = await resolvePrincipal(this.security, sessionToken);
     if (!resolved.ok) {
       if (query.prompt === 'none') return back({ error: 'login_required' });
-      return { kind: 'login', returnTo: requestPath, organisation: client.organisation };
+      return { kind: 'login', returnTo: requestPath, organisation: served.key };
     }
     const principal = resolved.principal;
 
-    const tenantId = await this.security.tenants.idForKey(client.organisation);
-    if (tenantId === undefined || tenantId !== principal.tenantId) {
+    const tenantId = served.tenantId;
+    if (tenantId !== principal.tenantId) {
       this.log('warn', 'oidc.authorize.organisation_mismatch', context, {
         client: client.clientId,
       });
@@ -257,13 +283,65 @@ export class OidcProviderService {
       amr: [...(principal.claims.amr ?? ['password'])],
       mfa: principal.claims.mfa === true,
       authTime: Math.floor(principal.session.createdAt / 1_000),
-      organisation: client.organisation,
+      organisation: served.key,
       expiresAt: now + this.environment.IDENTITY_OIDC_CODE_TTL,
     };
     await this.security.cache.set(this.key(code), record, {
       ttl: this.environment.IDENTITY_OIDC_CODE_TTL,
     });
     return back({ code });
+  }
+
+  /**
+   * The organisation a request from this client acts in, or `undefined` when it may not act in the
+   * one named. A client bound to one organisation acts only in that one (a different name is
+   * refused, the same one in any letter case is fine). A multi-organisation client acts only in an
+   * organisation it serves (`identity_oidc_client_organisation`), read now, so a school added a
+   * moment ago works without a restart. Either way the organisation must be active.
+   */
+  public async organisationFor(
+    client: OidcClient,
+    requested: string | undefined,
+  ): Promise<ServedOrganisation | undefined> {
+    const named = requested?.trim().toLowerCase();
+    if (named !== undefined && (named === '' || named.length > 128)) return undefined;
+    if (!servesManyOrganisations(client)) {
+      const own = client.organisation.trim().toLowerCase();
+      if (named !== undefined && named !== own) return undefined;
+      const tenantId = await this.security.tenants.idForKey(own);
+      return tenantId === undefined ? undefined : { key: own, tenantId };
+    }
+    if (named === undefined) return undefined;
+    const tenantId = await this.security.tenants.idForKey(named);
+    if (tenantId === undefined) return undefined;
+    const grant = await this.prisma.identityOidcClientOrganisation.findUnique({
+      where: { clientId_tenantId: { clientId: client.clientId, tenantId } },
+      select: { tenantId: true },
+    });
+    return grant === null ? undefined : { key: named, tenantId };
+  }
+
+  /**
+   * Whether a multi-organisation client other than `except` serves this organisation (a row in
+   * identity_oidc_client_organisation): a single-organisation inviter then shares it with that
+   * client, which the identity#39 guard refuses (review M-1 of the onboarding change).
+   */
+  public async servedByAnotherClient(tenantId: string, except: string): Promise<boolean> {
+    const grant = await this.prisma.identityOidcClientOrganisation.findUnique({
+      where: { tenantId },
+      select: { clientId: true },
+    });
+    return grant !== null && grant.clientId !== except;
+  }
+
+  /** The other configured clients bound to this organisation key (any letter case). */
+  public configuredClientsOf(key: string, except: string): readonly OidcClient[] {
+    return this.clients.filter(
+      (other) =>
+        other.clientId !== except &&
+        !servesManyOrganisations(other) &&
+        other.organisation.trim().toLowerCase() === key.trim().toLowerCase(),
+    );
   }
 
   /**

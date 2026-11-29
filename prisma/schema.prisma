@@ -59,6 +59,7 @@ model IdentityTenant {
   roles          IdentityRole[]
   ssoConnections IdentitySsoConnection[]
   ssoDomains     IdentitySsoDomain[]
+  oidcClients    IdentityOidcClientOrganisation[]
 
   @@map("identity_tenant")
 }
@@ -163,6 +164,21 @@ model IdentitySsoDomain {
 
   @@index([connectionId], map: "ix_identity_sso_domain_connection")
   @@map("identity_sso_domain")
+}
+
+/// Which multi-organisation OIDC client serves an organisation (walkthrough H-1). Written only by
+/// `identity_create_organisation` (SECURITY DEFINER); the runtime role can read it, never write it.
+model IdentityOidcClientOrganisation {
+  clientId  String   @map("client_id")
+  tenantId  String   @unique(map: "uq_identity_oidc_client_organisation_tenant") @map("tenant_id")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  createdBy String   @map("created_by")
+
+  tenant IdentityTenant @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+
+  @@id([clientId, tenantId])
+  @@index([clientId, createdAt], map: "ix_identity_oidc_client_organisation_created")
+  @@map("identity_oidc_client_organisation")
 }
 
 /// A server-side session.
