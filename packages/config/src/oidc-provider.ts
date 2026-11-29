@@ -278,7 +278,10 @@ export const oidcProviderIssues = (resolved: OidcView): { key: string; problem: 
       continue;
     }
     const sharing = clients.filter(
-      (other) => other.clientId !== id && other.organisation === client.organisation,
+      (other) =>
+        other.clientId !== id &&
+        // Organisation keys are looked up case-insensitively (`TenantDirectory.idForKey`).
+        other.organisation.toLowerCase() === client.organisation.toLowerCase(),
     );
     if (sharing.length > 0) {
       issues.push({
