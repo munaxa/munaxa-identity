@@ -210,4 +210,27 @@ describe('account invitations: configuration', () => {
       loadEnvironment({ ...clients(), IDENTITY_OIDC_INVITE_TTL: '7d' }).IDENTITY_OIDC_INVITE_TTL,
     ).toBe(7 * 24 * 60 * 60 * 1_000);
   });
+
+  it('accepts a multi-organisation client (organisation *), which may invite and create organisations', () => {
+    const many = enabled(`school-nonprod|*|${REDIRECT}`, `school-nonprod=${secret()}`);
+    const loaded = loadEnvironment({
+      ...many,
+      IDENTITY_OIDC_ACCOUNT_INVITES: 'enabled',
+      IDENTITY_OIDC_INVITE_CLIENTS: 'school-nonprod',
+      IDENTITY_OIDC_ORGANISATION_CLIENTS: 'school-nonprod',
+    });
+    expect(loaded.IDENTITY_OIDC_ORGANISATION_CLIENTS).toBe('school-nonprod');
+    expect(
+      parseOidcClients(many.IDENTITY_OIDC_CLIENTS, many.IDENTITY_OIDC_CLIENT_SECRETS).clients[0],
+    ).toMatchObject({ clientId: 'school-nonprod', organisation: '*' });
+  });
+
+  it('lets only a configured multi-organisation client create organisations', () => {
+    expect(refusal({ ...clients(), IDENTITY_OIDC_ORGANISATION_CLIENTS: 'school-acme' })).toContain(
+      'IDENTITY_OIDC_ORGANISATION_CLIENTS: school-acme is bound to one organisation',
+    );
+    expect(refusal({ ...clients(), IDENTITY_OIDC_ORGANISATION_CLIENTS: 'school-other' })).toContain(
+      'IDENTITY_OIDC_ORGANISATION_CLIENTS: school-other is not a configured client',
+    );
+  });
 });

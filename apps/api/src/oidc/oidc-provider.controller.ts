@@ -16,6 +16,7 @@ import { SESSION_COOKIE } from '../auth/cookies.js';
 import { withPageCsp } from '../ui/layout.js';
 import { oidcErrorPage } from '../ui/oidc-error.page.js';
 import { OidcAccountsService } from './oidc-accounts.service.js';
+import { OidcOrganisationsService } from './oidc-organisations.service.js';
 import {
   OidcProviderService,
   type AuthorizeQuery,
@@ -30,6 +31,7 @@ import {
  *     GET  /api/auth/oidc/authorize                          browser: sign in, then back with a code
  *     POST /api/auth/oidc/token                              client: the code for an id token
  *     POST /api/auth/oidc/accounts                           client: invite a member of its organisation
+ *     POST /api/auth/oidc/organisations                      client: a new customer's own organisation
  *
  * All five answer 404 unless `IDENTITY_OIDC_PROVIDER=enabled`; `accounts` also needs
  * `IDENTITY_OIDC_ACCOUNT_INVITES=enabled` (`OidcAccountsService`).
@@ -39,6 +41,7 @@ export class OidcProviderController {
   public constructor(
     private readonly oidc: OidcProviderService,
     private readonly accounts: OidcAccountsService,
+    private readonly organisations: OidcOrganisationsService,
   ) {}
 
   @Get('.well-known/openid-configuration')
@@ -73,6 +76,7 @@ export class OidcProviderController {
       'prompt',
       'acr_values',
       'mfa_step',
+      'organization',
     ] as const) {
       const value = query[key];
       params[key] = typeof value === 'string' ? value : undefined;
@@ -138,6 +142,24 @@ export class OidcProviderController {
   ): Promise<void> {
     if (!this.accounts.enabled) throw new NotFoundException();
     const outcome = await this.accounts.invite(body ?? {}, authorization, contextOf(request));
+    response.setHeader('cache-control', 'no-store');
+    if (outcome.ok) {
+      response.status(outcome.status).json(outcome.body);
+      return;
+    }
+    if (outcome.status === 401) response.setHeader('www-authenticate', 'Basic realm="identity"');
+    response.status(outcome.status).json({ error: outcome.error });
+  }
+
+  @Post('organisations')
+  public async createOrganisation(
+    @Body() body: Record<string, unknown>,
+    @Headers('authorization') authorization: string | undefined,
+    @Req() request: Request,
+    @Res() response: Response,
+  ): Promise<void> {
+    if (!this.organisations.enabled) throw new NotFoundException();
+    const outcome = await this.organisations.create(body ?? {}, authorization, contextOf(request));
     response.setHeader('cache-control', 'no-store');
     if (outcome.ok) {
       response.status(outcome.status).json(outcome.body);
