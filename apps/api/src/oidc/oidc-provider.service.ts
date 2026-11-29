@@ -321,6 +321,19 @@ export class OidcProviderService {
     return grant === null ? undefined : { key: named, tenantId };
   }
 
+  /**
+   * Whether a multi-organisation client other than `except` serves this organisation (a row in
+   * identity_oidc_client_organisation): a single-organisation inviter then shares it with that
+   * client, which the identity#39 guard refuses (review M-1 of the onboarding change).
+   */
+  public async servedByAnotherClient(tenantId: string, except: string): Promise<boolean> {
+    const grant = await this.prisma.identityOidcClientOrganisation.findUnique({
+      where: { tenantId },
+      select: { clientId: true },
+    });
+    return grant !== null && grant.clientId !== except;
+  }
+
   /** The other configured clients bound to this organisation key (any letter case). */
   public configuredClientsOf(key: string, except: string): readonly OidcClient[] {
     return this.clients.filter(

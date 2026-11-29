@@ -127,10 +127,10 @@ export class OidcAccountsService {
     }
     // Startup refused a configured inviter sharing its organisation; a served organisation is data,
     // so the same rule is checked here, now (the review M-1 guard of identity#39).
-    if (
-      servesManyOrganisations(client) &&
-      this.oidc.configuredClientsOf(served.key, client.clientId).length > 0
-    ) {
+    const shared = servesManyOrganisations(client)
+      ? this.oidc.configuredClientsOf(served.key, client.clientId).length > 0
+      : await this.oidc.servedByAnotherClient(served.tenantId, client.clientId);
+    if (shared) {
       this.log('warn', 'oidc.accounts.organisation_shared', context, { client: client.clientId });
       return { ok: false, status: 403, error: 'organisation_shared' };
     }

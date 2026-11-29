@@ -63,6 +63,10 @@ const BUSY_SECRET = randomBytes(32).toString('base64url');
 const DOCS = 'docs-bound';
 const DOCS_SECRET = randomBytes(32).toString('base64url');
 const docsOrg = { key: `docs-org-${run}`, id: randomUUID() as TenantId };
+/** A single-organisation inviter whose organisation a multi-organisation client later serves. */
+const LATE = 'docs-late';
+const LATE_SECRET = randomBytes(32).toString('base64url');
+const lateOrg = { key: `late-org-${run}`, id: randomUUID() as TenantId };
 /** An organisation an operator made, served by nobody here. */
 const existing = { key: `existing-${run}`, id: randomUUID() as TenantId };
 const PASSWORD = `A-test-password-${randomUUID()}`;
@@ -177,11 +181,12 @@ beforeAll(async () => {
       `${SIGN_IN_ONLY}|*|${REDIRECT}`,
       `${BUSY}|*|${REDIRECT}`,
       `${DOCS}|${docsOrg.key}|https://docs.example.test/callback`,
+      `${LATE}|${lateOrg.key}|https://docs.example.test/callback`,
     ].join(';'),
-    IDENTITY_OIDC_CLIENT_SECRETS: `${SCHOOL}=${SCHOOL_SECRET},${SIGN_IN_ONLY}=${SIGN_IN_ONLY_SECRET},${BUSY}=${BUSY_SECRET},${DOCS}=${DOCS_SECRET}`,
+    IDENTITY_OIDC_CLIENT_SECRETS: `${SCHOOL}=${SCHOOL_SECRET},${SIGN_IN_ONLY}=${SIGN_IN_ONLY_SECRET},${BUSY}=${BUSY_SECRET},${DOCS}=${DOCS_SECRET},${LATE}=${LATE_SECRET}`,
     IDENTITY_OIDC_ORGANISATION_CLIENTS: `${SCHOOL},${BUSY}`,
     IDENTITY_OIDC_ACCOUNT_INVITES: 'enabled',
-    IDENTITY_OIDC_INVITE_CLIENTS: `${SCHOOL},${SIGN_IN_ONLY}`,
+    IDENTITY_OIDC_INVITE_CLIENTS: `${SCHOOL},${SIGN_IN_ONLY},${LATE}`,
     IDENTITY_EMAIL_TRANSPORT: 'outbox',
     IDENTITY_EMAIL_FROM: 'no-reply@example.test',
     IDENTITY_EMAIL_OUTBOX_DIR: outbox,
@@ -197,6 +202,7 @@ beforeAll(async () => {
   const owner = await ownerPool.connect();
   await createOrganisation(owner, docsOrg.key, docsOrg.id);
   await createOrganisation(owner, existing.key, existing.id);
+  await createOrganisation(owner, lateOrg.key, lateOrg.id);
   owner.release();
 
   app = await createApplication(loadEnvironment(variables), { quiet: true });
@@ -235,6 +241,13 @@ describe('a product creates a new customer organisation', () => {
       [key],
     );
     expect(rows[0]?.name).toBe('Al Noor School');
+  });
+
+  it('answers two simultaneous requests for one new key with created and exists', async () => {
+    const key = `twice-${run}`;
+    const answers = await Promise.all([create(key), create(key)]);
+    expect(answers.map((r) => r.status).sort()).toEqual([200, 201]);
+    expect(await servedBy((await tenantOf(key))!)).toBe(SCHOOL);
   });
 
   it("never creates Munaxa's own organisations, nor reserved words", async () => {
@@ -430,5 +443,30 @@ describe('signing in and inviting in a served organisation', () => {
     }
     // Another multi-organisation client cannot invite into this client's school.
     expect((await invite(key, [SIGN_IN_ONLY, SIGN_IN_ONLY_SECRET])).status).toBe(403);
+  });
+
+  it("refuses a single-organisation inviter's invitations once a multi-organisation client serves its organisation", async () => {
+    const invite = () =>
+      post('accounts', { email: `late-${randomUUID().slice(0, 6)}@example.test` }, [
+        LATE,
+        LATE_SECRET,
+      ]);
+    expect((await invite()).status).toBe(201);
+    const owner = await ownerPool.connect();
+    try {
+      await owner.query('begin');
+      await owner.query("select set_config('identity.tenant_id', $1, true)", [lateOrg.id]);
+      await owner.query(
+        `insert into identity_oidc_client_organisation (client_id, tenant_id, created_by)
+         values ($1, $2, 'test')`,
+        [SCHOOL, lateOrg.id],
+      );
+      await owner.query('commit');
+    } finally {
+      owner.release();
+    }
+    const response = await invite();
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'organisation_shared' });
   });
 });

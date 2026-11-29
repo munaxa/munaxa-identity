@@ -76,7 +76,10 @@ begin
         return;
     end if;
 
-    select t.id into v_id from identity_tenant t where t.key = v_key;
+    -- One creation at a time per client, so the hourly limit below holds under concurrency.
+    perform pg_advisory_xact_lock(hashtext('identity_create_organisation:' || p_client_id));
+
+    select t.id into v_id from identity_tenant t where lower(t.key) = v_key;
     if v_id is not null then
         select g.client_id into v_by from identity_oidc_client_organisation g where g.tenant_id = v_id;
         if v_by = p_client_id then
@@ -105,8 +108,15 @@ begin
         perform set_config('identity.tenant_id', coalesce(v_ctx, ''), true);
     exception when unique_violation then
         perform set_config('identity.tenant_id', coalesce(v_ctx, ''), true);
-        -- Another request created the same key a moment ago: report it as it now stands.
-        return query select 'taken'::text, null::text;
+        -- Another request created the same key a moment ago: report it as it now stands, so a
+        -- retry by the same client reads 'exists' rather than 'taken'.
+        select t.id into v_id from identity_tenant t where lower(t.key) = v_key;
+        select g.client_id into v_by from identity_oidc_client_organisation g where g.tenant_id = v_id;
+        if v_id is not null and v_by = p_client_id then
+            return query select 'exists'::text, v_id;
+        else
+            return query select 'taken'::text, null::text;
+        end if;
         return;
     end;
     return query select 'created'::text, v_id;
