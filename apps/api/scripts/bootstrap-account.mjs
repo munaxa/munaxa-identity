@@ -4,8 +4,13 @@
  *
  * **Administrative, not public.** There is no self-registration endpoint in this service and this
  * script is not a substitute for one: it is run by an operator with the database URL in hand, which
- * is a credential they already hold. Every other account is created through permission-gated admin
- * routes once one administrator exists — this solves only the chicken-and-egg.
+ * is a credential they already hold, and it makes an account with a password the operator chose.
+ * **For a customer, use `work-customer-create` instead** (`docs/runbooks/new-work-customer.md`):
+ * it opens the organisation and invites the owner, so nobody at Munaxa ever knows their password.
+ * After that, a customer's own administrator adds staff through the product (Munaxa Work's "Add
+ * employee login", `POST /api/auth/organisation/products/work/accounts`; School's
+ * `POST /api/auth/oidc/accounts`). This script remains for Munaxa's own operator accounts and for
+ * development.
  *
  * **Idempotent.** A second run reports what it found and writes nothing. Re-hashing the password
  * would move `password_updated_at` and could overwrite a password somebody deliberately changed.
@@ -238,11 +243,18 @@ const run = async () => {
       process.stdout.write(`Assigned ${roleKey}, unscoped.\n`);
     }
 
+    // Every value the Work tenant bootstrap's guard asks for (Work walkthrough L-1). The issuer is
+    // the deployment's IDENTITY_BASE_URL, which this script does not know: it is printed as a
+    // placeholder rather than guessed.
     process.stdout.write(
       `\n  organisation  ${organisation}  (${slug})\n` +
         `  sub           ${accountId}\n\n` +
-        'That `sub` is the value Munaxa Work needs:\n' +
-        `  pnpm db:bootstrap --platform-user-id ${accountId}\n`,
+        'To bind a Munaxa Work tenant to this organisation with this account as its first member, run\n' +
+        'in munaxa-work, as its database owner (docs: munaxa-work deploy/aws/README.md):\n' +
+        `  pnpm db:bootstrap --platform-user-id ${accountId} \\\n` +
+        `    --platform-tenant-id ${organisation} --confirm-organisation ${organisation} \\\n` +
+        "    --issuer <this Identity's IDENTITY_BASE_URL> --dry-run\n" +
+        'then again without --dry-run. For a customer, work-customer-create prints this for you.\n',
     );
   } finally {
     client.release();

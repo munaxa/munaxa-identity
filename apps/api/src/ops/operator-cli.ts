@@ -1,3 +1,4 @@
+import { Pool } from 'pg';
 import { loadEnvironment } from '@identity/config';
 
 import { PrismaService } from '../persistence/prisma.service.js';
@@ -20,6 +21,7 @@ import {
   ssoConnectionSetEnabled,
 } from './sso-operator.js';
 import { roleRemove } from './role-operator.js';
+import { workCustomerCreate } from './customer-operator.js';
 
 /**
  * `node dist/ops/operator-cli.js <command> [--organisation key] [--account id] [--reference ref] [--apply]`
@@ -34,6 +36,12 @@ import { roleRemove } from './role-operator.js';
  *   mfa-reencrypt                re-seal TOTP secrets under the primary MFA key          --reference
  *   role-assign                  give an account a defined, non-privileged role  --account-id --role
  *   role-remove                  take a role away (any role); no restart needed   --account-id --role
+ *
+ * A new Munaxa Work customer (`customer-operator.ts`, `docs/runbooks/new-work-customer.md`):
+ *
+ *   work-customer-create  organisation, Work roles, owner invited with work-org-admin
+ *                         --organisation --organisation-name --confirm-organisation --owner-email
+ *                         [--owner-name] [--locale en|ar] [--existing-organisation] --reference
  *
  * Company sign-in (`sso-operator.ts`, `docs/runbooks/sso.md`):
  *
@@ -51,7 +59,7 @@ import { roleRemove } from './role-operator.js';
  */
 
 const USAGE =
-  'usage: operator-cli <mfa-reset|account-disable|account-email-verified|sessions-revoke-unsatisfied|mfa-reencrypt|role-assign|role-remove|' +
+  'usage: operator-cli <mfa-reset|account-disable|account-email-verified|sessions-revoke-unsatisfied|mfa-reencrypt|role-assign|role-remove|work-customer-create|' +
   'sso-connection-add|sso-connection-enable|sso-connection-disable|sso-connection-list|' +
   'sso-account-create|sso-account-convert> ' +
   '--organisation <key> [--account-id <id> | --account <identifier>] [--reference <ticket>] [--apply]';
@@ -61,6 +69,7 @@ const SWITCHES: ReadonlySet<string> = new Set([
   '--apply',
   '--trust-provider-mfa',
   '--end-sessions',
+  '--existing-organisation',
 ]);
 
 export const parseArguments = (
@@ -197,6 +206,19 @@ export const runCommand = async (deps: OperatorDeps, argv: readonly string[]): P
         apply,
       });
       return;
+    case 'work-customer-create':
+      await workCustomerCreate(deps, {
+        organisation: options.organisation,
+        organisationName: options['organisation-name'],
+        confirmOrganisation: options['confirm-organisation'],
+        ownerEmail: options['owner-email'],
+        ownerName: options['owner-name'],
+        locale: options.locale,
+        reference: options.reference,
+        existingOrganisation: switches.has('existing-organisation'),
+        apply,
+      });
+      return;
     default:
       throw new OperatorError(USAGE);
   }
@@ -207,12 +229,23 @@ const main = async (): Promise<void> => {
   const prisma = new PrismaService(environment);
   await prisma.$connect();
   const security = await buildSecurityStack(environment, prisma);
+  // Read only here, and only by the CLI: the service never holds the operator role's URL.
+  const operatorUrl = process.env['IDENTITY_OPERATOR_DATABASE_URL']?.trim() ?? '';
+  const operator =
+    operatorUrl === '' ? undefined : new Pool({ connectionString: operatorUrl, max: 1 });
   try {
     await runCommand(
-      { security, prisma, environment, out: (line) => process.stdout.write(`${line}\n`) },
+      {
+        security,
+        prisma,
+        environment,
+        out: (line) => process.stdout.write(`${line}\n`),
+        ...(operator === undefined ? {} : { operatorDatabase: operator }),
+      },
       process.argv.slice(2),
     );
   } finally {
+    await operator?.end();
     await security.close();
     await prisma.$disconnect();
   }

@@ -25,6 +25,7 @@ import { redactRedisUrl, redisUrlIssues } from './redis-url.js';
 import { OIDC_PROVIDER_FIELDS, oidcProviderIssues } from './oidc-provider.js';
 import { SSO_FIELDS, ssoIssues } from './sso.js';
 import { ORGANISATION_API_FIELDS, organisationApiIssues } from './organisation-api.js';
+import { NATIVE_CLIENT_FIELDS, nativeClientIssues } from './native-clients.js';
 import { WORK_PRIVILEGED_ROLES } from './work-roles.js';
 
 /**
@@ -273,6 +274,8 @@ export const IDENTITY_SCHEMA = extendConfig(
     ...OIDC_PROVIDER_FIELDS,
     /** The organisation role API and its product credential; see `organisation-api.ts`. */
     ...ORGANISATION_API_FIELDS,
+    /** Sign-in for Munaxa's native apps (PKCE, no secret); see `native-clients.ts`. */
+    ...NATIVE_CLIENT_FIELDS,
   },
   {
     refine: (resolved) => {
@@ -336,6 +339,7 @@ export const IDENTITY_SCHEMA = extendConfig(
       issues.push(...ssoIssues(resolved));
       issues.push(...oidcProviderIssues(resolved));
       issues.push(...organisationApiIssues(resolved));
+      issues.push(...nativeClientIssues(resolved));
       return issues;
     },
   },

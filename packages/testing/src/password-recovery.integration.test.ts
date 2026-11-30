@@ -846,7 +846,14 @@ describe('the HTTP surface', () => {
 
     for (let i = 0; i < 3; i += 1) {
       const { response, captured } = fakeResponse();
-      await controller.inspect(org, token, 'en', fakeRequest({}, '203.0.113.62'), response);
+      await controller.inspect(
+        org,
+        token,
+        'en',
+        undefined,
+        fakeRequest({}, '203.0.113.62'),
+        response,
+      );
       expect(captured.status).toBe(200);
       expect(String(captured.body)).toContain('name="token"');
     }
@@ -864,6 +871,7 @@ describe('the HTTP surface', () => {
       org,
       token,
       'en',
+      undefined,
       fakeRequest({ accept: 'application/json' }, '1.1.1.1'),
       again.response,
     );
@@ -892,6 +900,7 @@ describe('the HTTP surface', () => {
         ORG,
         'x'.repeat(43),
         'en',
+        undefined,
         fakeRequest({}, '203.0.113.70'),
         get.response,
       );

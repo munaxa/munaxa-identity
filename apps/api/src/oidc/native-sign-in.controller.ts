@@ -1,0 +1,105 @@
+import { Body, Controller, Get, NotFoundException, Post, Query, Req, Res } from '@nestjs/common';
+import type { Request, Response } from 'express';
+import { randomUUID } from 'node:crypto';
+
+import { SESSION_COOKIE } from '../auth/cookies.js';
+import { withPageCsp } from '../ui/layout.js';
+import { oidcErrorPage } from '../ui/oidc-error.page.js';
+import type { OidcRequestContext } from './oidc-provider.service.js';
+import { NativeSignInService, type NativeAuthorizeQuery } from './native-sign-in.service.js';
+
+/**
+ * Sign-in for Munaxa's own native apps (RFC 8252 with PKCE; `NativeSignInService`). Every route
+ * answers 404 unless `IDENTITY_NATIVE_SIGN_IN=enabled`. Contract: `docs/runbooks/native-sign-in.md`.
+ *
+ *     GET  /api/auth/native/authorize   in the system browser; reads the Identity session cookie
+ *     POST /api/auth/native/token       from the app; never reads a cookie
+ *     POST /api/auth/native/revoke      from the app; never reads a cookie
+ */
+@Controller('auth/native')
+export class NativeSignInController {
+  public constructor(private readonly native: NativeSignInService) {}
+
+  @Get('authorize')
+  public async authorize(
+    @Query() query: Record<string, unknown>,
+    @Req() request: Request,
+    @Res() response: Response,
+  ): Promise<void> {
+    this.requireEnabled();
+    const params: Record<string, string | undefined> = {};
+    for (const key of [
+      'response_type',
+      'client_id',
+      'redirect_uri',
+      'state',
+      'code_challenge',
+      'code_challenge_method',
+      'organization',
+    ] as const) {
+      const value = query[key];
+      params[key] = typeof value === 'string' ? value : undefined;
+    }
+    const jar = (request as Request & { cookies?: Record<string, string> }).cookies ?? {};
+    const outcome = await this.native.authorize(
+      params as NativeAuthorizeQuery,
+      jar[SESSION_COOKIE],
+      request.originalUrl,
+      contextOf(request),
+    );
+    response.setHeader('cache-control', 'no-store');
+    response.setHeader('referrer-policy', 'no-referrer');
+    switch (outcome.kind) {
+      case 'invalid':
+        withPageCsp(response).status(400).type('html').send(oidcErrorPage());
+        return;
+      case 'login':
+        response.redirect(303, outcome.location);
+        return;
+      default:
+        response.redirect(303, outcome.url);
+    }
+  }
+
+  @Post('token')
+  public async token(
+    @Body() body: Record<string, unknown>,
+    @Req() request: Request,
+    @Res() response: Response,
+  ): Promise<void> {
+    this.requireEnabled();
+    const outcome = await this.native.token(body ?? {}, contextOf(request));
+    response.setHeader('cache-control', 'no-store').setHeader('pragma', 'no-cache');
+    if (outcome.ok) {
+      response.status(200).json(outcome.body);
+      return;
+    }
+    response.status(outcome.status).json({ error: outcome.error });
+  }
+
+  @Post('revoke')
+  public async revoke(
+    @Body() body: Record<string, unknown>,
+    @Res() response: Response,
+  ): Promise<void> {
+    this.requireEnabled();
+    await this.native.revoke(body ?? {});
+    // RFC 7009: the same answer whether or not the token was known.
+    response.setHeader('cache-control', 'no-store').status(200).json({});
+  }
+
+  private requireEnabled(): void {
+    if (!this.native.enabled) throw new NotFoundException();
+  }
+}
+
+const contextOf = (request: Request): OidcRequestContext => {
+  const userAgent = request.headers['user-agent'];
+  return {
+    ...(userAgent === undefined
+      ? {}
+      : { userAgent: Array.isArray(userAgent) ? userAgent[0] : userAgent }),
+    ...(request.ip === undefined ? {} : { ipAddress: request.ip }),
+    correlationId: (request as Request & { correlationId?: string }).correlationId ?? randomUUID(),
+  };
+};

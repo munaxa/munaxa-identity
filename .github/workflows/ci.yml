@@ -94,6 +94,8 @@ jobs:
               nosuperuser nobypassrls nocreatedb nocreaterole noreplication;
             create role identity_app login password 'identity_app'
               nosuperuser nobypassrls nocreatedb nocreaterole noreplication;
+            create role identity_operator nologin
+              nosuperuser nobypassrls nocreatedb nocreaterole noreplication;
             alter schema public owner to identity_mig;
             grant create on database identity_test to identity_mig;"
         env:

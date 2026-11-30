@@ -1,0 +1,305 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+
+import { defaultPasswordHasher, sha256Hex } from '@munaxa/crypto';
+import { cacheKey, type CorrelationId, type TenantId, type UserId } from '@munaxa/types';
+
+import type { PrismaService } from '../persistence/prisma.service.js';
+import type { SecurityStack } from '../platform/security.js';
+import { SsoDirectory } from '../sso/sso-directory.js';
+import { domainOf } from '../sso/providers.js';
+import type { EmailLocale, InvitingProduct } from '../delivery/messages.js';
+
+/**
+ * Inviting a person into an organisation's Munaxa sign-in: the building blocks every inviter uses
+ * (identity#38's rules, shared rather than copied, Work walkthrough C-1).
+ *
+ * Two callers compose them, each with its own authentication and its own answer:
+ *
+ * - `POST /api/auth/oidc/accounts` (School, Docs): an OIDC client invites into its own
+ *   organisation (`OidcAccountsService`);
+ * - `POST /api/auth/organisation/products/work/accounts` (Munaxa Work): an organisation's own
+ *   administrator, through the product, adds a login (`OrganisationAccountsService`);
+ *
+ * and the operator's `work-customer-create` invites a new customer's owner the same way.
+ *
+ * The rules, wherever they are called from:
+ *
+ * - **Nobody chooses a password for anybody.** A new local account gets a random password nobody
+ *   knows (`unusablePassword`); the person chooses their own through the emailed link, which also
+ *   marks the address checked. Until then the account cannot sign in.
+ * - **An existing person is not taken over.** An account is invited again only while nobody has
+ *   used it (`unusedInvitation`): made by an invitation and no password set since. No existing
+ *   password, status or binding is changed here.
+ * - **Company sign-in wins** for an address on a domain an enabled connection of this
+ *   organisation owns; a domain another organisation's connection owns is refused.
+ * - **At most one email per address per organisation per window** (`claimSend`), so a resend
+ *   button is not a way to flood a mailbox.
+ */
+
+/** One invitation email per address and organisation in this window, whatever the outcome. */
+export const INVITE_INTERVAL_MS = 10 * 60 * 1_000;
+
+/** Same shape the rest of Identity accepts for an email identifier, bounded. */
+const EMAIL = /^[^\s@<>"]{1,64}@[^\s@<>"]+\.[^\s@<>"]+$/;
+
+/** `createdBy` prefixes of accounts an invitation made, which may therefore be invited again. */
+const INVITERS = ['oidc-client:', 'organisation-api:', 'operator-invite:'] as const;
+
+export interface InvitedAddress {
+  /** As typed, trimmed: stored and written to. */
+  readonly identifier: string;
+  /** Lower-cased: the only form ever matched. */
+  readonly email: string;
+}
+
+/** The address, if it is one an invitation can be sent to. */
+export const invitableAddress = (raw: unknown): InvitedAddress | undefined => {
+  const identifier = typeof raw === 'string' ? raw.trim() : '';
+  const email = identifier.toLowerCase();
+  if (identifier.length > 254 || !EMAIL.test(identifier) || domainOf(email) === undefined) {
+    return undefined;
+  }
+  return { identifier, email };
+};
+
+/** A display name: printable, trimmed, at most 200 characters. Anything else is no name. */
+export const displayNameOf = (raw: unknown): string | undefined => {
+  if (typeof raw !== 'string') return undefined;
+  const name = raw.trim().replace(/\s+/g, ' ');
+  if (name === '' || name.length > 200 || /[\u0000-\u001f\u007f-\u009f]/.test(name)) {
+    return undefined;
+  }
+  return name;
+};
+
+export const localeOf = (raw: unknown): EmailLocale | undefined =>
+  raw === 'ar' || raw === 'en' ? raw : undefined;
+
+export interface ExistingAccount {
+  readonly id: UserId;
+  readonly status: string;
+  readonly identitySource: string;
+  readonly passwordHash: string | null;
+  readonly emailVerifiedAt: Date | null;
+  readonly createdBy: string | null;
+  readonly passwordUpdatedAt: Date | null;
+  readonly createdAt: Date;
+  readonly displayName: string | null;
+  readonly locale: string | null;
+}
+
+/**
+ * Whether an account is an invitation nobody has used yet: an inviter made it, its address is not
+ * checked, it has a (random) password and nobody set one since. Only such an account is ever sent
+ * a link by an inviter; an account an operator made, or one in use, never is.
+ */
+export const unusedInvitation = (account: ExistingAccount): boolean =>
+  INVITERS.some((prefix) => account.createdBy?.startsWith(prefix) === true) &&
+  account.status === 'active' &&
+  account.identitySource === 'local' &&
+  account.emailVerifiedAt === null &&
+  account.passwordHash !== null &&
+  (account.passwordUpdatedAt === null ||
+    account.passwordUpdatedAt.getTime() <= account.createdAt.getTime() + 60_000);
+
+export interface NewAccount {
+  readonly tenantId: TenantId;
+  readonly address: InvitedAddress;
+  /** `oidc-client:<id>`, `organisation-api:<product>:<administrator>` or `operator-invite:<ref>`. */
+  readonly createdBy: string;
+  readonly displayName?: string | undefined;
+  readonly locale?: EmailLocale | undefined;
+}
+
+export interface InvitationDelivery {
+  readonly tenantId: TenantId;
+  readonly organisation: string;
+  readonly identifier: string;
+  readonly invitedBy: string;
+  readonly correlationId: CorrelationId;
+  readonly product?: InvitingProduct | undefined;
+  readonly locale?: EmailLocale | undefined;
+}
+
+export class AccountInvitations {
+  private readonly sso: SsoDirectory;
+
+  public constructor(
+    private readonly security: SecurityStack,
+    private readonly prisma: PrismaService,
+  ) {
+    this.sso = new SsoDirectory(prisma);
+  }
+
+  /** Whether an invitation link can be delivered at all on this deployment. */
+  public get deliverable(): boolean {
+    return this.security.recovery.availability === 'available';
+  }
+
+  /**
+   * Take this address's one email in the window. `false`: one was sent (or tried) recently. Keyed by
+   * a digest of organisation and address, never by an account, so it says nothing about which
+   * addresses exist.
+   */
+  public claimSend(tenantId: TenantId, email: string): Promise<boolean> {
+    return this.security.cache.setIfAbsent(
+      cacheKey('oidc', 'invite', sha256Hex(`${tenantId}\n${email}`)),
+      1,
+      { ttl: INVITE_INTERVAL_MS },
+    );
+  }
+
+  public async find(tenantId: TenantId, email: string): Promise<ExistingAccount | undefined> {
+    return this.findWhere(tenantId, { identifierNormalized: email });
+  }
+
+  public async findById(tenantId: TenantId, id: string): Promise<ExistingAccount | undefined> {
+    return this.findWhere(tenantId, { id });
+  }
+
+  /**
+   * Whether this address signs in to another organisation already. One boolean from a function
+   * that reads nothing else (migration 20261130120000); never which organisation.
+   */
+  public async elsewhere(tenantId: TenantId, email: string): Promise<boolean> {
+    const rows = await this.prisma.$queryRaw<{ elsewhere: boolean }[]>`
+      select identity_identifier_elsewhere(${tenantId}, ${email}) as elsewhere`;
+    return rows[0]?.elsewhere === true;
+  }
+
+  /** The enabled company sign-in connection that owns this address's domain, if any. */
+  public connectionFor(
+    email: string,
+  ): Promise<{ readonly id: string; readonly tenantId: string } | undefined> {
+    return this.sso.forEmail(email);
+  }
+
+  /** A password-less account bound to a company connection at first company sign-in. */
+  public async createFederated(
+    account: NewAccount,
+    connectionId: string,
+  ): Promise<UserId | undefined> {
+    const id = randomUUID() as UserId;
+    const made = await createOnce(() =>
+      this.prisma.withTenant(account.tenantId, (tx) =>
+        tx.identityAccount.create({
+          data: {
+            ...this.common(account, id),
+            passwordHash: null,
+            identitySource: 'federated',
+            identityProviderId: connectionId,
+            externalId: null,
+          },
+        }),
+      ),
+    );
+    return made ? id : undefined;
+  }
+
+  /**
+   * A local account with a password nobody knows, never shown or stored anywhere but as this hash:
+   * it cannot sign in until its owner chooses a password through the invitation. `undefined` when
+   * another request made the same account first (unique key).
+   */
+  public async createLocal(account: NewAccount): Promise<UserId | undefined> {
+    const id = randomUUID() as UserId;
+    const unusable = await defaultPasswordHasher.hash(randomBytes(48).toString('base64url'));
+    const made = await createOnce(() =>
+      this.prisma.withTenant(account.tenantId, (tx) =>
+        tx.identityAccount.create({
+          data: {
+            ...this.common(account, id),
+            passwordHash: unusable,
+            passwordAlgorithm: unusable.split('$')[1] ?? 'unknown',
+            identitySource: 'local',
+          },
+        }),
+      ),
+    );
+    return made ? id : undefined;
+  }
+
+  /**
+   * Fill in a name or language an account does not have yet. Never overwrites one: what the person
+   * or an earlier inviter recorded stands.
+   */
+  public async completeProfile(
+    tenantId: TenantId,
+    id: UserId,
+    profile: {
+      readonly displayName?: string | undefined;
+      readonly locale?: EmailLocale | undefined;
+    },
+  ): Promise<void> {
+    if (profile.displayName !== undefined) {
+      await this.prisma.withTenant(tenantId, (tx) =>
+        tx.identityAccount.updateMany({
+          where: { tenantId, id, displayName: null },
+          data: { displayName: profile.displayName ?? null },
+        }),
+      );
+    }
+    if (profile.locale !== undefined) {
+      await this.prisma.withTenant(tenantId, (tx) =>
+        tx.identityAccount.updateMany({
+          where: { tenantId, id, locale: null },
+          data: { locale: profile.locale ?? null },
+        }),
+      );
+    }
+  }
+
+  /** Email the invitation link (`PasswordRecovery.invite`): `sent` is the only success. */
+  public send(delivery: InvitationDelivery): ReturnType<SecurityStack['recovery']['invite']> {
+    return this.security.recovery.invite(delivery);
+  }
+
+  private common(account: NewAccount, id: UserId) {
+    return {
+      id,
+      tenantId: account.tenantId,
+      identifier: account.address.identifier,
+      identifierNormalized: account.address.email,
+      status: 'active' as const,
+      displayName: account.displayName ?? null,
+      locale: account.locale ?? null,
+      createdBy: account.createdBy,
+      updatedBy: account.createdBy,
+    };
+  }
+
+  private async findWhere(
+    tenantId: TenantId,
+    where: { readonly identifierNormalized: string } | { readonly id: string },
+  ): Promise<ExistingAccount | undefined> {
+    const row = await this.prisma.withTenant(tenantId, (tx) =>
+      tx.identityAccount.findFirst({
+        where: { tenantId, ...where },
+        select: {
+          id: true,
+          status: true,
+          identitySource: true,
+          passwordHash: true,
+          emailVerifiedAt: true,
+          createdBy: true,
+          passwordUpdatedAt: true,
+          createdAt: true,
+          displayName: true,
+          locale: true,
+        },
+      }),
+    );
+    return row === null ? undefined : { ...row, id: row.id as UserId };
+  }
+}
+
+/** Run a create; `false` when another request made the same account first (unique key). */
+const createOnce = async (create: () => Promise<unknown>): Promise<boolean> => {
+  try {
+    await create();
+    return true;
+  } catch (error) {
+    if ((error as { code?: string }).code === 'P2002') return false;
+    throw error;
+  }
+};

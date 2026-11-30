@@ -2,8 +2,8 @@
 
 ADR-0009. Lets an organisation's own administrator give and take a product's roles, in their own
 organisation only. Munaxa Work's API proxies it for the company administrator
-(`/api/v1/identity/members/{platformUserId}/work-roles`, Work ADR-0081); a future "add employee
-login" flow (Work C-1) can use the same routes.
+(`/api/v1/identity/members/{platformUserId}/work-roles`, Work ADR-0081), and adds people's
+sign-in through the account routes below ("Add employee login", Work walkthrough C-1).
 
 ## Calling it
 
@@ -23,8 +23,12 @@ login" flow (Work C-1) can use the same routes.
   **now** (`work:identity:membership:manage`, resolved fresh, not from the token, and again under
   the change's lock), and the session must have passed a second factor **whatever `MFA_POLICY`
   says**.
-- One account may make 120 calls a minute (`organisation-per-user`); at the edge the routes have
-  their own address limit (`organisation-per-ip`, 3,000 a minute) sized for a product's egress.
+- One account may make 120 calls a minute (`organisation-per-user`), one organisation 600
+  (`organisation-per-tenant`, so one customer cannot use up what every other customer shares), and
+  at the edge the routes have their own address limit (`organisation-per-ip`, 12,000 a minute),
+  sized for a product's egress, which every customer's calls leave from (Work review N-3).
+- The credential can be rotated with no outage: `IDENTITY_PRODUCT_CREDENTIAL_WORK_NEXT` is accepted
+  beside the current value (see "Rotating the product credential" below).
 - Scope is the token's organisation. Accounts and roles of another organisation are "not found".
 - Only roles whose key starts with the product prefix (`work-`) are listed, given or removed.
 - Every answer is `Cache-Control: no-store`.
@@ -88,6 +92,118 @@ Body `{ "code": "<CODE>" }`.
 | 422    | `ROLE_ASSIGNMENT_TOO_LARGE`   | the account's next session cookie would exceed 4,096 bytes; nothing changed           |
 | 429    | `RATE_LIMITED` / (edge)       | this account's limit, or the edge's; retry after `Retry-After`                        |
 | 503    | `AUTH_UNAVAILABLE`            | a dependency failed; retry after `Retry-After`                                        |
+
+## Accounts (Work walkthrough C-1)
+
+An administrator adds a person's Munaxa sign-in through the product, with the same caller rules as
+roles. The read is the exception: any member holding the product's membership read grant
+(`work:identity:membership:read`, or the administration grant) may read the directory, without a
+second factor, because that is what the product's member list shows them.
+
+| Method and path                           | Caller        | Success                                                                                                                                           |
+| ----------------------------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /accounts`                          | administrator | `201` (made now) or `200`: `{ "accountId", "result", "emailVerified", "created", "role"?: { "key", "changed" } }`                                 |
+| `GET /accounts?ids=<id>,<id>`             | reader        | `200`: `{ "accounts": [{ "accountId", "email", "displayName" \| null, "status", "emailVerified", "invitationPending" }] }`, sorted by `accountId` |
+| `POST /accounts/{accountId}/invitation`   | administrator | `200`: `{ "accountId", "result": "reinvited" }`                                                                                                   |
+| `DELETE /accounts/{accountId}/invitation` | administrator | `200`: `{ "accountId", "revoked": true, "rolesRemoved": [<role key>] }`                                                                           |
+
+`POST /accounts` body: `{ "email", "displayName"?, "locale"?: "en" | "ar", "role"?: "<product role key>" }`.
+`result` is one of:
+
+- `invited`: a new account was made with a password nobody knows, and the person was emailed a link
+  to choose their own (valid `IDENTITY_OIDC_INVITE_TTL`, 72 hours by default). Using the link marks
+  the address checked. Until then the account cannot sign in.
+- `reinvited`: the account already existed as an invitation nobody has used; a fresh link was sent
+  and the earlier ones stopped working (resend too: one live link per account, review 02 S2-8).
+- `already-invited`: an email went to this address in the last 10 minutes; nothing was sent.
+- `exists`: the address already signs in here (the person has chosen a password, or an operator
+  made the account). It is **linked**, never changed: no email, no password, no status change.
+- `company-sign-in`: the address is on a domain this organisation's enabled company sign-in owns.
+  The account is bound to that connection and has no password; no email.
+
+With `role`, the role is given **before** any email, through every rule of the role routes
+(self-assignment, separation of duties, step-up for a privileged role, cookie size). Self-assignment
+is checked first, even when the account already holds the role, and the administrator's own address
+is refused outright (`SELF_ASSIGNMENT`, review 02 S2-2). A refused role sends nothing; the account,
+if it was just made, stays as an unused invitation that a retry links, and its creation is audited
+the moment it is made, before the role is tried (S2-5). Retrying a whole request is safe: the
+second call finds the account the first one made.
+
+**An unused invitation reserves nothing (S2-1).** Whether an address "already signs in to another
+organisation" counts only accounts in use there: one whose person has chosen a password, whose
+address is checked, that is federated, or that was not made by an invitation. An invitation
+nobody has used elsewhere does not block an add here. Once the address is used in one organisation,
+the other organisations' unused invitations for it stop working: their links are refused
+(`AUTH_RESET_TOKEN_INVALID`), and resend and add answer `ACCOUNT_UNAVAILABLE`. The email names
+the inviting organisation (its display name, printable, at most 120 characters, escaped), so an
+invitation cannot pass for Munaxa's own.
+
+**A day's allowance (S2-1, S2-4).** At most 200 new accounts per organisation per UTC day through
+these routes; the next add answers `429 NEW_ACCOUNT_LIMIT` and makes nothing, and the first refusal
+of the day logs `organisation.new_account_limit_reached` for alerting. Linking an existing account,
+resending and withdrawing do not count.
+
+**Known cost (S2-12, follow-up).** The "elsewhere" check visits each other organisation in turn,
+under that organisation's row security, and stops at the first account in use; an add costs
+O(organisations). The allowance above bounds how often it runs. The planned replacement is one
+global index of hashed sign-in addresses for accounts in use, maintained by a trigger, so the check
+becomes a single lookup without the runtime role reading any other organisation's rows.
+
+`displayName` (printable, at most 200 characters) and `locale` are filled in only where the account
+has none; what the person or an earlier inviter recorded stands. `email` is the sign-in address,
+`emailVerified` whether it is known to belong to the person (a used link, an operator's
+confirmation, or company sign-in), `invitationPending` that the person has not chosen a password.
+Unknown ids, and ids of another organisation, are left out of the directory; at most 100 per call.
+
+`DELETE …/invitation` is for an invitation nobody has used: every outstanding link stops working
+first, then the account is read again and, if it is still unused, the product's roles are taken
+away (by the role rules, so never the last administrator). A person who used the link in between
+keeps their roles and the call answers `ACCOUNT_IN_USE` (S2-7). The account remains, still unable
+to sign in, and reserves nothing elsewhere, so a later add here links it instead of making another.
+
+Refusals added for these routes, besides those of the role routes:
+
+| Status | Code                  | Meaning                                                                                                                                                                                                                                                                              |
+| ------ | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 400    | `INVALID_EMAIL`       | not an address an invitation can be sent to                                                                                                                                                                                                                                          |
+| 400    | `INVALID_REQUEST`     | `ids` missing, more than 100, or not id-shaped                                                                                                                                                                                                                                       |
+| 409    | `ACCOUNT_UNAVAILABLE` | this address cannot be added here: the account here is disabled, **or** the address already signs in to another organisation, **or** another organisation's company sign-in owns its domain. One answer for all three, so an administrator learns nothing about another organisation |
+| 409    | `ACCOUNT_IN_USE`      | resend or withdraw for an account whose person has chosen a password, or that an operator made                                                                                                                                                                                       |
+| 403    | `SELF_ASSIGNMENT`     | the address is the administrator's own account                                                                                                                                                                                                                                       |
+| 429    | `NEW_ACCOUNT_LIMIT`   | this organisation has made its day's allowance of new accounts (200, UTC day); nothing was made                                                                                                                                                                                      |
+| 429    | `INVITED_RECENTLY`    | resend within 10 minutes of the last email to that address (`Retry-After: 600`)                                                                                                                                                                                                      |
+| 503    | `INVITATION_NOT_SENT` | email cannot be delivered on this deployment (password recovery off or no transport), or the transport failed                                                                                                                                                                        |
+
+Every add, resend and withdraw is audited (`config.changed` with `change` `account.created` or
+`invitation.withdrawn`, actor the administrator; role changes as `authz.role.*`), and every
+refusal as `authz.policy.denied`. The invitation email is fixed wording in the account's language
+(Arabic or English, HTML and text, naming the product and the organisation's display name, which
+an operator set; `apps/api/src/delivery/messages.ts`): nothing the administrator typed appears in
+it.
+
+**Data inventory (S2-13).** The directory read returns each listed member's sign-in address, display
+name and status to any holder of the membership read grant, without a second factor: that is the
+product's member list. It is personal data shown to readers inside the same organisation only (row
+security, ids of another organisation left out), at most 100 per call, and it is listed here as such.
+
+**What it tells an administrator about other organisations.** `ACCOUNT_UNAVAILABLE` means "one of
+three reasons", and the three are indistinguishable, but it is still one bit about an address: that
+it cannot be added here. It is bounded by the caller (an administrator with a second factor in a
+real organisation), the per-account, per-organisation and per-address limits, and the audit of
+every refusal, and by the day's allowance of new accounts, which bounds the total. Any design that refuses a second account for an address in use elsewhere has this
+bit; letting the duplicate be made instead would let one company mint an account in a colleague's
+name at another company's address, which is worse.
+
+## Rotating the product credential (Work review N-1)
+
+1. Set `IDENTITY_PRODUCT_CREDENTIAL_WORK_NEXT` to the new value and roll Identity. Both values are
+   accepted, compared in constant time.
+2. Give Work the new value (`IDENTITY_PRODUCT_CREDENTIAL`) and roll Work. Identity logs
+   `organisation.product_credential` with `credential: "next"` for every call that presents it.
+3. When no call has presented the old value for a while, move the new value into
+   `IDENTITY_PRODUCT_CREDENTIAL_WORK`, clear `…_NEXT`, and roll Identity again.
+
+Startup refuses `…_NEXT` without a current value, equal to it, or shorter than 32 characters.
 
 ## When a change takes effect
 

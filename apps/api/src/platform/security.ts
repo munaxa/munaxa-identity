@@ -157,6 +157,10 @@ export const buildSecurityStack = async (
   const auditRepository = new PrismaAuditRepository(prisma);
   const resetStore = new PrismaResetTokenStore(prisma);
 
+  // No mirror sink (a SIEM forwarder) on purpose (Work security review N-7): `AuditService` hands a
+  // record to its sinks inside `write`, and role administration writes inside its unit of work, so
+  // a sink here would see a change before it commits and keep it if the commit then failed. A
+  // mirror reads the committed `identity_audit_event` table (or its log export) instead.
   const audit = new AuditService({ repository: auditRepository });
 
   const mfaKeys = buildMfaKeys(
@@ -364,7 +368,7 @@ export const buildSecurityStack = async (
       });
     },
     resolver,
-    productGrants: new ProductGrants(roleRepository, roleAssignments),
+    productGrants: new ProductGrants(roleRepository, roleAssignments, prisma),
     roles: new RoleAdministration(roleRepository, roleAssignments, resolver),
     audit,
     rateLimiter: new RateLimiter({ cache, rules: edgeRules() }),
@@ -429,9 +433,12 @@ export const edgeRules = (): RateLimitRule[] =>
           (match?.(target) ?? true),
       },
       {
+        // Sized for a product's whole egress, as introspection is (Work security review N-3): one
+        // customer is contained after the token resolves (`organisation-per-tenant`), so this is a
+        // ceiling against a runaway product, not the budget customers share.
         id: 'organisation-per-ip',
         dimension: 'ip',
-        limit: 3_000,
+        limit: 12_000,
         window: 60 * 1_000,
         match: (target) => isOrganisationApi(target.path),
       },
@@ -460,6 +467,9 @@ const isOrganisationApi = (path: string): boolean =>
  */
 export const ORGANISATION_RULES: readonly RateLimitRule[] = [
   { id: 'organisation-per-user', dimension: 'user', limit: 120, window: 60 * 1_000 },
+  // One customer's administrators together (N-3): five people at the per-person cap. Below the
+  // edge ceiling by a factor of twenty, so one customer cannot push the others into 429.
+  { id: 'organisation-per-tenant', dimension: 'tenant', limit: 600, window: 60 * 1_000 },
 ];
 
 const GENERAL_RULES: ReadonlySet<string> = new Set(['api-per-user', 'api-per-ip']);

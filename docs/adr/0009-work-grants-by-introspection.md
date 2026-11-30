@@ -104,8 +104,11 @@ role at all.
 - **A product credential for introspection** (for example a private route or mTLS), so the grant
   answer is given only to the product's backend rather than to any bearer. The organisation API
   has one (above); introspection, which answers only about the token's own session, not yet.
-- The organisation API does not create accounts; the Work "add employee login" flow (C-1) builds on
-  it with an invite route of its own.
+- ~~The organisation API does not create accounts~~ (30 Nov 2026: it does now, by invitation only:
+  `POST …/products/work/accounts`, with resend, withdraw and a directory read for the member list;
+  `docs/runbooks/organisation-roles.md` "Accounts"). Nobody chooses a password through it, the
+  emailed link marks the address checked, and introspection now answers the account's `email` and
+  `email_verified` beside the grants, so Work can match an invitation to a checked address.
 
 ## Alternatives considered
 

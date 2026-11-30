@@ -98,6 +98,11 @@ model IdentityAccount {
   /// operator's recorded confirmation. Null means nobody has checked it. A federated account bound
   /// to its company directory is checked by that directory instead (see `emailVerified`).
   emailVerifiedAt      DateTime?      @map("email_verified_at") @db.Timestamptz(6)
+  /// The name the inviting product knows the person by, so that organisation's administrators can
+  /// tell people apart. Not a credential and never shown outside that organisation.
+  displayName          String?        @map("display_name") @db.VarChar(200)
+  /// The language Identity writes to this person in (`en` or `ar`). Null: the request's, else `en`.
+  locale               String?        @db.VarChar(8)
   createdAt            DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
   createdBy            String?        @map("created_by")
   updatedAt            DateTime       @updatedAt @map("updated_at") @db.Timestamptz(6)

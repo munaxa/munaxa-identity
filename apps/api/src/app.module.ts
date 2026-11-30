@@ -24,10 +24,14 @@ import { createLogger } from './observability/logger.js';
 import { RequestLogMiddleware } from './observability/request-log.middleware.js';
 import { EdgeMiddleware } from './security/edge.middleware.js';
 import { OidcProviderController } from './oidc/oidc-provider.controller.js';
+import { NativeSignInController } from './oidc/native-sign-in.controller.js';
+import { NativeSignInService } from './oidc/native-sign-in.service.js';
 import { OidcAccountsService } from './oidc/oidc-accounts.service.js';
 import { OidcOrganisationsService } from './oidc/oidc-organisations.service.js';
 import { OidcProviderService } from './oidc/oidc-provider.service.js';
 import { SsoController } from './sso/sso.controller.js';
+import { OrganisationAccountsController } from './organisation/organisation-accounts.controller.js';
+import { OrganisationAccountsService } from './organisation/organisation-accounts.service.js';
 import { OrganisationRolesController } from './organisation/organisation-roles.controller.js';
 import { OrganisationRolesService } from './organisation/organisation-roles.service.js';
 import { SsoService } from './sso/sso.service.js';
@@ -51,7 +55,9 @@ import { ENVIRONMENT, LOGGER, SECURITY_STACK } from './tokens.js';
     PasswordChangeController,
     SsoController,
     OidcProviderController,
+    NativeSignInController,
     OrganisationRolesController,
+    OrganisationAccountsController,
   ],
   providers: [
     PrismaService,
@@ -60,9 +66,11 @@ import { ENVIRONMENT, LOGGER, SECURITY_STACK } from './tokens.js';
     AccountSessionsService,
     SsoService,
     OidcProviderService,
+    NativeSignInService,
     OidcAccountsService,
     OidcOrganisationsService,
     OrganisationRolesService,
+    OrganisationAccountsService,
     EdgeMiddleware,
     RequestLogMiddleware,
     { provide: ENVIRONMENT, useFactory: (): IdentityEnvironment => loadEnvironment() },

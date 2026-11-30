@@ -22,3 +22,4 @@ export {
   type OidcClient,
 } from './oidc-provider.js';
 export { WORK_PRIVILEGED_ROLES } from './work-roles.js';
+export { isNativeRedirectUri, parseNativeClients, type NativeClient } from './native-clients.js';

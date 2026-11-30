@@ -40,6 +40,18 @@ export interface SignInPageOptions {
    * (Identity as an OIDC provider, ADR-0008). Only ever a validated organisation key shape.
    */
   readonly organisation?: string | undefined;
+  /**
+   * The organisation this browser last signed in to (`__Host-mx_org`, Work walkthrough M-7). Unlike
+   * `organisation` it is shown, filled in and editable: it is a convenience, the person may belong
+   * somewhere else now, and the sign-in checks whatever is submitted exactly as it would a typed
+   * value.
+   */
+  readonly rememberedOrganisation?: string | undefined;
+  /**
+   * The product that sent the person here (`?product=work`), so the page says "Munaxa Work" rather
+   * than a name staff do not recognise. Only names in `PRODUCTS`; anything else is no product.
+   */
+  readonly product?: SignInProduct | undefined;
   /** Whether company sign-in is enabled on this deployment; adds the "company account" link. */
   readonly companySignIn?: boolean;
   /**
@@ -54,6 +66,16 @@ export interface SignInPageOptions {
    */
   readonly reason?: 'mfa' | undefined;
 }
+
+export type SignInProduct = 'work';
+
+/** The products a sign-in page can be titled for, and what it is then called. */
+export const signInProductOf = (value: unknown): SignInProduct | undefined =>
+  value === 'work' ? 'work' : undefined;
+
+const PRODUCT_TITLES: Readonly<Record<SignInProduct, { en: string; ar: string }>> = {
+  work: { en: 'Sign in to Munaxa Work', ar: 'تسجيل الدخول إلى مُناخة للعمل' },
+};
 
 const COPY = {
   en: {
@@ -130,25 +152,57 @@ const messageFor = (error: SignInPageOptions['error'], copy: Copy): string | und
   }
 };
 
+const organisationField = (options: SignInPageOptions, copy: Copy): string => {
+  if (!options.organisationRequired) return '';
+  if (options.organisation !== undefined) {
+    // A product sent the person here for its own organisation (the school code they already
+    // typed there): do not ask again (walkthrough L-3). Identity still checks it.
+    return `<input type="hidden" name="organisation" value="${escape(options.organisation)}">`;
+  }
+  const remembered = options.rememberedOrganisation;
+  return field(
+    'organisation',
+    copy.organisation,
+    `<input id="organisation" name="organisation" autocomplete="organization" spellcheck="false" required${
+      remembered === undefined ? '' : ` value="${escape(remembered)}"`
+    }>`,
+    true,
+  );
+};
+
 export const signInPage = (options: SignInPageOptions): string => {
   const copy = COPY[options.language];
   const other = options.language === 'en' ? 'ar' : 'en';
+  const title =
+    options.product === undefined ? copy.title : PRODUCT_TITLES[options.product][options.language];
+  const carried = `${options.product === undefined ? '' : `&amp;product=${options.product}`}${
+    options.organisation === undefined
+      ? ''
+      : `&amp;organisation=${encodeURIComponent(options.organisation)}`
+  }`;
 
   return frame({
     language: options.language,
-    title: copy.title,
+    title,
     // `returnTo` reaches this from the query string: escaped where it is an attribute, encoded
     // where it is part of a URL.
-    languageSwitch: { href: `?lang=${other}&amp;returnTo=${encodeURIComponent(options.returnTo)}` },
+    languageSwitch: {
+      href: `?lang=${other}&amp;returnTo=${encodeURIComponent(options.returnTo)}${carried}`,
+    },
     body: `    <header>
-      <h1>${escape(copy.title)}</h1>
+      <h1>${escape(title)}</h1>
       <p class="lead">${escape(copy.lead)}</p>
     </header>
     ${alert('danger', 'alert', messageFor(options.error, copy))}
     ${options.error === undefined && options.reason === 'mfa' ? alert('info', 'status', copy.stepUp) : ''}
     <form method="post" action="/api/auth/login">
     <input type="hidden" name="returnTo" value="${escape(options.returnTo)}">
-    <input type="hidden" name="lang" value="${options.language}">
+    <input type="hidden" name="lang" value="${options.language}">${
+      options.product === undefined
+        ? ''
+        : `
+    <input type="hidden" name="product" value="${options.product}">`
+    }
     ${field(
       'identifier',
       copy.identifier,
@@ -161,22 +215,7 @@ export const signInPage = (options: SignInPageOptions): string => {
       '<input id="password" name="password" type="password" autocomplete="current-password" required>',
       true,
     )}
-    ${
-      options.organisationRequired && options.organisation !== undefined
-        ? // A product sent the person here for its own organisation (the school code they already
-          // typed there): do not ask again (walkthrough L-3). Identity still checks it.
-          `<input type="hidden" name="organisation" value="${escape(options.organisation)}">`
-        : options.organisationRequired
-          ? field(
-              'organisation',
-              copy.organisation,
-              `<input id="organisation" name="organisation" autocomplete="organization" spellcheck="false" required${
-                options.organisation === undefined ? '' : ` value="${escape(options.organisation)}"`
-              }>`,
-              true,
-            )
-          : ''
-    }
+    ${organisationField(options, copy)}
     <button type="submit">${escape(copy.submit)}</button>
     </form>${
       options.passwordRecovery === true

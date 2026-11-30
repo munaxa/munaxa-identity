@@ -1,3 +1,5 @@
+import { ORGANISATION_KEY_SHAPE } from '../auth/cookies.js';
+import { signInProductOf } from '../ui/sign-in.page.js';
 import { Body, Controller, Get, HttpCode, Inject, Post, Query, Req, Res } from '@nestjs/common';
 import { toCorrelationId } from '@munaxa/types';
 import type { IdentityEnvironment } from '@identity/config';
@@ -91,6 +93,7 @@ export class PasswordRecoveryController {
       organisation: text(body.organisation).trim() || this.defaultOrganisation,
       identifier: text(body.identifier),
       correlationId: toCorrelationId(correlation(request)),
+      language,
       ...(request.ip === undefined ? {} : { ipAddress: request.ip }),
     });
 
@@ -133,10 +136,12 @@ export class PasswordRecoveryController {
     @Query('org') org: string | undefined,
     @Query('token') token: string | undefined,
     @Query('lang') lang: string | undefined,
+    @Query('product') productQuery: string | undefined,
     @Req() request: Request,
     @Res() response: Response,
   ): Promise<void> {
     const language = languageOf(lang);
+    const product = signInProductOf(productQuery);
     const organisation = (org ?? '').trim() || this.defaultOrganisation;
     const state = await this.recovery
       .inspect({ organisation, token: token ?? '' })
@@ -166,7 +171,7 @@ export class PasswordRecoveryController {
     withPageCsp(response)
       .status(200)
       .type('html')
-      .send(resetPage({ language, organisation, token: token ?? '' }));
+      .send(resetPage({ language, organisation, token: token ?? '', product }));
   }
 
   @Post('reset')
@@ -181,12 +186,13 @@ export class PasswordRecoveryController {
     const organisation = text(body.organisation).trim() || this.defaultOrganisation;
     const token = text(body.token);
     const password = text(body.password);
+    const product = signInProductOf(body.product);
 
     if (form && text(body.confirm) !== password) {
       withPageCsp(response)
         .status(400)
         .type('html')
-        .send(resetPage({ language, organisation, token, error: 'mismatch' }));
+        .send(resetPage({ language, organisation, token, product, error: 'mismatch' }));
       return;
     }
 
@@ -204,7 +210,15 @@ export class PasswordRecoveryController {
         // Clearing the cookies is housekeeping, not security: the server already refuses them.
         clearSessionCookies(response);
         if (form) {
-          withPageCsp(response).status(200).type('html').send(donePage(language));
+          withPageCsp(response)
+            .status(200)
+            .type('html')
+            .send(
+              donePage(language, {
+                ...(ORGANISATION_KEY_SHAPE.test(organisation) ? { organisation } : {}),
+                product,
+              }),
+            );
           return;
         }
         response.status(200).json({ ok: true });
@@ -242,7 +256,7 @@ export class PasswordRecoveryController {
           withPageCsp(response)
             .status(503)
             .type('html')
-            .send(resetPage({ language, organisation, token, error: 'unavailable' }));
+            .send(resetPage({ language, organisation, token, product, error: 'unavailable' }));
           return;
         }
         response.status(503).json({ code: 'AUTH_RESET_UNAVAILABLE' });

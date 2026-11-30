@@ -36,10 +36,24 @@ export interface OperatorDeps {
    * a guessed default under-measures an `embed` deployment and would admit a role its next
    * sign-in cannot carry. The CLI always passes the environment it loaded.
    */
+  /**
+   * The operator's own database connection (`IDENTITY_OPERATOR_DATABASE_URL`, a role holding
+   * `identity_operator`), used only to open a customer's organisation: the runtime role cannot
+   * (Work security review 02, S2-11). Commands that do not open an organisation never need it.
+   */
+  readonly operatorDatabase?: OperatorDatabase;
   readonly environment?: Pick<
     IdentityEnvironment,
-    'SESSION_COOKIE_MAX_AGE' | 'IDENTITY_TOKEN_PRODUCT_GRANTS'
+    'SESSION_COOKIE_MAX_AGE' | 'IDENTITY_TOKEN_PRODUCT_GRANTS' | 'MUNAXA_TOKEN_ISSUER'
   >;
+}
+
+/** The one query the operator role runs: `pg`'s `query`, so a `Client` or `Pool` fits. */
+export interface OperatorDatabase {
+  query<R extends Record<string, unknown>>(
+    text: string,
+    values: readonly unknown[],
+  ): Promise<{ readonly rows: R[] }>;
 }
 
 export class OperatorError extends Error {}

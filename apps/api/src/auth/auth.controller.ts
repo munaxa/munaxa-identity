@@ -5,7 +5,7 @@ import type { Request, Response } from 'express';
 import { randomUUID } from 'node:crypto';
 
 import { LOGGER } from '../tokens.js';
-import { signInPage, type SignInPageOptions } from '../ui/sign-in.page.js';
+import { signInPage, signInProductOf, type SignInPageOptions } from '../ui/sign-in.page.js';
 import { AuthService, type LoginFailure } from './auth.service.js';
 import {
   REFRESH_COOKIE,
@@ -13,6 +13,10 @@ import {
   clearSessionCookies,
   issueChallengeCookie,
   issueCookies,
+  ORGANISATION_HINT_COOKIE,
+  ORGANISATION_KEY_SHAPE,
+  rememberOrganisation,
+  rememberedOrganisation,
 } from './cookies.js';
 import { withPageCsp } from '../ui/layout.js';
 
@@ -82,6 +86,8 @@ export class AuthController {
     @Query('error') error: string | undefined,
     @Query('organisation') organisation: string | undefined,
     @Query('reason') reason: string | undefined,
+    @Query('product') product: string | undefined,
+    @Req() request: Request,
     @Res() response: Response,
   ): void {
     withPageCsp(response)
@@ -94,9 +100,11 @@ export class AuthController {
           error: knownError(error),
           organisationRequired: !this.auth.hasDefaultOrganisation,
           organisation:
-            organisation !== undefined && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(organisation)
+            organisation !== undefined && ORGANISATION_KEY_SHAPE.test(organisation)
               ? organisation
               : undefined,
+          rememberedOrganisation: rememberedOrganisation(cookie(request, ORGANISATION_HINT_COOKIE)),
+          product: signInProductOf(product),
           companySignIn: this.auth.companySignInEnabled,
           passwordRecovery: this.auth.passwordRecoveryAvailable,
           reason: reason === 'mfa' ? 'mfa' : undefined,
@@ -130,6 +138,8 @@ export class AuthController {
         // The password was right. No session exists yet: only a short-lived challenge cookie the
         // MFA routes can redeem.
         issueChallengeCookie(response, challenge.token, Math.ceil(challenge.ttlMs / 1_000));
+        // Not remembered yet: a password alone does not mark this computer as this person's
+        // organisation's (Work security review 02, S2-14). The second factor's success does.
         response.setHeader('cache-control', 'no-store');
         if (form !== undefined) {
           const language = typeof body.lang === 'string' && body.lang === 'ar' ? 'ar' : 'en';
@@ -148,9 +158,12 @@ export class AuthController {
         // page can render — never as a message, and never distinguishing a wrong password from an
         // address that does not exist.
         const language = typeof body.lang === 'string' && body.lang === 'ar' ? 'ar' : 'en';
+        const product = signInProductOf(body.product);
         response.redirect(
           303,
-          `/api/auth/login?lang=${language}&error=${reasonCode(result.failure)}&returnTo=${encodeURIComponent(form)}`,
+          `/api/auth/login?lang=${language}&error=${reasonCode(result.failure)}&returnTo=${encodeURIComponent(form)}${
+            product === undefined ? '' : `&product=${product}`
+          }`,
         );
         return;
       }
@@ -158,6 +171,7 @@ export class AuthController {
       return;
     }
     issueCookies(response, result, this.auth.sessionCookieMaxAge);
+    rememberOrganisation(response, optional(body.organisation));
 
     if (form !== undefined) {
       response.redirect(303, form);

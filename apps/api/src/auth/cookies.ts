@@ -132,3 +132,38 @@ export const issueChallengeCookie = (
 export const clearChallengeCookie = (response: Response): void => {
   setCookies(response, [clearCookie(MFA_CHALLENGE_COOKIE, '/')]);
 };
+
+/**
+ * The organisation this browser last signed in to, remembered so staff are not asked for their
+ * organisation key every time (Work walkthrough M-7).
+ *
+ * A hint and nothing more: it only prefills the sign-in form, and the sign-in checks the account
+ * in whatever organisation is submitted exactly as it would a typed one, so a planted value can at
+ * most make a sign-in fail. Set only after a password was accepted, so it never names an
+ * organisation this browser did not just sign in to. `__Host-`, `HttpOnly` (no script needs it),
+ * `SameSite=Lax`, 180 days. Its value is an organisation key, which is not secret.
+ */
+export const ORGANISATION_HINT_COOKIE = '__Host-mx_org';
+const ORGANISATION_HINT_SECONDS = 180 * 24 * 60 * 60;
+export const ORGANISATION_KEY_SHAPE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+export const rememberOrganisation = (response: Response, key: string | undefined): void => {
+  if (key === undefined || !ORGANISATION_KEY_SHAPE.test(key.trim())) return;
+  setCookies(response, [
+    {
+      name: ORGANISATION_HINT_COOKIE,
+      value: key.trim().toLowerCase(),
+      options: {
+        path: '/',
+        maxAgeSeconds: ORGANISATION_HINT_SECONDS,
+        secure: true,
+        httpOnly: true,
+        sameSite: 'lax',
+      },
+    },
+  ]);
+};
+
+/** The remembered organisation, if the cookie holds a well-formed key. */
+export const rememberedOrganisation = (value: unknown): string | undefined =>
+  typeof value === 'string' && ORGANISATION_KEY_SHAPE.test(value) ? value : undefined;

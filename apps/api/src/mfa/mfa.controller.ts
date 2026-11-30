@@ -20,6 +20,7 @@ import {
   SESSION_COOKIE,
   clearChallengeCookie,
   issueCookies,
+  rememberOrganisation,
 } from '../auth/cookies.js';
 import { AuthService } from '../auth/auth.service.js';
 import { LOGGER } from '../tokens.js';
@@ -135,6 +136,8 @@ export class MfaController {
       }
       clearChallengeCookie(response);
       issueCookies(response, outcome.value, this.auth.sessionCookieMaxAge);
+      // Only now, with both factors, is the organisation remembered on this computer (S2-14).
+      rememberOrganisation(response, await this.auth.organisationKeyOf(outcome.value.claims.tid));
       if (form !== undefined) {
         response.redirect(303, form);
         return;

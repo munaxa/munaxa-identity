@@ -207,6 +207,35 @@ describe('the organisation role API outside production', () => {
     );
     expect(described).not.toContain(credential);
   });
+
+  it('takes a next credential for a rotation, but only beside a different current one (N-1)', () => {
+    const current = randomBytes(32).toString('base64url');
+    const next = randomBytes(32).toString('base64url');
+    const env = loadEnvironment({
+      ...complete,
+      IDENTITY_PRODUCT_CREDENTIAL_WORK: current,
+      IDENTITY_PRODUCT_CREDENTIAL_WORK_NEXT: next,
+    });
+    expect(env.IDENTITY_PRODUCT_CREDENTIAL_WORK_NEXT).toBe(next);
+    expect(JSON.stringify(describeEnvironment(env))).not.toContain(next);
+    expect(() =>
+      loadEnvironment({ ...complete, IDENTITY_PRODUCT_CREDENTIAL_WORK_NEXT: next }),
+    ).toThrowError(/IDENTITY_PRODUCT_CREDENTIAL_WORK_NEXT: is set while/);
+    expect(() =>
+      loadEnvironment({
+        ...complete,
+        IDENTITY_PRODUCT_CREDENTIAL_WORK: current,
+        IDENTITY_PRODUCT_CREDENTIAL_WORK_NEXT: current,
+      }),
+    ).toThrowError(/equals the current credential/);
+    expect(() =>
+      loadEnvironment({
+        ...complete,
+        IDENTITY_PRODUCT_CREDENTIAL_WORK: current,
+        IDENTITY_PRODUCT_CREDENTIAL_WORK_NEXT: 'short',
+      }),
+    ).toThrowError(/IDENTITY_PRODUCT_CREDENTIAL_WORK_NEXT: must be at least 32/);
+  });
 });
 
 const MFA_KEY = randomBytes(32).toString('base64url');

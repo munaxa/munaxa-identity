@@ -221,6 +221,8 @@ describe('the MFA routes over HTTP', () => {
     expect(signIn.recorded.body).toMatchObject({ code: 'AUTH_MFA_REQUIRED' });
     expect(cookieValue(signIn.recorded, '__Host-mx_session')).toBeUndefined();
     expect(cookieValue(signIn.recorded, '__Secure-mx_refresh')).toBeUndefined();
+    // The organisation hint waits for the second factor (Work security review 02, S2-14).
+    expect(cookieValue(signIn.recorded, '__Host-mx_org')).toBeUndefined();
     const line = signIn.recorded.cookies.find((c) => c.startsWith('__Host-mx_mfa='))!;
     expect(line).toMatch(/; Path=\//);
     expect(line).toMatch(/; Max-Age=300/);
@@ -287,6 +289,7 @@ describe('the MFA routes over HTTP', () => {
     );
     expect(right.recorded.status).toBe(200);
     expect(cookieValue(right.recorded, '__Host-mx_session')).toBeDefined();
+    expect(cookieValue(right.recorded, '__Host-mx_org')).toBe(org.key);
     expect(right.recorded.cookies.find((c) => c.startsWith('__Host-mx_mfa='))).toMatch(
       /Max-Age=0|Expires=Thu, 01 Jan 1970/,
     );

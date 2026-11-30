@@ -54,6 +54,10 @@ const SERVER_TO_SERVER_ROUTES: ReadonlySet<string> = new Set([
   '/api/auth/oidc/accounts',
   // A product creating a new customer's organisation (`OidcOrganisationsService`): client secret only.
   '/api/auth/oidc/organisations',
+  // A native app redeeming a code (PKCE verifier) or a refresh token, or signing its device out
+  // (`NativeSignInService`): neither reads a cookie, so a browser has nothing to ride into them.
+  '/api/auth/native/token',
+  '/api/auth/native/revoke',
 ]);
 
 /**
