@@ -48,7 +48,13 @@ describe('the remembered organisation', () => {
       rememberedOrganisation: 'nour-logistics',
     });
     expect(page).toContain('<input type="hidden" name="organisation" value="school-a">');
+    expect(page).toContain('<input type="hidden" name="organisation_fixed" value="1">');
     expect(page).not.toContain('nour-logistics');
+  });
+
+  it('marks only a product-named organisation as fixed, never a typed one', () => {
+    const page = signInPage({ ...base, rememberedOrganisation: 'nour-logistics' });
+    expect(page).not.toContain('organisation_fixed');
   });
 
   it('is read only when it has the shape of a key', () => {
