@@ -1,5 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { anonymousAuditEvent } from '@munaxa/audit';
+import { sha256Hex } from '@munaxa/crypto';
 import { cacheKey, toCorrelationId, type TenantId, type UserId } from '@munaxa/types';
 
 import { SECURITY_STACK } from '../tokens.js';
@@ -7,6 +8,7 @@ import type { SecurityStack } from '../platform/security.js';
 import { PrismaService } from '../persistence/prisma.service.js';
 import {
   AccountInvitations,
+  INVITE_INTERVAL_MS,
   displayNameOf,
   invitableAddress,
   localeOf,
@@ -85,6 +87,15 @@ export interface DirectoryEntry {
  */
 export const NEW_ACCOUNTS_PER_DAY = 200;
 
+/**
+ * At most this many emails again to one address per organisation per UTC day, by add or resend
+ * (review 02 Addendum 2, L-1). Without it the ten-minute window alone allows 144 a day.
+ */
+export const REINVITES_PER_ADDRESS_PER_DAY = 5;
+
+/** Whether an email may go out again to an address that already has an unused invitation here. */
+type Reinvite = 'claimed' | 'recent';
+
 /** At most this many accounts per directory read: one page of a member list. */
 export const DIRECTORY_PAGE = 100;
 const ACCOUNT_ID = /^[A-Za-z0-9_-]{1,64}$/;
@@ -133,10 +144,31 @@ export class OrganisationAccountsService {
     // recorded (Work security review 02, S2-5).
     if (created) await this.record(admin, 'account.created', account.id);
 
-    const given = role === undefined ? undefined : await this.roles.assign(admin, account.id, role);
-    if (given !== undefined && !given.ok) return given;
+    // An existing unused invitation is emailed again only through the same gate as a resend, and
+    // before the role, so an address in use elsewhere gets no role here either (Addendum 2, L-1).
+    const again =
+      !created && account.identitySource !== 'federated' && unusedInvitation(account)
+        ? await this.reinvite(admin, address.email)
+        : undefined;
+    if (again !== undefined && !again.ok)
+      return this.refused(admin, again.refusal, 'add', account.id);
 
-    const result = await this.deliverIfNeeded(admin, account, address, profile.locale, created);
+    const given = role === undefined ? undefined : await this.roles.assign(admin, account.id, role);
+    if (given !== undefined && !given.ok) {
+      // Nothing was sent: a retry with a role that can be given sends the email.
+      if (again?.value === 'claimed')
+        await this.invitations.releaseSend(admin.tenantId, address.email);
+      return given;
+    }
+
+    const result = await this.deliverIfNeeded(
+      admin,
+      account,
+      address,
+      profile.locale,
+      created,
+      again?.value,
+    );
     if (!result.ok) return this.refused(admin, result.refusal, 'add', account.id);
     return ok({
       accountId: account.id,
@@ -157,12 +189,9 @@ export class OrganisationAccountsService {
     if (!unusedInvitation(account.value)) return this.refused(admin, 'account-in-use', 'resend');
     const email = await this.emailOf(admin.tenantId, account.value.id);
     if (email === undefined) return refuse('account-not-found');
-    if (await this.invitations.elsewhere(admin.tenantId, email.email)) {
-      return this.refused(admin, 'account-unavailable', 'resend', accountId);
-    }
-    if (!(await this.invitations.claimSend(admin.tenantId, email.email))) {
-      return refuse('invited-recently');
-    }
+    const gate = await this.reinvite(admin, email.email);
+    if (!gate.ok) return this.refused(admin, gate.refusal, 'resend', accountId);
+    if (gate.value === 'recent') return refuse('invited-recently');
     // One live link at a time: the earlier ones stop working now (Work security review 02, S2-8).
     await this.security.recovery.revokeOutstanding(admin.tenantId, account.value.id);
     const sent = await this.send(admin, email, account.value.locale);
@@ -273,14 +302,8 @@ export class OrganisationAccountsService {
       // Never the administrator's own account, whatever role is asked for (S2-2).
       if (existing.id === admin.userId) return refuse('self-assignment');
       if (existing.status !== 'active') return refuse('account-unavailable');
-      // An unused invitation here whose address the person has since started using elsewhere:
-      // its link would be refused, so do not send one (S2-1).
-      if (
-        unusedInvitation(existing) &&
-        (await this.invitations.elsewhere(tenantId, address.email))
-      ) {
-        return refuse('account-unavailable');
-      }
+      // Whether the address is in use elsewhere is asked only when an email is about to go out
+      // (`reinvite`), never just because the account exists here (Addendum 2, L-1).
       await this.invitations.completeProfile(tenantId, existing.id, profile);
       return ok({ account: existing, created: false });
     }
@@ -334,19 +357,73 @@ export class OrganisationAccountsService {
     return used <= NEW_ACCOUNTS_PER_DAY;
   }
 
-  /** Email the link when the account is an unused invitation, at most once per window. */
+  /**
+   * The gate before an email goes out again to an address that already has an unused invitation
+   * here (S2-1, Addendum 2 L-1), for add and resend alike, in this order:
+   *
+   * 1. the ten-minute window per address (`recent` when it is still closed: nothing else is asked);
+   * 2. at most `REINVITES_PER_ADDRESS_PER_DAY` a day per address (`INVITED_RECENTLY`);
+   * 3. one of the organisation's day's allowance (`NEW_ACCOUNT_LIMIT`), as for a new address;
+   * 4. only then whether the address is in use elsewhere (`ACCOUNT_UNAVAILABLE`), whose link
+   *    would be refused.
+   *
+   * A refusal keeps the window closed, so asking again costs the same ten minutes, and is
+   * remembered for that window: an add or resend inside it answers the same refusal (L-C).
+   */
+  private async reinvite(admin: Administrator, email: string): Promise<RolesOutcome<Reinvite>> {
+    const refusedKey = cacheKey(
+      'organisation',
+      'reinvite-refused',
+      sha256Hex(`${admin.tenantId}\n${email}`),
+    );
+    if (!(await this.invitations.claimSend(admin.tenantId, email))) {
+      // Inside the window after a refusal, the same refusal again, never `already-invited` and a
+      // role (Addendum 3, L-C). It tells this caller nothing they were not just told.
+      const last = await this.security.cache.get<RolesRefusal>(refusedKey);
+      return last === undefined || last === null ? ok('recent') : refuse(last);
+    }
+    await this.security.cache.delete(refusedKey);
+    const refused = await this.gateRefusal(admin, email);
+    if (refused === undefined) return ok('claimed');
+    await this.security.cache.set(refusedKey, refused, { ttl: INVITE_INTERVAL_MS });
+    return refuse(refused);
+  }
+
+  /** Steps 2 to 4 of `reinvite`, once the window is claimed: why no email may go out, if any. */
+  private async gateRefusal(
+    admin: Administrator,
+    email: string,
+  ): Promise<RolesRefusal | undefined> {
+    const day = new Date().toISOString().slice(0, 10);
+    const sent = await this.security.cache.increment(
+      cacheKey('organisation', 'reinvites', `${sha256Hex(`${admin.tenantId}\n${email}`)}:${day}`),
+      1,
+      { ttl: 26 * 60 * 60 * 1_000 },
+    );
+    if (sent > REINVITES_PER_ADDRESS_PER_DAY) return 'invited-recently';
+    if (!(await this.withinDailyAllowance(admin))) return 'new-account-limit';
+    if (await this.invitations.elsewhere(admin.tenantId, email)) return 'account-unavailable';
+    return undefined;
+  }
+
+  /**
+   * Email the link when the account is an unused invitation, at most once per window. An account
+   * that existed before this request comes with `reinvite`'s answer; a new one claims here.
+   */
   private async deliverIfNeeded(
     admin: Administrator,
     account: ExistingAccount,
     address: InvitedAddress,
     locale: 'en' | 'ar' | undefined,
     created: boolean,
+    again: Reinvite | undefined,
   ): Promise<RolesOutcome<AccountResult>> {
     if (account.identitySource === 'federated') return ok('company-sign-in');
     if (!unusedInvitation(account)) return ok('exists');
-    if (!(await this.invitations.claimSend(admin.tenantId, address.email))) {
-      return ok('already-invited');
-    }
+    const claimed = created
+      ? await this.invitations.claimSend(admin.tenantId, address.email)
+      : again === 'claimed';
+    if (!claimed) return ok('already-invited');
     if (!created) await this.security.recovery.revokeOutstanding(admin.tenantId, account.id);
     const sent = await this.send(admin, address, account.locale ?? locale);
     if (!sent) {

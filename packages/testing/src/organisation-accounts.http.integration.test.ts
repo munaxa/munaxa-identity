@@ -817,3 +817,133 @@ describe('review 02 addendum 1', () => {
     expect(states.filter((state) => state === 'valid')).toHaveLength(1);
   });
 });
+
+/** Review 02, Addendum 2: emailing an existing unused invitation again. */
+describe('review 02 addendum 2', () => {
+  const allowance = cacheKey(
+    'organisation',
+    'new-accounts',
+    `${org.id}:${new Date().toISOString().slice(0, 10)}`,
+  );
+  const spent = async (): Promise<number> => (await security.cache.get<number>(allowance)) ?? 0;
+
+  it('L-1: elsewhere is asked only when an email goes out, and that spends the allowance', async () => {
+    const admin = await holding('work-org-admin');
+    const email = `later-used-${run}@example.test`;
+    const added = await call('POST', `${ROUTES}/accounts`, admin.token, { email });
+    expect(added.status).toBe(201);
+    const { accountId } = (await added.json()) as { accountId: string };
+    // The person now signs in to another organisation with that address.
+    await person(other.id, email);
+
+    // Inside the window nothing is asked or spent: the same answer as before it was used.
+    const before = await spent();
+    const soon = await call('POST', `${ROUTES}/accounts`, admin.token, { email });
+    expect(soon.status).toBe(200);
+    expect(await soon.json()).toMatchObject({ result: 'already-invited', created: false });
+    const tooSoon = await call('POST', `${ROUTES}/accounts/${accountId}/invitation`, admin.token);
+    expect(tooSoon.status).toBe(429);
+    expect(await tooSoon.json()).toMatchObject({ code: 'INVITED_RECENTLY' });
+    expect(await spent()).toBe(before);
+
+    // Once an email would go out, the allowance is spent and the address is refused, role and all.
+    await windowPassed(email);
+    const again = await call('POST', `${ROUTES}/accounts`, admin.token, {
+      email,
+      role: 'work-employee',
+    });
+    expect(again.status).toBe(409);
+    expect(await again.json()).toMatchObject({ code: 'ACCOUNT_UNAVAILABLE' });
+    expect(await spent()).toBe(before + 1);
+    expect(await rolesOf(accountId)).toEqual([]);
+    // The refusal keeps the window closed: asking again at once asks nothing more, and answers
+    // the same refusal, never `already-invited` with the role (Addendum 3, L-C).
+    const resend = await call('POST', `${ROUTES}/accounts/${accountId}/invitation`, admin.token);
+    expect(resend.status).toBe(409);
+    expect(await resend.json()).toMatchObject({ code: 'ACCOUNT_UNAVAILABLE' });
+    const readd = await call('POST', `${ROUTES}/accounts`, admin.token, {
+      email,
+      role: 'work-employee',
+    });
+    expect(readd.status).toBe(409);
+    expect(await readd.json()).toMatchObject({ code: 'ACCOUNT_UNAVAILABLE' });
+    expect(await rolesOf(accountId)).toEqual([]);
+    expect(await spent()).toBe(before + 1);
+    await windowPassed(email);
+    const resent = await call('POST', `${ROUTES}/accounts/${accountId}/invitation`, admin.token);
+    expect(resent.status).toBe(409);
+    expect(await resent.json()).toMatchObject({ code: 'ACCOUNT_UNAVAILABLE' });
+    expect(await spent()).toBe(before + 2);
+    expect(await invitationsTo(email)).toHaveLength(1);
+  });
+
+  it('L-1: the allowance spent, a re-add or resend sends nothing and asks nothing', async () => {
+    const admin = await holding('work-org-admin');
+    const email = `spent-${run}@example.test`;
+    const { accountId } = (await (
+      await call('POST', `${ROUTES}/accounts`, admin.token, { email })
+    ).json()) as { accountId: string };
+    await windowPassed(email);
+    const used = await spent();
+    await security.cache.increment(allowance, 200 - used, { ttl: 60_000 });
+    try {
+      const readd = await call('POST', `${ROUTES}/accounts`, admin.token, { email });
+      expect(readd.status).toBe(429);
+      expect(await readd.json()).toMatchObject({ code: 'NEW_ACCOUNT_LIMIT' });
+      await windowPassed(email);
+      const resend = await call('POST', `${ROUTES}/accounts/${accountId}/invitation`, admin.token);
+      expect(resend.status).toBe(429);
+      expect(await resend.json()).toMatchObject({ code: 'NEW_ACCOUNT_LIMIT' });
+    } finally {
+      await security.cache.delete(allowance);
+    }
+    expect(await invitationsTo(email)).toHaveLength(1);
+  });
+
+  it('L-1: at most five emails again per address per day, by add or resend', async () => {
+    const admin = await holding('work-org-admin');
+    const email = `often-${run}@example.test`;
+    const { accountId } = (await (
+      await call('POST', `${ROUTES}/accounts`, admin.token, { email })
+    ).json()) as { accountId: string };
+    const statuses: number[] = [];
+    for (let n = 0; n < 5; n += 1) {
+      await windowPassed(email);
+      const answer =
+        n % 2 === 0
+          ? await call('POST', `${ROUTES}/accounts/${accountId}/invitation`, admin.token)
+          : await call('POST', `${ROUTES}/accounts`, admin.token, { email });
+      statuses.push(answer.status);
+    }
+    expect(statuses).toEqual([200, 200, 200, 200, 200]);
+    for (const resend of [true, false]) {
+      await windowPassed(email);
+      const answer = resend
+        ? await call('POST', `${ROUTES}/accounts/${accountId}/invitation`, admin.token)
+        : await call('POST', `${ROUTES}/accounts`, admin.token, { email });
+      expect(answer.status).toBe(429);
+      expect(await answer.json()).toMatchObject({ code: 'INVITED_RECENTLY' });
+    }
+    expect(await invitationsTo(email)).toHaveLength(6);
+  });
+
+  it('L-1: a re-add whose role is refused gives the window back, so a retry sends', async () => {
+    const admin = await holding('work-org-admin');
+    const email = `retry-role-${run}@example.test`;
+    await call('POST', `${ROUTES}/accounts`, admin.token, { email });
+    await windowPassed(email);
+    const refused = await call('POST', `${ROUTES}/accounts`, admin.token, {
+      email,
+      role: 'work-no-such-role',
+    });
+    expect(refused.status).toBe(404);
+    expect(await invitationsTo(email)).toHaveLength(1);
+    const retried = await call('POST', `${ROUTES}/accounts`, admin.token, {
+      email,
+      role: 'work-employee',
+    });
+    expect(retried.status).toBe(200);
+    expect(await retried.json()).toMatchObject({ result: 'reinvited' });
+    expect(await invitationsTo(email)).toHaveLength(2);
+  });
+});
