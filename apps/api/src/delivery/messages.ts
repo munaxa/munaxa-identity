@@ -138,9 +138,16 @@ export const passwordResetEmail = (input: {
       });
 };
 
-/** An organisation name fit for a sentence: printable, one line, at most 120 characters. */
+/**
+ * An organisation name fit for a sentence: printable, one line, at most 120 characters. Format
+ * characters (Unicode `Cf`: bidi overrides and isolates, zero-width marks) are removed, so a name
+ * cannot reorder the sentence it sits in (review 02 Addendum 1, A1-5).
+ */
 const organisationNameOf = (raw: string | null | undefined): string | undefined => {
-  const name = (raw ?? '').replace(/\s+/g, ' ').trim();
+  const name = (raw ?? '')
+    .replace(/\p{Cf}/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim();
   return name === '' || name.length > 120 || /[\u0000-\u001f\u007f-\u009f]/.test(name)
     ? undefined
     : name;

@@ -73,6 +73,22 @@ describe('the invitation', () => {
       organisationName: 'x'.repeat(121),
     });
     expect(long.text).toContain('Your organisation has made');
+    // A1-5: bidi overrides, isolates and zero-width marks are removed, never rendered.
+    const bidi = invitationEmail({
+      locale: 'en',
+      link: LINK,
+      days: 3,
+      organisationName: 'Nour\u202E sciti\u2066gol\u2069\u200B\u200F',
+    });
+    expect(bidi.text).toContain('Nour scitigol has made');
+    expect(bidi.html).not.toMatch(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069]/u);
+    const onlyFormat = invitationEmail({
+      locale: 'en',
+      link: LINK,
+      days: 3,
+      organisationName: '\u202E\u2066',
+    });
+    expect(onlyFormat.text).toContain('Your organisation has made');
   });
 });
 

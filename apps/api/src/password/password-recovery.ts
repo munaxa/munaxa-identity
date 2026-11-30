@@ -502,6 +502,12 @@ export class PasswordRecovery {
         },
       });
       if (row === null || !unusedInvitation({ ...row, id: row.id as UserId })) return false;
+      // First use of an address is serialised across organisations (review 02 Addendum 1, A1-2):
+      // two invitations for one address used at the same moment would otherwise each see the
+      // other as unused and both commit. The second waits here until the first commits, then
+      // sees the address in use and is refused. Held until this unit of work ends.
+      const key = `identity:first-use:${row.identifierNormalized}`;
+      await tx.$executeRaw`select pg_advisory_xact_lock(hashtextextended(${key}::text, 0))`;
       const answer = await tx.$queryRaw<{ elsewhere: boolean }[]>`
         select identity_identifier_elsewhere(${tenantId}, ${row.identifierNormalized}) as elsewhere`;
       return answer[0]?.elsewhere === true;

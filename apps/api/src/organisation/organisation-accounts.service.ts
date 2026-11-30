@@ -166,7 +166,10 @@ export class OrganisationAccountsService {
     // One live link at a time: the earlier ones stop working now (Work security review 02, S2-8).
     await this.security.recovery.revokeOutstanding(admin.tenantId, account.value.id);
     const sent = await this.send(admin, email, account.value.locale);
-    if (!sent) return this.refused(admin, 'invitation-not-sent', 'resend', accountId);
+    if (!sent) {
+      await this.invitations.releaseSend(admin.tenantId, email.email);
+      return this.refused(admin, 'invitation-not-sent', 'resend', accountId);
+    }
     return ok({ accountId: account.value.id, result: 'reinvited' });
   }
 
@@ -281,6 +284,10 @@ export class OrganisationAccountsService {
       await this.invitations.completeProfile(tenantId, existing.id, profile);
       return ok({ account: existing, created: false });
     }
+    // Every add of an address with no account here spends the day's allowance first, whatever
+    // the answer, so once it is spent no address can tell "in use elsewhere" from "free"
+    // (review 02 Addendum 1, A1-1). It also bounds how often the elsewhere check below runs.
+    if (!(await this.withinDailyAllowance(admin))) return refuse('new-account-limit');
     // Neither of these says which applies: both are "this address cannot be added here".
     if (await this.invitations.elsewhere(tenantId, address.email)) {
       return refuse('account-unavailable');
@@ -294,7 +301,6 @@ export class OrganisationAccountsService {
     if (connection === undefined && !this.invitations.deliverable) {
       return refuse('invitation-not-sent');
     }
-    if (!(await this.withinDailyAllowance(admin))) return refuse('new-account-limit');
     const id =
       connection === undefined
         ? await this.invitations.createLocal(draft)
@@ -305,7 +311,7 @@ export class OrganisationAccountsService {
     return ok({ account, created: id !== undefined && account.id === id });
   }
 
-  /** Counts this new account against the organisation's day; false once the day's are used. */
+  /** Counts this add of a new address against the organisation's day; false once spent. */
   private async withinDailyAllowance(admin: Administrator): Promise<boolean> {
     const day = new Date().toISOString().slice(0, 10);
     const used = await this.security.cache.increment(
@@ -343,7 +349,10 @@ export class OrganisationAccountsService {
     }
     if (!created) await this.security.recovery.revokeOutstanding(admin.tenantId, account.id);
     const sent = await this.send(admin, address, account.locale ?? locale);
-    if (!sent) return refuse('invitation-not-sent');
+    if (!sent) {
+      await this.invitations.releaseSend(admin.tenantId, address.email);
+      return refuse('invitation-not-sent');
+    }
     return ok(created ? 'invited' : 'reinvited');
   }
 

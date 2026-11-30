@@ -129,25 +129,34 @@ if it was just made, stays as an unused invitation that a retry links, and its c
 the moment it is made, before the role is tried (S2-5). Retrying a whole request is safe: the
 second call finds the account the first one made.
 
-**An unused invitation reserves nothing (S2-1).** Whether an address "already signs in to another
-organisation" counts only accounts in use there: one whose person has chosen a password, whose
-address is checked, that is federated, or that was not made by an invitation. An invitation
-nobody has used elsewhere does not block an add here. Once the address is used in one organisation,
+**A product's unused invitation reserves nothing (S2-1, Addendum 1 A1-3).** Whether an address
+"already signs in to another organisation" counts every account there except an invitation a
+product made (an OIDC client or an organisation administrator) that nobody has used. So an account
+in use (a chosen password, a checked address, a company sign-in), one with no recorded inviter, and
+one an operator made, including a new customer's owner from `work-customer-create`, all reserve
+the address; the account's status does not matter. A product's invitation nobody has used elsewhere
+does not block an add here. Once the address is used in one organisation,
 the other organisations' unused invitations for it stop working: their links are refused
 (`AUTH_RESET_TOKEN_INVALID`), and resend and add answer `ACCOUNT_UNAVAILABLE`. The email names
 the inviting organisation (its display name, printable, at most 120 characters, escaped), so an
 invitation cannot pass for Munaxa's own.
 
-**A day's allowance (S2-1, S2-4).** At most 200 new accounts per organisation per UTC day through
-these routes; the next add answers `429 NEW_ACCOUNT_LIMIT` and makes nothing, and the first refusal
-of the day logs `organisation.new_account_limit_reached` for alerting. Linking an existing account,
-resending and withdrawing do not count.
+**A day's allowance (S2-1, S2-4, Addendum 1 A1-1).** At most 200 adds of a new address per
+organisation per UTC day through these routes. Every add of an address with no account in this
+organisation spends one, **before** anything is checked about other organisations, whether the
+answer is an account, `ACCOUNT_UNAVAILABLE` or another refusal. Once the day is spent every such
+add answers `429 NEW_ACCOUNT_LIMIT` and makes nothing, so the answer no longer says whether an
+address is in use elsewhere. The first refusal of the day logs `organisation.new_account_limit_reached`
+for alerting. Adding an address that already has an account here, resending and withdrawing do
+not count; they can only ask about addresses this organisation already spent an add on.
 
 **Known cost (S2-12, follow-up).** The "elsewhere" check visits each other organisation in turn,
 under that organisation's row security, and stops at the first account in use; an add costs
-O(organisations). The allowance above bounds how often it runs. The planned replacement is one
-global index of hashed sign-in addresses for accounts in use, maintained by a trigger, so the check
-becomes a single lookup without the runtime role reading any other organisation's rows.
+O(organisations). The allowance bounds how many distinct addresses an organisation can have it
+run for in a day (200, plus repeats for addresses that already have an account here, which the
+per-account and per-organisation rate limits bound). The planned replacement is one global index of
+hashed sign-in addresses for accounts in use, maintained by a trigger, so the check becomes a single
+lookup without the runtime role reading any other organisation's rows.
 
 `displayName` (printable, at most 200 characters) and `locale` are filled in only where the account
 has none; what the person or an earlier inviter recorded stands. `email` is the sign-in address,
@@ -172,7 +181,7 @@ Refusals added for these routes, besides those of the role routes:
 | 403    | `SELF_ASSIGNMENT`     | the address is the administrator's own account                                                                                                                                                                                                                                       |
 | 429    | `NEW_ACCOUNT_LIMIT`   | this organisation has made its day's allowance of new accounts (200, UTC day); nothing was made                                                                                                                                                                                      |
 | 429    | `INVITED_RECENTLY`    | resend within 10 minutes of the last email to that address (`Retry-After: 600`)                                                                                                                                                                                                      |
-| 503    | `INVITATION_NOT_SENT` | email cannot be delivered on this deployment (password recovery off or no transport), or the transport failed                                                                                                                                                                        |
+| 503    | `INVITATION_NOT_SENT` | email cannot be delivered on this deployment (password recovery off or no transport), or the transport failed; the earlier links are already dead, and the ten-minute window is given back so it can be retried at once (Addendum 1 A1-6)                                            |
 
 Every add, resend and withdraw is audited (`config.changed` with `change` `account.created` or
 `invitation.withdrawn`, actor the administrator; role changes as `authz.role.*`), and every

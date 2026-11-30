@@ -1,6 +1,6 @@
 import { generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readdir, readFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -16,6 +16,7 @@ import { loadEnvironment } from '../../config/src/index.js';
 import type { createApplication as CreateApplication } from '../../../apps/api/src/application.js';
 import type { AuthService as AuthServiceType } from '../../../apps/api/src/auth/auth.service.js';
 import type { SecurityStack } from '../../../apps/api/src/platform/security.js';
+import { reservesAddress } from '../../../apps/api/src/account/account-invitations.js';
 
 /**
  * An organisation's own administrator adds a sign-in for a person through Munaxa Work
@@ -682,5 +683,137 @@ describe('review 02: what adding a login can no longer be used for', () => {
     );
     expect(withdrawn.status).toBe(409);
     expect(await rolesOf(accountId)).toEqual(['work-employee']);
+  });
+});
+
+/** Review 02, Addendum 1: the follow-ups, one negative case each. */
+describe('review 02 addendum 1', () => {
+  it('A1-1: once the allowance is spent, an address in use elsewhere answers exactly as a free one', async () => {
+    const admin = await holding('work-org-admin', other.id, other.key);
+    const known = await person(org.id);
+    const day = new Date().toISOString().slice(0, 10);
+    const key = cacheKey('organisation', 'new-accounts', `${other.id}:${day}`);
+    const before = (await security.cache.get<number>(key)) ?? 0;
+    await security.cache.increment(key, 200 - before, { ttl: 60_000 });
+    try {
+      const answers = [];
+      for (const email of [known.email, `free-${run}@example.test`]) {
+        const answer = await call('POST', `${ROUTES}/accounts`, admin.token, { email });
+        answers.push([answer.status, ((await answer.json()) as { code?: string }).code]);
+      }
+      expect(answers).toEqual([
+        [429, 'NEW_ACCOUNT_LIMIT'],
+        [429, 'NEW_ACCOUNT_LIMIT'],
+      ]);
+    } finally {
+      await security.cache.delete(key);
+    }
+    // And a refused address spends the allowance too: the elsewhere answer is never free.
+    const spent = (await security.cache.get<number>(key)) ?? 0;
+    expect(
+      (await call('POST', `${ROUTES}/accounts`, admin.token, { email: known.email })).status,
+    ).toBe(409);
+    expect(await security.cache.get<number>(key)).toBe(spent + 1);
+  });
+
+  it('A1-2: two organisations’ invitations for one address used at once: exactly one wins', async () => {
+    const foreign = await holding('work-org-admin', other.id, other.key);
+    const admin = await holding('work-org-admin');
+    const email = `twice-${run}@example.test`;
+    expect((await call('POST', `${ROUTES}/accounts`, foreign.token, { email })).status).toBe(201);
+    expect((await call('POST', `${ROUTES}/accounts`, admin.token, { email })).status).toBe(201);
+    const links = (await invitationsTo(email)).map((mail) => linkIn(mail.body));
+    expect(links).toHaveLength(2);
+    const outcomes = await Promise.all(links.map((link) => choosePassword(link)));
+    expect([...outcomes].sort()).toEqual([200, 400]);
+  });
+
+  it('A1-3: an operator-made owner reserves the address; SQL and TS agree on what reserves', async () => {
+    const admin = await holding('work-org-admin');
+    const hash = await defaultPasswordHasher.hash(PASSWORD);
+    const cases: { email: string; row: Record<string, unknown> }[] = [];
+    let n = 0;
+    for (const createdBy of [
+      null,
+      'oidc-client:docs',
+      'organisation-api:work:x',
+      'operator-invite:TKT-1',
+      'operator:ops',
+    ]) {
+      for (const status of ['active', 'disabled']) {
+        for (const verified of [false, true]) {
+          for (const chosen of [false, true]) {
+            n += 1;
+            const email = `reserve-${n}-${run}@example.test`;
+            const id = randomUUID();
+            const [row] = await asOwner<Record<string, unknown>>(
+              other.id,
+              `insert into identity_account
+                 (id, tenant_id, identifier, identifier_normalized, password_hash, password_algorithm,
+                  password_updated_at, status, token_version, mfa_enrolled, must_change_password,
+                  identity_source, created_by, email_verified_at, created_at, updated_at, version)
+               values ($1, $2, $3, $3, $4, 'scrypt', now() + ($6 || ' hours')::interval, $5, 1,
+                       false, false, 'local', $7, case when $8 then now() end, now(), now(), 1)
+               returning status, identity_source as "identitySource", password_hash as "passwordHash",
+                 email_verified_at as "emailVerifiedAt", created_by as "createdBy",
+                 password_updated_at as "passwordUpdatedAt", created_at as "createdAt"`,
+              [id, other.id, email, hash, status, chosen ? '1' : '0', createdBy, verified],
+            );
+            cases.push({ email, row: row ?? {} });
+          }
+        }
+      }
+    }
+    for (const { email, row } of cases) {
+      const [sql] = await asOwner<{ elsewhere: boolean }>(
+        org.id,
+        'select identity_identifier_elsewhere($1, $2) as elsewhere',
+        [org.id, email],
+      );
+      expect({ email, elsewhere: sql?.elsewhere }).toEqual({
+        email,
+        elsewhere: reservesAddress({ ...row, id: 'x', displayName: null, locale: null } as never),
+      });
+    }
+    // The new customer's owner an operator invited: another organisation cannot add it.
+    const owner = cases.find(
+      (c) => c.row.createdBy === 'operator-invite:TKT-1' && c.row.status === 'active',
+    );
+    const answer = await call('POST', `${ROUTES}/accounts`, admin.token, { email: owner?.email });
+    expect(answer.status).toBe(409);
+    expect(await answer.json()).toMatchObject({ code: 'ACCOUNT_UNAVAILABLE' });
+  });
+
+  it('A1-6: a resend whose email did not leave can be retried at once, and then one link lives', async () => {
+    const admin = await holding('work-org-admin');
+    const email = `bounce-${run}@example.test`;
+    const { accountId } = (await (
+      await call('POST', `${ROUTES}/accounts`, admin.token, { email })
+    ).json()) as { accountId: string };
+    await windowPassed(email);
+    const away = `${outbox}-away`;
+    await rename(outbox, away);
+    await writeFile(outbox, 'not a directory');
+    let failed: Response;
+    try {
+      failed = await call('POST', `${ROUTES}/accounts/${accountId}/invitation`, admin.token);
+    } finally {
+      await rm(outbox);
+      await rename(away, outbox);
+    }
+    expect(failed.status).toBe(503);
+    expect(await failed.json()).toMatchObject({ code: 'INVITATION_NOT_SENT' });
+    const retried = await call('POST', `${ROUTES}/accounts/${accountId}/invitation`, admin.token);
+    expect(retried.status).toBe(200);
+    const links = (await invitationsTo(email)).map((mail) => linkIn(mail.body));
+    const states = await Promise.all(
+      links.map((link) =>
+        security.recovery.inspect({
+          organisation: org.key,
+          token: link.searchParams.get('token') ?? '',
+        }),
+      ),
+    );
+    expect(states.filter((state) => state === 'valid')).toHaveLength(1);
   });
 });

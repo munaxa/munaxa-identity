@@ -44,6 +44,8 @@ const EMAIL = /^[^\s@<>"]{1,64}@[^\s@<>"]+\.[^\s@<>"]+$/;
 
 /** `createdBy` prefixes of accounts an invitation made, which may therefore be invited again. */
 const INVITERS = ['oidc-client:', 'organisation-api:', 'operator-invite:'] as const;
+/** The inviters whose unused invitations reserve nothing elsewhere: products, never an operator. */
+const PRODUCT_INVITERS = ['oidc-client:', 'organisation-api:'] as const;
 
 export interface InvitedAddress {
   /** As typed, trimmed: stored and written to. */
@@ -146,6 +148,17 @@ export class AccountInvitations {
       cacheKey('oidc', 'invite', sha256Hex(`${tenantId}\n${email}`)),
       1,
       { ttl: INVITE_INTERVAL_MS },
+    );
+  }
+
+  /**
+   * Gives the window back after an email that did not leave (review 02 Addendum 1, A1-6): nothing
+   * reached the mailbox, and the earlier links are already dead, so the administrator may retry
+   * at once instead of leaving the person with no live link for ten minutes.
+   */
+  public async releaseSend(tenantId: TenantId, email: string): Promise<void> {
+    await this.security.cache.delete(
+      cacheKey('oidc', 'invite', sha256Hex(`${tenantId}\n${email}`)),
     );
   }
 
@@ -303,3 +316,19 @@ const createOnce = async (create: () => Promise<unknown>): Promise<boolean> => {
     throw error;
   }
 };
+
+/**
+ * Whether this account keeps its address from being added in any **other** organisation (review 02
+ * S2-1, Addendum 1 A1-3): every account except a product's invitation nobody has used. An operator's
+ * invitation (a new customer's owner) reserves, and status does not matter. The same rule as
+ * `identity_identifier_elsewhere` (migration 20261201090000); the integration suite checks both.
+ */
+export const reservesAddress = (account: ExistingAccount): boolean =>
+  !(
+    PRODUCT_INVITERS.some((prefix) => account.createdBy?.startsWith(prefix) === true) &&
+    account.identitySource === 'local' &&
+    account.emailVerifiedAt === null &&
+    account.passwordHash !== null &&
+    (account.passwordUpdatedAt === null ||
+      account.passwordUpdatedAt.getTime() <= account.createdAt.getTime() + 60_000)
+  );
