@@ -358,7 +358,10 @@ begin
              where a.tenant_id = v_tenant and a.identifier_normalized = v_row.identifier_normalized
                and a.linked_person_id is null
                and not coalesce(
-                   (a.created_by like 'oidc-client:%' or a.created_by like 'organisation-api:%')
+                   -- Any invitation nobody has used, an operator's too (review R-3): it is
+                   -- never a home, since nobody can sign in with it yet.
+                   (a.created_by like 'oidc-client:%' or a.created_by like 'organisation-api:%'
+                    or a.created_by like 'operator-invite:%')
                    and a.identity_source = 'local'
                    and a.email_verified_at is null
                    and a.password_hash is not null
@@ -562,3 +565,53 @@ do $$ begin
         grant execute on function identity_person_merge(text, text, text, text, text) to identity_operator;
     end if;
 end $$;
+
+-- ============================================================================
+-- identity_identifier_elsewhere(tenant, identifier), redefined (review R-3)
+--
+-- "In use elsewhere" no longer refuses anything (ADR-0010): it chooses the invitation's wording and
+-- whether its link sets a password or joins. It must therefore agree with the join above, which
+-- never takes an unused invitation as a home: an operator's unused invitation (a new customer's
+-- owner) no longer counts. Same rule as `reservesAddress` in account-invitations.ts.
+-- ============================================================================
+create or replace function identity_identifier_elsewhere(p_tenant_id text, p_identifier text)
+returns boolean
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+    v_identifier text := lower(btrim(coalesce(p_identifier, '')));
+    v_ctx        text := current_setting('identity.tenant_id', true);
+    v_other      text;
+    v_found      boolean := false;
+begin
+    if v_identifier = '' or char_length(v_identifier) > 320 or coalesce(p_tenant_id, '') = '' then
+        return false;
+    end if;
+    for v_other in select t.id from identity_tenant t where t.id <> p_tenant_id loop
+        perform set_config('identity.tenant_id', v_other, true);
+        if exists (
+            select 1 from identity_account a
+             where a.tenant_id = v_other and a.identifier_normalized = v_identifier
+               and a.linked_person_id is null
+               and not coalesce(
+                   (a.created_by like 'oidc-client:%' or a.created_by like 'organisation-api:%'
+                    or a.created_by like 'operator-invite:%')
+                   and a.identity_source = 'local'
+                   and a.email_verified_at is null
+                   and a.password_hash is not null
+                   and (a.password_updated_at is null
+                        or a.password_updated_at <= a.created_at + interval '60 seconds'),
+                   false)
+        ) then
+            v_found := true;
+            exit;
+        end if;
+    end loop;
+    perform set_config('identity.tenant_id', coalesce(v_ctx, ''), true);
+    return v_found;
+end
+$$;
+revoke all on function identity_identifier_elsewhere(text, text) from public;
+grant execute on function identity_identifier_elsewhere(text, text) to identity_app;

@@ -9,6 +9,7 @@ import type { IdentityEnvironment } from '@identity/config';
 import { ENVIRONMENT, SECURITY_STACK } from '../tokens.js';
 import { PrismaService } from '../persistence/prisma.service.js';
 import type { SecurityStack } from '../platform/security.js';
+import { NO_ORGANISATION_SCOPE } from './address-lockout.js';
 import { resolvePrincipal, verifiedClaimsIgnoringExpiry, type Principal } from './principal.js';
 import { tokenGrants } from './product-grants.js';
 import { SESSION_COOKIE_LIMIT_BYTES, sessionCookieBytes } from './session-size.js';
@@ -215,7 +216,11 @@ export class AuthService {
 
   private async attemptLogin(request: LoginRequest): Promise<LoginResult> {
     const named = (request.organisation ?? this.environment.IDENTITY_DEFAULT_ORGANISATION).trim();
-    if (named === '') return this.signInWithoutOrganisation(request);
+    if (named === '') {
+      return this.answeredInScope(NO_ORGANISATION_SCOPE, request, () =>
+        this.signInWithoutOrganisation(request),
+      );
+    }
     const tenantId = await this.organisation(request.organisation);
     if (tenantId === undefined) {
       return { ok: false, failure: { kind: 'unknown-organisation' } };
@@ -232,19 +237,21 @@ export class AuthService {
     const home =
       member === undefined ? undefined : await this.security.homes.home(tenantId, member.userId);
     if (member !== undefined && home?.linked === true) {
-      let proven;
-      try {
-        proven = provenBy(
-          await this.security.login.authenticate(
-            identifier,
-            request.password,
-            this.loginContext(home.tenantId, request),
-          ),
-        );
-      } catch (error) {
-        return { ok: false, failure: await this.failureOf(error) };
-      }
-      return this.continueAs(proven, { tenantId, userId: member.userId }, request);
+      return this.answeredInScope(tenantId, request, async () => {
+        let proven;
+        try {
+          proven = provenBy(
+            await this.security.login.authenticate(
+              identifier,
+              request.password,
+              this.loginContext(home.tenantId, request),
+            ),
+          );
+        } catch (error) {
+          return { ok: false, failure: await this.failureOf(error) };
+        }
+        return this.continueAs(proven, { tenantId, userId: member.userId }, request);
+      });
     }
 
     let outcome;
@@ -288,6 +295,50 @@ export class AuthService {
       ipAddress: request.ipAddress,
       userAgent: request.userAgent,
     });
+  }
+
+  /**
+   * A sign-in whose password is checked at another organisation's home answers lockout from a
+   * counter kept for the scope the request named, the same for every address (review R-1, R-2;
+   * `address-lockout.ts`). The home's own lockout is reported as a wrong password, after the same
+   * hash work a wrong password costs, so neither its timing nor its status tells anybody where the
+   * person belongs.
+   */
+  private async answeredInScope(
+    scope: string,
+    request: LoginRequest,
+    run: () => Promise<LoginResult>,
+  ): Promise<LoginResult> {
+    const lockout = this.security.addressLockout;
+    const identifier = request.identifier.trim();
+    const wait = await lockout.locked(scope, identifier);
+    if (wait !== undefined) {
+      return { ok: false, failure: { kind: 'rate-limited', retryAfterSeconds: wait } };
+    }
+    const result = await run();
+    if (result.ok) {
+      await lockout.clear(scope, identifier);
+      return result;
+    }
+    switch (result.failure.kind) {
+      case 'rate-limited':
+        await defaultPasswordHasher.verify(
+          request.password,
+          await dummyPasswordHash(defaultPasswordHasher),
+        );
+        await lockout.recordFailure(scope, identifier);
+        return { ok: false, failure: { kind: 'invalid-credentials' } };
+      case 'invalid-credentials':
+        await lockout.recordFailure(scope, identifier);
+        return result;
+      case 'mfa-required':
+      case 'choose-organisation':
+      case 'password-change-required':
+        await lockout.clear(scope, identifier);
+        return result;
+      default:
+        return result;
+    }
   }
 
   private loginContext(tenantId: TenantId, request: LoginRequest) {
@@ -595,9 +646,14 @@ export class AuthService {
         },
       }),
     );
-    await this.security.revocation
-      .revokeSession(principal.tenantId, principal.userId, principal.sessionId, 'logout')
-      .catch(() => false);
+    // The old session ends before the new one is handed out; if that fails, the switch fails and
+    // the new session (never issued) is unusable, rather than two live sessions (review R-9).
+    await this.security.revocation.revokeSession(
+      principal.tenantId,
+      principal.userId,
+      principal.sessionId,
+      'logout',
+    );
     return this.issue(
       target.tenantId,
       target.accountId,

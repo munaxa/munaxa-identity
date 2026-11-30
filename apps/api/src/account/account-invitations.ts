@@ -44,8 +44,6 @@ const EMAIL = /^[^\s@<>"]{1,64}@[^\s@<>"]+\.[^\s@<>"]+$/;
 
 /** `createdBy` prefixes of accounts an invitation made, which may therefore be invited again. */
 const INVITERS = ['oidc-client:', 'organisation-api:', 'operator-invite:'] as const;
-/** The inviters whose unused invitations reserve nothing elsewhere: products, never an operator. */
-const PRODUCT_INVITERS = ['oidc-client:', 'organisation-api:'] as const;
 
 export interface InvitedAddress {
   /** As typed, trimmed: stored and written to. */
@@ -318,14 +316,17 @@ const createOnce = async (create: () => Promise<unknown>): Promise<boolean> => {
 };
 
 /**
- * Whether this account keeps its address from being added in any **other** organisation (review 02
- * S2-1, Addendum 1 A1-3): every account except a product's invitation nobody has used. An operator's
- * invitation (a new customer's owner) reserves, and status does not matter. The same rule as
- * `identity_identifier_elsewhere` (migration 20261201090000); the integration suite checks both.
+ * Whether this account is **in use** for its address, as seen from any other organisation: every
+ * account except an invitation nobody has used, whoever made it; status does not matter. Since
+ * ADR-0010 this no longer refuses anything: it decides whether an invitation elsewhere joins this
+ * account, so it must never pick an account nobody can sign in to yet. An operator's unused
+ * invitation (a new customer's owner) used to count, which let a join elsewhere make it the
+ * person's home and left them unable to use either link (review R-3). The same rule as
+ * `identity_identifier_elsewhere` (migration 20261202090000); the integration suite checks both.
  */
 export const reservesAddress = (account: ExistingAccount): boolean =>
   !(
-    PRODUCT_INVITERS.some((prefix) => account.createdBy?.startsWith(prefix) === true) &&
+    INVITERS.some((prefix) => account.createdBy?.startsWith(prefix) === true) &&
     account.identitySource === 'local' &&
     account.emailVerifiedAt === null &&
     account.passwordHash !== null &&

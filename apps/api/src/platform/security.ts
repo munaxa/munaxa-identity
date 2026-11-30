@@ -25,6 +25,7 @@ import { createStepUp } from '../mfa/step-up.js';
 import { buildIdentityMfa, type IdentityMfa } from '../mfa/mfa-runtime.js';
 import { AccountLockdown, CredentialRevocation } from '../account/credential-revocation.js';
 import { CredentialHomes } from '../account/credential-homes.js';
+import { AddressLockout } from '../auth/address-lockout.js';
 import { OrganisationChoices } from '../auth/organisation-choice.js';
 import { revocationAuditor, type RevocationAuditor } from '../account/revocation-audit.js';
 import { PrismaAuditRepository } from '../persistence/audit-repository.adapter.js';
@@ -119,6 +120,8 @@ export interface SecurityStack {
   readonly homes: CredentialHomes;
   /** Pending "which organisation?" choices after a sign-in that named none. */
   readonly organisationChoices: OrganisationChoices;
+  /** The lockout answered for sign-ins checked at another organisation's home (review R-1, R-2). */
+  readonly addressLockout: AddressLockout;
   close(): Promise<void>;
 }
 
@@ -408,6 +411,11 @@ export const buildSecurityStack = async (
     passwordChange,
     homes,
     organisationChoices: new OrganisationChoices(cache),
+    addressLockout: new AddressLockout(
+      cache,
+      environment.MUNAXA_LOGIN_MAX_ATTEMPTS,
+      environment.MUNAXA_LOGIN_LOCKOUT,
+    ),
     close: async () => {
       await recovery.idle();
       await handle.close();

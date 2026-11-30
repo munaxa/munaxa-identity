@@ -1157,6 +1157,86 @@ describe('one account, many organisations (ADR-0010)', () => {
     ).rejects.toThrow();
   });
 
+  const noOrganisation = (identifier: string, password: string) =>
+    auth.login({
+      identifier,
+      password,
+      organisation: '',
+      correlationId: toCorrelationId(`corr-${randomUUID()}`),
+    });
+
+  it('R-1: with no organisation named, a known and an unknown address lock out alike', async () => {
+    const known = await person(other.id);
+    const unknown = `nobody-${randomUUID().slice(0, 8)}@example.test`;
+    for (const address of [known.email, unknown]) {
+      const kinds: string[] = [];
+      for (let attempt = 0; attempt < 11; attempt += 1) {
+        const result = await noOrganisation(address, 'wrong-password');
+        kinds.push(result.ok ? 'ok' : result.failure.kind);
+      }
+      expect({ address: address === unknown, kinds }).toEqual({
+        address: address === unknown,
+        kinds: [...Array<string>(10).fill('invalid-credentials'), 'rate-limited'],
+      });
+    }
+  });
+
+  it('R-2: a person locked at home is not told apart, in an organisation they joined, from a stranger', async () => {
+    const { home } = await joined();
+    // Lock the home through its own organisation.
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      await signIn(home.email, 'wrong-password', other.key);
+    }
+    const atHome = await signIn(home.email, PASSWORD, other.key);
+    expect(atHome.ok || atHome.failure.kind).toBe('rate-limited');
+    // In the organisation they joined, the first answers are a wrong password, as for an address
+    // with no account there, until that organisation's own count is spent.
+    const kinds: string[] = [];
+    for (let attempt = 0; attempt < 11; attempt += 1) {
+      const result = await signIn(home.email, 'wrong-password', org.key);
+      kinds.push(result.ok ? 'ok' : result.failure.kind);
+    }
+    const stranger: string[] = [];
+    const absent = `absent-${randomUUID().slice(0, 8)}@example.test`;
+    for (let attempt = 0; attempt < 11; attempt += 1) {
+      const result = await signIn(absent, 'wrong-password', org.key);
+      stranger.push(result.ok ? 'ok' : result.failure.kind);
+    }
+    expect(kinds).toEqual(stranger);
+  });
+
+  it("R-3: an operator's unused invitation is never a person's home", async () => {
+    const email = `owner-${randomUUID().slice(0, 8)}@example.test`;
+    const pending = randomUUID();
+    await asOwner(
+      other.id,
+      `insert into identity_account
+         (id, tenant_id, identifier, identifier_normalized, password_hash, password_algorithm,
+          password_updated_at, status, token_version, mfa_enrolled, must_change_password,
+          identity_source, created_by, created_at, updated_at, version)
+       values ($1, $2, $3, $3, $4, 'scrypt', null, 'active', 1, false, false, 'local',
+               'operator-invite:TKT-R3', now(), now(), 1)`,
+      [pending, other.id, email, await defaultPasswordHasher.hash(randomUUID())],
+    );
+    // This organisation's invitation is an ordinary one: its link sets the password.
+    const admin = await holding('work-org-admin');
+    expect(
+      (await call('POST', `${ROUTES}/accounts`, admin.token, { email, role: 'work-employee' }))
+        .status,
+    ).toBe(201);
+    const [mail] = await invitationsTo(email);
+    expect(mail?.subject).not.toMatch(/join/);
+    expect(await choosePassword(linkIn(mail?.body ?? ''))).toBe(200);
+    // The operator's invitation then joins the account now in use.
+    const [joinedThere] = await asOwner<{ result: string }>(
+      other.id,
+      `select identity_join_organisation($1, $2, 'test') as result`,
+      [other.id, pending],
+    );
+    expect(joinedThere?.result).toBe('joined');
+    expect((await signIn(email, NEW_PASSWORD, other.key)).ok).toBe(true);
+  });
+
   it('the runtime role reads no person row and cannot merge accounts', async () => {
     const appPool = new pg.Pool({ connectionString: APPLICATION_URL, max: 1 });
     try {

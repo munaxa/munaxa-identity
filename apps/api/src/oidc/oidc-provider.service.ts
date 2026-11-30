@@ -87,8 +87,9 @@ export type AuthorizeOutcome =
       readonly organisation: string;
     }
   /**
-   * The session is the same person's, in another of their organisations (ADR-0010): move it to
-   * this one (`AuthService.switchPrincipal`), then come back to this exact request.
+   * The session is the same person's, in another of their organisations (ADR-0010): they are
+   * shown their organisations, choose this one with a click (never by a link alone, review R-5),
+   * and come back to this exact request.
    */
   | {
       readonly kind: 'switch';
@@ -271,8 +272,8 @@ export class OidcProviderService {
 
     const tenantId = served.tenantId;
     if (tenantId !== principal.tenantId) {
-      // The same person, signed in to another of their organisations: switch, then answer this
-      // request as that organisation (ADR-0010). Never silently under prompt=none.
+      // The same person, signed in to another of their organisations: offer the switch, then
+      // answer this request as that organisation (ADR-0010). Never under prompt=none.
       const member = (
         await this.security.homes.memberships(principal.tenantId, principal.userId)
       ).some((membership) => membership.tenantId === tenantId && membership.status === 'active');

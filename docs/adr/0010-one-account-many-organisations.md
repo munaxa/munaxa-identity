@@ -80,9 +80,10 @@ moves the session. The new session copies the old one's proven factors, `created
 expiry (switching never extends a session), then the old session is revoked. If the target
 organisation owes a factor the session did not prove, the person is sent to sign in there.
 
-The OIDC provider switches automatically when a client asks for an organisation the session's
-person belongs to (a person signed in to Munaxa Group who opens the School app arrives in the
-school); under `prompt=none` it answers `login_required` instead of switching silently.
+When a client asks for an organisation the session's person belongs to, the OIDC provider shows
+the switcher and comes back to the request once the person clicks that organisation (a person
+signed in to Munaxa Group who opens the School app is asked once, then arrives in the school). A
+link alone never moves a session (review R-5); under `prompt=none` it answers `login_required`.
 
 ### 5. Joining (invitation and consent)
 
@@ -136,10 +137,27 @@ credential. Nothing else needs migrating: every existing account is a home with 
 - A linked membership cannot hold a password or factor (constraint), cannot name another address's
   person, and a home cannot be linked to itself (trigger, `SECURITY DEFINER`).
 - Roles never cross organisations: each membership has its own, assigned by that organisation.
-- A choice ticket, a switch and an OIDC auto-switch all re-check membership and status at the
+- A choice ticket, a switch and the OIDC switch offer all re-check membership and status at the
   moment of use. A switch never lengthens a session or satisfies a factor it did not prove.
 - Credential changes revoke every membership's sessions (token version sum, plus explicit
   revocation on password change and factor enrol/remove).
+
+## Independent security review (30 Nov 2026)
+
+An independent review of the change (organisation isolation, join consent, session and token
+scoping, cross-organisation roles) found no critical or high issue. Its findings and what was done:
+
+| ID  | Severity   | Finding                                                                                                  | Outcome                                                                                                                                                                                             |
+| --- | ---------- | -------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| R-1 | Medium     | A sign-in naming no organisation locked out only addresses that exist anywhere: an oracle.               | Fixed: these sign-ins answer lockout from one counter per address, the same for every address (`address-lockout.ts`); the home's own lock answers as a wrong password after the same hash work.     |
+| R-2 | Medium     | Once a home was locked, every organisation the person joined answered 429 and the others 401.            | Fixed: a linked membership's sign-in answers lockout from the named organisation's counter, exactly as an address with no account there.                                                            |
+| R-3 | Medium     | An operator's unused invitation (a new customer's owner) could become a person's home, locking them out. | Fixed: an unused invitation of any kind is never a home, and "in use elsewhere" (`identity_identifier_elsewhere`, `reservesAddress`) agrees with that.                                              |
+| R-4 | Low-Medium | With Docs just-in-time accounts on, an inviter of a shared organisation can give people Docs access.     | Accepted for now (residual 2 below); Docs onboarding must keep just-in-time off unless the customer wants every member in Docs. A Docs role check before provisioning is the follow-up.             |
+| R-5 | Low        | Opening a client's sign-in link switched the session's organisation with no click.                       | Fixed: the provider shows the switcher and the person clicks (an origin-checked POST).                                                                                                              |
+| R-6 | Low        | Converting a home to company sign-in would hand its memberships to that directory.                       | Fixed: `sso-account-convert` refuses a home that other organisations rely on.                                                                                                                       |
+| R-7 | Low        | The home is not required to have a checked address.                                                      | Accepted: no path makes a local account with a known password without the inbox; requiring it would block existing operator accounts. Revisit if seeded accounts appear.                            |
+| R-8 | Low        | The per-person functions take any account; a SQL injection in the runtime could list memberships.        | Accepted and recorded: every call site passes values from authenticated state; the runtime role still has no access to the person table or the merge.                                               |
+| R-9 | Info       | A switch whose old-session revoke failed left two sessions; joins audit under the reset event.           | Fixed: the switch fails if the old session cannot be ended. Joins stay audited as `auth.password.reset.completed` with `kind: invitation-join` (no new event name in Platform's closed vocabulary). |
 
 ## Residual risks and limits (accepted)
 
@@ -160,6 +178,6 @@ credential. Nothing else needs migrating: every existing account is a home with 
 
 - Products: Control and Work show a "Switch organisation" link to `/api/auth/organisations`; Docs
   and School need no change (their OIDC clients already name the organisation, and the provider
-  now switches automatically).
+  now offers the switch).
 - Runbooks: `organisation-roles.md` (joining, merging), `native-sign-in.md` (picker, switcher).
 - Testing needs a new Identity image built from this change; no configuration change is required.
