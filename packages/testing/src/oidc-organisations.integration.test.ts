@@ -445,7 +445,9 @@ describe('signing in and inviting in a served organisation', () => {
     expect((await invite(key, [SIGN_IN_ONLY, SIGN_IN_ONLY_SECRET])).status).toBe(403);
   });
 
-  it("refuses a single-organisation inviter's invitations once a multi-organisation client serves its organisation", async () => {
+  // ADR-0010: an organisation is the customer, whichever products it uses. A school that also uses
+  // Docs or Work keeps one organisation, so a second client serving it no longer stops invitations.
+  it("keeps a single-organisation inviter's invitations working once a multi-organisation client serves its organisation too", async () => {
     const invite = () =>
       post('accounts', { email: `late-${randomUUID().slice(0, 6)}@example.test` }, [
         LATE,
@@ -465,8 +467,6 @@ describe('signing in and inviting in a served organisation', () => {
     } finally {
       owner.release();
     }
-    const response = await invite();
-    expect(response.status).toBe(403);
-    expect(await response.json()).toEqual({ error: 'organisation_shared' });
+    expect((await invite()).status).toBe(201);
   });
 });

@@ -310,7 +310,7 @@ describe('work-customer-create (H-1)', () => {
     expect(held?.n).toBe(0);
   });
 
-  it('refuses an owner address that already signs in to another organisation', async () => {
+  it('invites an owner address that already signs in to another organisation to join with that account (ADR-0010)', async () => {
     const elsewhere = { key: `elsewhere-${run}`, id: randomUUID() as TenantId };
     const client = await ownerPool.connect();
     await createOrganisation(client, elsewhere.key, elsewhere.id);
@@ -325,10 +325,14 @@ describe('work-customer-create (H-1)', () => {
        values ($1, $2, $3, $3, $4, 'scrypt', now(), 'active', 1, false, false, 'local', now(), now(), 1)`,
       [randomUUID(), elsewhere.id, email, await defaultPasswordHasher.hash(NEW_PASSWORD)],
     );
-    await expect(
-      workCustomerCreate(deps(), input({ organisation: `fresh-${run}`, ownerEmail: email })),
-    ).rejects.toThrowError(/another organisation/);
-    expect(await invitationsTo(email)).toHaveLength(0);
+    const created = await workCustomerCreate(
+      deps(),
+      input({ organisation: `fresh-${run}`, ownerEmail: email }),
+    );
+    expect(created).toMatchObject({ applied: true, invitation: 'sent' });
+    const mails = await invitationsTo(email);
+    expect(mails).toHaveLength(1);
+    expect(mails[0]?.subject).toMatch(/join|إلى .* في /);
   });
 
   it('S2-11: the application role cannot create an organisation; the command needs the operator connection', async () => {

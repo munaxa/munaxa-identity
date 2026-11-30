@@ -73,6 +73,9 @@ IDENTITY_BASE_URL=https://id.test.munaxa.com \
 | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `GET /api/auth/login`                                       | The sign-in page. A plain form; works without JavaScript.                                                                                                                                        |
 | `POST /api/auth/login`                                      | Credentials in, `__Host-mx_session` and `__Secure-mx_refresh` out.                                                                                                                               |
+| `GET /api/auth/organisations`                               | The signed-in person's organisations, one button each, to switch between them (ADR-0010).                                                                                                        |
+| `POST /api/auth/organisations/switch`                       | Moves the session to another organisation the person belongs to; never extends it.                                                                                                               |
+| `POST /api/auth/password/join`                              | From an invitation link: join that organisation with the account the address already has (ADR-0010).                                                                                             |
 | `POST /api/auth/refresh`                                    | Rotates both, re-resolves permissions, detects reuse.                                                                                                                                            |
 | `POST /api/auth/logout`                                     | Revokes the session and the lineage. Works on an expired token.                                                                                                                                  |
 | `GET /api/auth/session`                                     | Subject and expiry. Never a token, never a permission set.                                                                                                                                       |
@@ -119,6 +122,10 @@ Stated here rather than discovered later.
 - **Password reset is implemented but cannot be enabled in production yet.** There is no
   production email transport, so production requires `IDENTITY_PASSWORD_RESET=disabled`
   ([password recovery](./docs/runbooks/password-recovery.md)).
+- **One account per person, a member of several organisations** (ADR-0010): one password and one
+  second factor, a separate id, roles and status in each organisation. The sign-in page's
+  organisation field is optional; with more than one organisation the person picks one, and can
+  switch later. Invitations to an address already in use ask the person to join.
 - **Work's grants are not in the token** (ADR-0009): Munaxa Work reads them from introspection,
   so a role change reaches Work within 5 s with no restart. The only administration over HTTP is
   an organisation administrator giving and taking a product's roles in their own organisation

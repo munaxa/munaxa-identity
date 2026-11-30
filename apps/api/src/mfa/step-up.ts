@@ -26,13 +26,28 @@ export const createStepUp =
     readonly mfa: IdentityMfa | undefined;
     readonly reauthentication: Pick<Reauthentication, 'isRecent'>;
     readonly flaggedEnrolled: (tenantId: TenantId, userId: UserId) => Promise<boolean>;
+    /**
+     * The account whose factor this one uses: its person's home for a linked membership (ADR-0010).
+     * Absent: every account is its own.
+     */
+    readonly credentialOf?: (
+      tenantId: TenantId,
+      userId: UserId,
+    ) => Promise<{ readonly tenantId: TenantId; readonly userId: UserId } | undefined>;
   }): StepUpCheck =>
   async (principal) => {
     const { tenantId, userId } = principal;
+    const credential =
+      deps.credentialOf === undefined
+        ? { tenantId, userId }
+        : await deps.credentialOf(tenantId, userId);
+    if (credential === undefined) return 'unavailable';
     const enrolled =
       deps.mfa === undefined
         ? await deps.flaggedEnrolled(tenantId, userId)
-        : await deps.mfa.verifier(tenantId, userId).isEnrolled(tenantId, userId);
+        : await deps.mfa
+            .verifier(credential.tenantId, credential.userId)
+            .isEnrolled(credential.tenantId, credential.userId);
     if (!enrolled) return 'satisfied';
     if (deps.mfa === undefined) return 'unavailable';
     const recent = await deps.reauthentication.isRecent(

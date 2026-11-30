@@ -33,7 +33,13 @@ export interface SignInPageOptions {
     | 'unavailable'
     | 'sso'
     | 'too-large'
+    | 'choice'
     | undefined;
+  /**
+   * Whether the page shows the organisation box: no default organisation on this deployment. It is
+   * optional (ADR-0010): left empty, the address finds its own account and the person picks one of
+   * their organisations after the password.
+   */
   readonly organisationRequired: boolean;
   /**
    * Prefills the organisation field, when a product sent the person here for a known organisation
@@ -83,8 +89,9 @@ const COPY = {
     lead: 'Use your Munaxa account to continue. Only Munaxa Identity sees your password.',
     identifier: 'Email address',
     password: 'Password',
-    organisation: 'Organisation',
+    organisation: 'Organisation (optional)',
     submit: 'Sign in',
+    choice: 'That took too long. Sign in again.',
     invalid: 'Those details were not accepted. Check them and try again.',
     locked: 'Too many attempts. Wait a few minutes before trying again.',
     mfa: 'This account needs a second factor, which is unavailable on this deployment right now.',
@@ -108,8 +115,9 @@ const COPY = {
     lead: 'استخدم حساب مُناخة للمتابعة. هوية مُناخة وحدها ترى كلمة المرور.',
     identifier: 'البريد الإلكتروني',
     password: 'كلمة المرور',
-    organisation: 'المؤسسة',
+    organisation: 'المؤسسة (اختياري)',
     submit: 'تسجيل الدخول',
+    choice: 'استغرق ذلك وقتًا طويلًا. سجّل الدخول مجددًا.',
     invalid: 'لم تُقبل هذه البيانات. تحقّق منها وحاول مرة أخرى.',
     locked: 'محاولات كثيرة. انتظر بضع دقائق قبل المحاولة مجددًا.',
     mfa: 'يحتاج هذا الحساب إلى عامل ثانٍ غير متاح على هذا النشر حاليًا.',
@@ -147,6 +155,8 @@ const messageFor = (error: SignInPageOptions['error'], copy: Copy): string | und
       return copy.sso;
     case 'too-large':
       return copy.tooLarge;
+    case 'choice':
+      return copy.choice;
     default:
       return undefined;
   }
@@ -165,10 +175,10 @@ const organisationField = (options: SignInPageOptions, copy: Copy): string => {
   return field(
     'organisation',
     copy.organisation,
-    `<input id="organisation" name="organisation" autocomplete="organization" spellcheck="false" required${
+    `<input id="organisation" name="organisation" autocomplete="organization" spellcheck="false"${
       remembered === undefined ? '' : ` value="${escape(remembered)}"`
     }>`,
-    true,
+    false,
   );
 };
 

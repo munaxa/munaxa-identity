@@ -20,7 +20,7 @@ import {
 
 import type { Logger } from 'pino';
 
-import { resolvePrincipal } from '../auth/principal.js';
+import { resolvePrincipal, type Principal } from '../auth/principal.js';
 import { PrismaService } from '../persistence/prisma.service.js';
 import type { SecurityStack } from '../platform/security.js';
 import { ENVIRONMENT, LOGGER, SECURITY_STACK } from '../tokens.js';
@@ -85,6 +85,17 @@ export type AuthorizeOutcome =
       readonly enrolled: boolean;
       readonly returnTo: string;
       readonly organisation: string;
+    }
+  /**
+   * The session is the same person's, in another of their organisations (ADR-0010): they are
+   * shown their organisations, choose this one with a click (never by a link alone, review R-5),
+   * and come back to this exact request.
+   */
+  | {
+      readonly kind: 'switch';
+      readonly principal: Principal;
+      readonly organisation: string;
+      readonly returnTo: string;
     }
   /** Back to the client, with a code or an OAuth error. */
   | { readonly kind: 'redirect'; readonly url: string };
@@ -261,6 +272,18 @@ export class OidcProviderService {
 
     const tenantId = served.tenantId;
     if (tenantId !== principal.tenantId) {
+      // The same person, signed in to another of their organisations: offer the switch, then
+      // answer this request as that organisation (ADR-0010). Never under prompt=none.
+      const member = (
+        await this.security.homes.memberships(principal.tenantId, principal.userId)
+      ).some((membership) => membership.tenantId === tenantId && membership.status === 'active');
+      if (member) {
+        if (query.prompt === 'none') return back({ error: 'login_required' });
+        this.log('info', 'oidc.authorize.organisation_switch', context, {
+          client: client.clientId,
+        });
+        return { kind: 'switch', principal, organisation: served.key, returnTo: requestPath };
+      }
       this.log('warn', 'oidc.authorize.organisation_mismatch', context, {
         client: client.clientId,
       });
@@ -373,19 +396,6 @@ export class OidcProviderService {
       select: { tenantId: true },
     });
     return grant === null ? undefined : { key: named, tenantId };
-  }
-
-  /**
-   * Whether a multi-organisation client other than `except` serves this organisation (a row in
-   * identity_oidc_client_organisation): a single-organisation inviter then shares it with that
-   * client, which the identity#39 guard refuses (review M-1 of the onboarding change).
-   */
-  public async servedByAnotherClient(tenantId: string, except: string): Promise<boolean> {
-    const grant = await this.prisma.identityOidcClientOrganisation.findUnique({
-      where: { tenantId },
-      select: { clientId: true },
-    });
-    return grant !== null && grant.clientId !== except;
   }
 
   /** The other configured clients bound to this organisation key (any letter case). */
@@ -565,14 +575,9 @@ export class OidcProviderService {
    * checked once a recovery link sent to it was used, or a Munaxa operator recorded that they
    * confirmed it (`account-email-verified`).
    */
+  /** The person's factor: a linked membership's is its home's (ADR-0010, the directory's projection). */
   private async mfaEnrolled(tenantId: TenantId, userId: UserId): Promise<boolean> {
-    const row = await this.prisma.withTenant(tenantId, (tx) =>
-      tx.identityAccount.findFirst({
-        where: { tenantId, id: userId },
-        select: { mfaEnrolled: true },
-      }),
-    );
-    return row?.mfaEnrolled === true;
+    return (await this.security.directory.findById(tenantId, userId))?.mfaEnrolled === true;
   }
 
   private async emailVerified(tenantId: TenantId, userId: UserId): Promise<boolean> {

@@ -30,6 +30,10 @@ const build = (options: {
   const probes = { cache: 0, database: 0 };
   const security = {
     tenants: { idForKey: () => Promise.resolve('tenant-1') },
+    // No such account here, so the sign-in goes to Platform's own check (ADR-0010: a linked
+    // membership would be checked at its home instead).
+    directory: { findByIdentifier: () => Promise.resolve(undefined) },
+    homes: { home: () => Promise.resolve(undefined) },
     login: {
       authenticate: () => Promise.reject(options.throws),
     },

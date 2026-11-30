@@ -110,6 +110,15 @@ export class OidcProviderController {
             : `/api/auth/mfa/enroll?reason=required&returnTo=${encodeURIComponent(outcome.returnTo)}`,
         );
         return;
+      case 'switch':
+        // The person belongs to the client's organisation but is signed in to another. They
+        // choose to move, with a click on Identity's own page (an origin-checked POST), and come
+        // back here; a link alone never moves anybody's session (review R-5).
+        response.redirect(
+          303,
+          `/api/auth/organisations?returnTo=${encodeURIComponent(outcome.returnTo)}`,
+        );
+        return;
       default:
         response.redirect(303, outcome.url);
     }

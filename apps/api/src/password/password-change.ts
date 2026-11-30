@@ -15,6 +15,7 @@ import { resolvePrincipal } from '../auth/principal.js';
 import type { StepUpCheck } from '../mfa/step-up.js';
 import type { PrismaService } from '../persistence/prisma.service.js';
 import type { SecurityStack } from '../platform/security.js';
+import type { CredentialHomes } from '../account/credential-homes.js';
 
 /**
  * Changing a password while signed in.
@@ -72,6 +73,12 @@ export interface PasswordChangeOptions {
   readonly login: Pick<LoginService, 'changePassword'>;
   readonly revocation: Pick<CredentialRevocation, 'revokeAllForUser'>;
   readonly revokeResetLinks: (tenantId: TenantId, userId: UserId) => Promise<number>;
+  /**
+   * The account whose password this account signs in with (its person's home, for a linked
+   * membership, ADR-0010), and every organisation that person belongs to. Absent: each account is
+   * its own credential.
+   */
+  readonly homes?: Pick<CredentialHomes, 'home' | 'memberships'>;
   readonly limiter: RateLimiter;
   /**
    * The second-factor step-up (`mfa/step-up.ts`). An account with an active factor must have
@@ -135,23 +142,37 @@ export class PasswordChange {
       return { kind: 'invalid-current-password' };
     }
 
+    // The password changes where it lives: the person's home account. Changing it there moves the
+    // home's token version, which every linked membership's version includes, so every session the
+    // person holds in any organisation fails its next check; each is also revoked below.
+    const credential = (await this.options.homes?.home(tenantId, userId)) ?? {
+      tenantId,
+      userId,
+      linked: false,
+    };
+    const home = { tenantId: credential.tenantId, userId: credential.userId };
+
     let revokedSessions = 0;
     try {
-      await this.options.prisma.unitOfWork(tenantId, async () => {
+      await this.options.prisma.unitOfWork(home.tenantId, async () => {
         await this.options.prisma.withTenant(
-          tenantId,
+          home.tenantId,
           (tx) =>
-            tx.$queryRaw`select id from identity_account where tenant_id = ${tenantId} and id = ${userId} for update`,
+            tx.$queryRaw`select id from identity_account where tenant_id = ${home.tenantId} and id = ${home.userId} for update`,
         );
         await this.options.login.changePassword(
-          tenantId,
-          userId,
+          home.tenantId,
+          home.userId,
           input.currentPassword,
           input.newPassword,
         );
-        await this.options.revokeResetLinks(tenantId, userId);
+        await this.options.revokeResetLinks(home.tenantId, home.userId);
         revokedSessions = (
-          await this.options.revocation.revokeAllForUser(tenantId, userId, 'password-changed')
+          await this.options.revocation.revokeAllForUser(
+            home.tenantId,
+            home.userId,
+            'password-changed',
+          )
         ).sessions;
       });
     } catch (error) {
@@ -176,6 +197,16 @@ export class PasswordChange {
         error: error instanceof Error ? error.name : 'unknown',
       });
       return { kind: 'unavailable' };
+    }
+
+    for (const membership of (await this.options.homes?.memberships(home.tenantId, home.userId)) ??
+      []) {
+      if (membership.home) continue;
+      revokedSessions += (
+        await this.options.revocation
+          .revokeAllForUser(membership.tenantId, membership.accountId, 'password-changed')
+          .catch(() => ({ sessions: 0 }))
+      ).sessions;
     }
 
     await this.audit(tenantId, userId, sessionId, input.correlationId, 'success');

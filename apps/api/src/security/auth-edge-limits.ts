@@ -56,6 +56,8 @@ export const LOGIN_ROUTE = '/api/auth/login';
 export const PASSWORD_ROUTES: ReadonlySet<string> = new Set([
   '/api/auth/password/forgot',
   '/api/auth/password/reset',
+  // Joining an organisation with an existing account, from an invitation link (ADR-0010).
+  '/api/auth/password/join',
 ]);
 /**
  * Company sign-in: starting one (a cache write and a redirect) and finishing one (a token exchange
@@ -77,6 +79,10 @@ export const SSO_ROUTES: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ['/api/auth/native/authorize', new Set(['GET'])],
   ['/api/auth/native/token', new Set(['POST'])],
   ['/api/auth/native/revoke', new Set(['POST'])],
+  // Picking an organisation after a sign-in that named none, and switching organisation from a
+  // session (ADR-0010): steps of a sign-in, on the sign-in budget.
+  ['/api/auth/login/organisation', new Set(['POST'])],
+  ['/api/auth/organisations/switch', new Set(['POST'])],
 ]);
 
 /** Routes that check a second factor or a password inside a session, each with its method. */

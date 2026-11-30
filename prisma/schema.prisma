@@ -109,6 +109,12 @@ model IdentityAccount {
   updatedBy            String?        @map("updated_by")
   disabledAt           DateTime?      @map("disabled_at") @db.Timestamptz(6)
   version              Int            @default(1)
+  /// Set on a **linked membership**: this organisation's account of a person whose one credential
+  /// (password, second factor, checked address) is their home account in another organisation
+  /// (ADR-0010). Null on every other account, which is its own credential. A linked membership has
+  /// no password and no factor of its own, and can only name the person with its own address
+  /// (migration `20261202090000_identity_person_memberships`).
+  linkedPersonId       String?        @map("linked_person_id") @db.Uuid
 
   tenant           IdentityTenant            @relation(fields: [tenantId], references: [id], onDelete: Restrict)
   /// The company directory a federated account signs in through; null for a local account.
@@ -122,6 +128,7 @@ model IdentityAccount {
   /// and ignores every password account — which is what it is for.
   @@unique([tenantId, identityProviderId, externalId], map: "uq_identity_account_external")
   @@index([tenantId, status], map: "ix_identity_account_status")
+  @@index([linkedPersonId], map: "ix_identity_account_linked_person")
   @@map("identity_account")
 }
 

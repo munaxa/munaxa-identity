@@ -135,16 +135,17 @@ product made (an OIDC client or an organisation administrator) that nobody has u
 in use (a chosen password, a checked address, a company sign-in), one with no recorded inviter, and
 one an operator made, including a new customer's owner from `work-customer-create`, all reserve
 the address; the account's status does not matter. A product's invitation nobody has used elsewhere
-does not block an add here. Once the address is used in one organisation,
-the other organisations' unused invitations for it stop working: their links are refused
-(`AUTH_RESET_TOKEN_INVALID`), and resend and add answer `ACCOUNT_UNAVAILABLE`. The email names
+does not block an add here. Once the address is used in one organisation, the other
+organisations' unused invitations for it can no longer choose a password: their links offer to
+**join** with the account the person now has (ADR-0010), and choosing a password through them
+answers `409 AUTH_JOIN_REQUIRED`. The email names
 the inviting organisation (its display name, printable, at most 120 characters, escaped), so an
 invitation cannot pass for Munaxa's own.
 
 **A day's allowance (S2-1, S2-4, Addendum 1 A1-1).** At most 200 adds of a new address per
 organisation per UTC day through these routes. Every add of an address with no account in this
 organisation spends one, **before** anything is checked about other organisations, whether the
-answer is an account, `ACCOUNT_UNAVAILABLE` or another refusal. Once the day is spent every such
+answer is an account, a join invitation or a refusal. Once the day is spent every such
 add answers `429 NEW_ACCOUNT_LIMIT` and makes nothing, so the answer no longer says whether an
 address is in use elsewhere. The first refusal of the day logs `organisation.new_account_limit_reached`
 for alerting. Withdrawing, and adding an address whose account here is in use, do not count.
@@ -157,9 +158,10 @@ about to go out, through one gate, in this order:
    resend `429 INVITED_RECENTLY`, and nothing else is asked or spent;
 2. at most 5 emails again per address per organisation per UTC day (`429 INVITED_RECENTLY`);
 3. one of the day's allowance above (`429 NEW_ACCOUNT_LIMIT`);
-4. whether the address is in use elsewhere (`409 ACCOUNT_UNAVAILABLE`).
+4. whether the address is in use elsewhere, which only chooses the email's wording: an invitation
+   to join with the existing account (ADR-0010) instead of one to choose a password.
 
-The gate runs before the role, so an address in use elsewhere is given no role here. A refusal
+A refusal
 keeps the window closed and is remembered for it: an add or resend inside the same ten minutes
 answers that refusal again, with no role, never `already-invited` (Addendum 3, L-C). A refused role
 or a failed send gives the window back, so the retry can send.
@@ -186,16 +188,16 @@ to sign in, and reserves nothing elsewhere, so a later add here links it instead
 
 Refusals added for these routes, besides those of the role routes:
 
-| Status | Code                  | Meaning                                                                                                                                                                                                                                                                              |
-| ------ | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 400    | `INVALID_EMAIL`       | not an address an invitation can be sent to                                                                                                                                                                                                                                          |
-| 400    | `INVALID_REQUEST`     | `ids` missing, more than 100, or not id-shaped                                                                                                                                                                                                                                       |
-| 409    | `ACCOUNT_UNAVAILABLE` | this address cannot be added here: the account here is disabled, **or** the address already signs in to another organisation, **or** another organisation's company sign-in owns its domain. One answer for all three, so an administrator learns nothing about another organisation |
-| 409    | `ACCOUNT_IN_USE`      | resend or withdraw for an account whose person has chosen a password, or that an operator made                                                                                                                                                                                       |
-| 403    | `SELF_ASSIGNMENT`     | the address is the administrator's own account                                                                                                                                                                                                                                       |
-| 429    | `NEW_ACCOUNT_LIMIT`   | this organisation has made its day's allowance of new accounts (200, UTC day); nothing was made                                                                                                                                                                                      |
-| 429    | `INVITED_RECENTLY`    | resend within 10 minutes of the last email to that address (`Retry-After: 600`), or that address has had 5 emails again today (add or resend)                                                                                                                                        |
-| 503    | `INVITATION_NOT_SENT` | email cannot be delivered on this deployment (password recovery off or no transport), or the transport failed; the earlier links are already dead, and the ten-minute window is given back so it can be retried at once (Addendum 1 A1-6)                                            |
+| Status | Code                  | Meaning                                                                                                                                                                                                                                                                                                                   |
+| ------ | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 400    | `INVALID_EMAIL`       | not an address an invitation can be sent to                                                                                                                                                                                                                                                                               |
+| 400    | `INVALID_REQUEST`     | `ids` missing, more than 100, or not id-shaped                                                                                                                                                                                                                                                                            |
+| 409    | `ACCOUNT_UNAVAILABLE` | this address cannot be added here: the account here is disabled, **or** another organisation's company sign-in owns its domain. One answer for both, so an administrator learns nothing about another organisation. An address that signs in to another organisation is **not** refused: it is invited to join (ADR-0010) |
+| 409    | `ACCOUNT_IN_USE`      | resend or withdraw for an account whose person has chosen a password, or that an operator made                                                                                                                                                                                                                            |
+| 403    | `SELF_ASSIGNMENT`     | the address is the administrator's own account                                                                                                                                                                                                                                                                            |
+| 429    | `NEW_ACCOUNT_LIMIT`   | this organisation has made its day's allowance of new accounts (200, UTC day); nothing was made                                                                                                                                                                                                                           |
+| 429    | `INVITED_RECENTLY`    | resend within 10 minutes of the last email to that address (`Retry-After: 600`), or that address has had 5 emails again today (add or resend)                                                                                                                                                                             |
+| 503    | `INVITATION_NOT_SENT` | email cannot be delivered on this deployment (password recovery off or no transport), or the transport failed; the earlier links are already dead, and the ten-minute window is given back so it can be retried at once (Addendum 1 A1-6)                                                                                 |
 
 Every add, resend and withdraw is audited (`config.changed` with `change` `account.created` or
 `invitation.withdrawn`, actor the administrator; role changes as `authz.role.*`), and every
@@ -209,13 +211,36 @@ name and status to any holder of the membership read grant, without a second fac
 product's member list. It is personal data shown to readers inside the same organisation only (row
 security, ids of another organisation left out), at most 100 per call, and it is listed here as such.
 
-**What it tells an administrator about other organisations.** `ACCOUNT_UNAVAILABLE` means "one of
-three reasons", and the three are indistinguishable, but it is still one bit about an address: that
-it cannot be added here. It is bounded by the caller (an administrator with a second factor in a
-real organisation), the per-account, per-organisation and per-address limits, and the audit of
-every refusal, and by the day's allowance of new accounts, which bounds the total. Any design that refuses a second account for an address in use elsewhere has this
-bit; letting the duplicate be made instead would let one company mint an account in a colleague's
-name at another company's address, which is worse.
+**What it tells an administrator about other organisations.** Since ADR-0010 an address in use
+elsewhere is added like any other; the API answer is the same (`201 invited`). The email the person
+receives says "join with your existing account", which tells the person, not the administrator.
+Nobody can make a second account in a colleague's name: the invitation joins the one account the
+address has, only when its owner uses the link, and gives that person only the role this
+organisation chose, here.
+
+## Joining with an existing account (ADR-0010)
+
+A person has one account (their home: password, second factor) and a linked membership in each
+other organisation they joined, with its own id, roles and status. The link of an invitation to an
+address already in use offers **Join <organisation>** (`POST /api/auth/password/join`); the person
+then signs in there with the password they already have and picks the organisation, or switches
+at `/api/auth/organisations`.
+
+- Remove someone from your organisation: disable their account here (or remove their roles). Their
+  home and other organisations are untouched.
+- Their password, second factor and lost-factor reset belong to the home: `mfa-reset` on a linked
+  membership refuses and names the home account to reset instead.
+- People who had separate accounts in several organisations before this change keep them until an
+  operator merges them with the person's agreement:
+
+  ```
+  operator-cli person-duplicates
+  operator-cli person-merge --organisation <home key> --account-id <home id> \
+    --link-organisation <other key> --link-account-id <other id> --reference <ticket> --apply
+  ```
+
+  Both run with `IDENTITY_OPERATOR_DATABASE_URL` (the `identity_operator` role). The merged account
+  loses its own password and factor, its sessions end, and it signs in with the home's from then on.
 
 ## Rotating the product credential (Work review N-1)
 

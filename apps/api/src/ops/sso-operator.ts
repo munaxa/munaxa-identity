@@ -446,6 +446,15 @@ export const ssoAccountConvert = async (
     : await deps.security.directory.findByIdentifier(tenantId, input.account!);
   if (account === undefined) throw new OperatorError('No such account in that organisation');
   const userId = account.userId;
+  // A person's home whose credential other organisations rely on (ADR-0010, review R-6): moving it
+  // to this organisation's directory would let that directory's administrators sign the person in
+  // everywhere. Linked memberships are refused by the database; a home with members is refused here.
+  const memberships = await deps.security.homes.memberships(tenantId, userId);
+  if (memberships.length > 1) {
+    throw new OperatorError(
+      'That account is the home of a person who belongs to other organisations too; it keeps its password. Remove those memberships first.',
+    );
+  }
 
   const row = await deps.prisma.withTenant(tenantId, (tx) =>
     tx.identityAccount.findFirst({

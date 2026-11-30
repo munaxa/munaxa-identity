@@ -172,32 +172,20 @@ describe('account invitations: configuration', () => {
     ).toContain('school-other is not a configured client');
   });
 
-  it('refuses an inviting client that shares its organisation with another client', () => {
-    const shared = enabled(
-      `school-acme|acme|${REDIRECT};docs-acme|acme|${REDIRECT}`,
-      `school-acme=${secret()},docs-acme=${secret()}`,
-    );
-    expect(
-      refusal({
-        ...shared,
-        IDENTITY_OIDC_ACCOUNT_INVITES: 'enabled',
-        IDENTITY_OIDC_INVITE_CLIENTS: 'school-acme',
-      }),
-    ).toContain('school-acme shares organisation acme with docs-acme');
-  });
-
-  it('treats organisation keys that differ only in letter case as one organisation', () => {
-    const shared = enabled(
-      `school-acme|Acme|${REDIRECT};docs-acme|acme|${REDIRECT}`,
-      `school-acme=${secret()},docs-acme=${secret()}`,
-    );
-    expect(
-      refusal({
-        ...shared,
-        IDENTITY_OIDC_ACCOUNT_INVITES: 'enabled',
-        IDENTITY_OIDC_INVITE_CLIENTS: 'school-acme',
-      }),
-    ).toContain('school-acme shares organisation Acme with docs-acme');
+  it('lets an inviting client share its organisation with other clients (ADR-0010)', () => {
+    for (const organisation of ['acme', 'Acme']) {
+      const shared = enabled(
+        `school-acme|${organisation}|${REDIRECT};docs-acme|acme|${REDIRECT}`,
+        `school-acme=${secret()},docs-acme=${secret()}`,
+      );
+      expect(
+        refusal({
+          ...shared,
+          IDENTITY_OIDC_ACCOUNT_INVITES: 'enabled',
+          IDENTITY_OIDC_INVITE_CLIENTS: 'school-acme',
+        }),
+      ).not.toContain('shares organisation');
+    }
   });
 
   it('keeps the link between an hour and a week', () => {

@@ -44,6 +44,18 @@ const COPY = {
     doneTitle: 'Password changed',
     done: 'Your password has been changed and every device has been signed out. Sign in with your new password.',
     signInNow: 'Sign in',
+    organisationOptional: 'Organisation (only if you were asked for it)',
+    joinTitle: 'Join with your Munaxa account',
+    joinLead: (organisation: string) =>
+      `You already have a Munaxa account with this email address. Join ${organisation} with it: you keep one password and one two-step verification, and sign in to every organisation you belong to with them.`,
+    joinButton: (organisation: string) => `Join ${organisation}`,
+    joinedTitle: 'You have joined',
+    joined: (organisation: string) =>
+      `${organisation} is now one of your organisations. Sign in with your existing Munaxa password.`,
+    cannotJoin:
+      'This email address already has a Munaxa account that cannot be joined from a link. Ask the person who invited you, or Munaxa support.',
+    noAccount:
+      'This email address has no other Munaxa account any more. Open the invitation link again to choose a password.',
   },
   ar: {
     forgotTitle: 'إعادة تعيين كلمة المرور',
@@ -68,6 +80,18 @@ const COPY = {
     doneTitle: 'تم تغيير كلمة المرور',
     done: 'تم تغيير كلمة المرور وتسجيل الخروج من جميع الأجهزة. سجّل الدخول بكلمة المرور الجديدة.',
     signInNow: 'تسجيل الدخول',
+    organisationOptional: 'المؤسسة (فقط إن طُلبت منك)',
+    joinTitle: 'الانضمام بحسابك في منكسا',
+    joinLead: (organisation: string) =>
+      `لديك حساب في منكسا بهذا البريد الإلكتروني. انضم به إلى ${organisation}: تحتفظ بكلمة مرور واحدة وتحقق بخطوتين واحد، وتسجّل بهما الدخول إلى كل مؤسسة تنتمي إليها.`,
+    joinButton: (organisation: string) => `الانضمام إلى ${organisation}`,
+    joinedTitle: 'تم الانضمام',
+    joined: (organisation: string) =>
+      `أصبحت ${organisation} إحدى مؤسساتك. سجّل الدخول بكلمة مرورك الحالية في منكسا.`,
+    cannotJoin:
+      'لهذا البريد الإلكتروني حساب في منكسا لا يمكن الانضمام به من رابط. تواصل مع من دعاك أو مع دعم منكسا.',
+    noAccount:
+      'لم يعد لهذا البريد الإلكتروني حساب آخر في منكسا. افتح رابط الدعوة مجددًا لاختيار كلمة مرور.',
   },
 } as const;
 
@@ -110,9 +134,9 @@ export const forgotPage = (options: {
       options.organisationRequired
         ? field(
             'organisation',
-            copy.organisation,
-            '<input id="organisation" name="organisation" autocomplete="organization" required>',
-            true,
+            copy.organisationOptional,
+            '<input id="organisation" name="organisation" autocomplete="organization">',
+            false,
           )
         : ''
     }
@@ -207,5 +231,74 @@ export const donePage = (
     `  <h1>${escape(copy.doneTitle)}</h1>
   ${note(copy.done)}
   <a class="link" href="${signIn}">${escape(copy.signInNow)}</a>`,
+  );
+};
+
+/**
+ * An invitation for an address that already has a Munaxa account (ADR-0010): join this organisation
+ * with that account, instead of choosing a second password. A GET, like the reset page: rendering
+ * it spends nothing; the button's POST does.
+ */
+export const joinPage = (options: {
+  readonly language: Language;
+  readonly organisation: string;
+  readonly organisationName: string;
+  readonly token: string;
+  readonly product?: 'work' | undefined;
+}): string => {
+  const copy: Copy = COPY[options.language];
+  return shell(
+    options.language,
+    copy.joinTitle,
+    `  <header>
+    <h1>${escape(copy.joinTitle)}</h1>
+    <p class="lead">${escape(copy.joinLead(options.organisationName))}</p>
+  </header>
+  <form method="post" action="/api/auth/password/join" autocomplete="off">
+    <input type="hidden" name="lang" value="${options.language}">
+    <input type="hidden" name="organisation" value="${escape(options.organisation)}">
+    <input type="hidden" name="token" value="${escape(options.token)}">${
+      options.product === undefined
+        ? ''
+        : `
+    <input type="hidden" name="product" value="${options.product}">`
+    }
+    <button type="submit">${escape(copy.joinButton(options.organisationName))}</button>
+  </form>`,
+  );
+};
+
+/** Joined: on to sign in to the organisation just joined, with the existing password. */
+export const joinedPage = (options: {
+  readonly language: Language;
+  readonly organisation: string;
+  readonly organisationName: string;
+  readonly product?: 'work' | undefined;
+}): string => {
+  const copy: Copy = COPY[options.language];
+  const signIn = `/api/auth/login?lang=${options.language}&amp;organisation=${encodeURIComponent(
+    options.organisation,
+  )}${options.product === undefined ? '' : `&amp;product=${options.product}`}`;
+  return shell(
+    options.language,
+    copy.joinedTitle,
+    `  <h1>${escape(copy.joinedTitle)}</h1>
+  ${note(copy.joined(options.organisationName))}
+  <a class="link" href="${signIn}">${escape(copy.signInNow)}</a>`,
+  );
+};
+
+/** The link is good, but joining could not finish: says which, never a "dead link". */
+export const joinRefusedPage = (
+  language: Language,
+  reason: 'cannot-join' | 'no-account',
+): string => {
+  const copy: Copy = COPY[language];
+  return shell(
+    language,
+    copy.joinTitle,
+    `  <h1>${escape(copy.joinTitle)}</h1>
+  ${note(reason === 'no-account' ? copy.noAccount : copy.cannotJoin)}
+  <a class="link" href="/api/auth/login?lang=${language}">${escape(copy.signIn)}</a>`,
   );
 };
