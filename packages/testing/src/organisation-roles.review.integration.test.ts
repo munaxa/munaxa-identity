@@ -23,7 +23,8 @@ import { buildSecurityStack, type SecurityStack } from '../../../apps/api/src/pl
  * - M-3: no self-assignment, no preparer-with-approver, a step-up for a privileged role;
  * - M-5: a change and its audit record commit together or not at all, and refusals are recorded;
  * - L-2: no removal, concurrent or not, by anybody, leaves the organisation without an
- *   administrator.
+ *   administrator;
+ * - I-9: a token issued for another product's audience administers nothing for Work.
  */
 
 const signingKey = generateKeyPairSync('ec', {
@@ -304,5 +305,44 @@ describe('the last administrator (L-2)', () => {
     );
     const remaining = [...(await held(a.id)), ...(await held(b.id))];
     expect(remaining).toEqual(['work-org-admin']);
+  });
+});
+
+describe('a token for another product (I-9)', () => {
+  it('administers nothing for Work, in a deployment whose tokens carry another audience', async () => {
+    const elsewhere = loadEnvironment({
+      NODE_ENV: 'test',
+      IDENTITY_SIGNING_SECRET: `test-only-pepper-${randomUUID()}`,
+      DATABASE_URL: APPLICATION_URL,
+      IDENTITY_BASE_URL: 'http://localhost:4001',
+      IDENTITY_AUTH_AUDIENCE: 'munaxa-control',
+      IDENTITY_SIGNING_KID: 'identity-roles-review-control',
+      IDENTITY_SIGNING_PRIVATE_KEY: signingKey.privateKey,
+      CSRF_TRUSTED_ORIGINS: 'http://localhost:3001',
+      REDIS_URL: process.env.TEST_REDIS_URL ?? 'redis://localhost:6379',
+    });
+    const stack = await buildSecurityStack(elsewhere, prisma);
+    try {
+      const who = await person();
+      await give(who.id, 'work-org-admin');
+      const signed = await new AuthService(stack, elsewhere, prisma).login({
+        identifier: who.email,
+        password: PASSWORD,
+        organisation: org.key,
+        correlationId: toCorrelationId(`corr-${randomUUID()}`),
+      });
+      if (!signed.ok) throw new Error('sign-in refused');
+      await asOwner(`update identity_session set mfa_satisfied = true where account_id = $1`, [
+        who.id,
+      ]);
+      const answer = await new OrganisationRolesService(stack, elsewhere, prisma).administrator(
+        signed.access,
+        'work',
+        `corr-${randomUUID()}`,
+      );
+      expect(answer).toEqual({ ok: false, refusal: 'forbidden' });
+    } finally {
+      await stack.close();
+    }
   });
 });
