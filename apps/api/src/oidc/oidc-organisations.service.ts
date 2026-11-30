@@ -12,6 +12,7 @@ import type { Logger } from 'pino';
 import { PrismaService } from '../persistence/prisma.service.js';
 import type { SecurityStack } from '../platform/security.js';
 import { ENVIRONMENT, LOGGER, SECURITY_STACK } from '../tokens.js';
+import { ControlApprovals } from './control-approval.js';
 import { OidcProviderService, type OidcRequestContext } from './oidc-provider.service.js';
 
 /**
@@ -27,8 +28,11 @@ import { OidcProviderService, type OidcRequestContext } from './oidc-provider.se
  *
  * - **Only clients allowed to.** A multi-organisation client (organisation `*`) named in
  *   `IDENTITY_OIDC_ORGANISATION_CLIENTS`. Off (404) when that list is empty.
- * - **Only new organisations.** An existing key is never handed to the caller: it answers `exists`
- *   only when this same client already serves it (a retry), otherwise `organisation_taken`.
+ * - **Only new organisations, unless Control approved.** An existing key is never handed to the
+ *   caller on its own say-so: it answers `exists` only when this same client already serves it (a
+ *   retry), otherwise `organisation_taken`. With `approval`, a JWS Munaxa Control signed for this
+ *   organisation and this client's product (ADR-0011, `control-approval.ts`), the client may serve
+ *   an existing customer's organisation too, so one customer stays one organisation.
  * - **Never Munaxa's own.** Keys beginning `munaxa` (Munaxa Group's own `munaxa-group` among them)
  *   and a few words (`root`, `admin`, …) are reserved: a customer's school is never in Munaxa's
  *   organisation.
@@ -53,9 +57,16 @@ export type OrganisationOutcome =
 
 const KEY = /^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$/;
 
+/**
+ * The product a client acts for, from its id's first word (`school-nonprod` is School): what a
+ * Control approval must name. A client named otherwise matches no approval.
+ */
+const productOf = (clientId: string): string => clientId.split('-')[0] ?? '';
+
 @Injectable()
 export class OidcOrganisationsService {
   private readonly creators: ReadonlySet<string>;
+  private readonly approvals: ControlApprovals;
 
   public constructor(
     @Inject(SECURITY_STACK) private readonly security: SecurityStack,
@@ -66,6 +77,7 @@ export class OidcOrganisationsService {
   ) {
     // Startup refused a listed client that is not a multi-organisation client.
     this.creators = new Set(inviteClientIds(environment.IDENTITY_OIDC_ORGANISATION_CLIENTS));
+    this.approvals = new ControlApprovals(environment.IDENTITY_CONTROL_APPROVAL_KEY);
   }
 
   public get enabled(): boolean {
@@ -93,27 +105,76 @@ export class OidcOrganisationsService {
       return { ok: false, status: 400, error: 'invalid_organisation' };
     }
 
+    // An approval Munaxa Control signed for this organisation (ADR-0011): the customer exists and
+    // an operator added this product to it. Without one, only a new organisation is made.
+    let approval: string | undefined;
+    if (body['approval'] !== undefined) {
+      const check = this.approvals.check(body['approval'], {
+        organisation: key,
+        product: productOf(client.clientId),
+      });
+      if (!check.ok) {
+        this.log('warn', 'oidc.organisations.approval_refused', context, {
+          client: client.clientId,
+          key,
+          reason: check.reason,
+        });
+        return { ok: false, status: 403, error: 'approval_refused' };
+      }
+      approval = check.approval.id;
+    }
+    const approved = approval !== undefined;
+
     // A key a configured client is bound to (Docs' `docs-acme|acme|…`) belongs to that product's
-    // customer, even before anybody created it: never hand it to another product.
-    if (this.oidc.configuredClientsOf(key, client.clientId).length > 0) {
+    // customer, even before anybody created it: never hand it to another product unless Control
+    // approved this product for that customer.
+    if (!approved && this.oidc.configuredClientsOf(key, client.clientId).length > 0) {
       this.log('warn', 'oidc.organisations.taken', context, { client: client.clientId, key });
       return { ok: false, status: 409, error: 'organisation_taken' };
     }
 
-    const rows = await this.prisma.$queryRaw<{ status: string; tenant_id: string | null }[]>`
-      select status, tenant_id from identity_create_organisation(
-        ${key}, ${name}, ${client.clientId}, ${`oidc-client:${client.clientId}`})`;
+    const createdBy = `oidc-client:${client.clientId}`;
+    const rows = approved
+      ? await this.prisma.$queryRaw<{ status: string; tenant_id: string | null }[]>`
+          select status, tenant_id from identity_use_organisation(
+            ${key}, ${name}, ${client.clientId}, ${createdBy}, ${approval})`
+      : await this.prisma.$queryRaw<{ status: string; tenant_id: string | null }[]>`
+          select status, tenant_id from identity_create_organisation(
+            ${key}, ${name}, ${client.clientId}, ${createdBy})`;
     const outcome = rows[0];
     switch (outcome?.status) {
       case 'created':
         await this.audit(outcome.tenant_id as TenantId, context, client.clientId, key);
         this.log('info', 'oidc.organisations.created', context, { client: client.clientId, key });
         return { ok: true, status: 201, body: { result: 'created', organisation: key } };
+      case 'granted':
+        await this.audit(
+          outcome.tenant_id as TenantId,
+          context,
+          client.clientId,
+          key,
+          'granted',
+          approval,
+        );
+        this.log('info', 'oidc.organisations.granted', context, {
+          client: client.clientId,
+          key,
+          approval,
+        });
+        return { ok: true, status: 200, body: { result: 'exists', organisation: key } };
       case 'exists':
         return { ok: true, status: 200, body: { result: 'exists', organisation: key } };
       case 'taken':
         this.log('warn', 'oidc.organisations.taken', context, { client: client.clientId, key });
         return { ok: false, status: 409, error: 'organisation_taken' };
+      case 'replayed':
+        // Each Control approval grants once (its id is recorded with the grant).
+        this.log('warn', 'oidc.organisations.approval_refused', context, {
+          client: client.clientId,
+          key,
+          reason: 'replayed',
+        });
+        return { ok: false, status: 403, error: 'approval_refused' };
       case 'reserved':
         this.log('warn', 'oidc.organisations.reserved', context, { client: client.clientId, key });
         return { ok: false, status: 403, error: 'organisation_reserved' };
@@ -129,6 +190,8 @@ export class OidcOrganisationsService {
     context: OidcRequestContext,
     clientId: string,
     key: string,
+    change: 'created' | 'granted' = 'created',
+    approval?: string,
   ): Promise<void> {
     await this.security.audit
       .write(
@@ -136,7 +199,13 @@ export class OidcOrganisationsService {
           name: 'config.changed',
           outcome: 'success',
           actor: { kind: 'service' as const, id: `oidc-client:${clientId}` },
-          payload: { change: 'organisation.created', organisation: key, client: clientId },
+          payload: {
+            change: `organisation.${change}`,
+            organisation: key,
+            client: clientId,
+            // The Control approval (its `jti`, Control's onboarding request) behind a grant.
+            ...(approval === undefined ? {} : { approval }),
+          },
         }),
       )
       .catch((error: unknown) => {

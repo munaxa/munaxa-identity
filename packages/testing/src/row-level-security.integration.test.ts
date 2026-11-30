@@ -227,6 +227,8 @@ describe('what Identity deliberately does not copy from Munaxa Work', () => {
       'identity_person_memberships',
       'identity_person_merge',
       'identity_sign_in_home',
+      // ADR-0011: a product serves an existing organisation only with Munaxa Control's approval.
+      'identity_use_organisation',
     ]);
     // The merge and its listing belong to the operator, not to the runtime role.
     for (const signature of [
