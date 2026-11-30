@@ -107,7 +107,7 @@ export class OidcOrganisationsService {
 
     // An approval Munaxa Control signed for this organisation (ADR-0011): the customer exists and
     // an operator added this product to it. Without one, only a new organisation is made.
-    let approved = false;
+    let approval: string | undefined;
     if (body['approval'] !== undefined) {
       const check = this.approvals.check(body['approval'], {
         organisation: key,
@@ -121,8 +121,9 @@ export class OidcOrganisationsService {
         });
         return { ok: false, status: 403, error: 'approval_refused' };
       }
-      approved = true;
+      approval = check.approval.id;
     }
+    const approved = approval !== undefined;
 
     // A key a configured client is bound to (Docs' `docs-acme|acme|…`) belongs to that product's
     // customer, even before anybody created it: never hand it to another product unless Control
@@ -136,7 +137,7 @@ export class OidcOrganisationsService {
     const rows = approved
       ? await this.prisma.$queryRaw<{ status: string; tenant_id: string | null }[]>`
           select status, tenant_id from identity_use_organisation(
-            ${key}, ${name}, ${client.clientId}, ${createdBy})`
+            ${key}, ${name}, ${client.clientId}, ${createdBy}, ${approval})`
       : await this.prisma.$queryRaw<{ status: string; tenant_id: string | null }[]>`
           select status, tenant_id from identity_create_organisation(
             ${key}, ${name}, ${client.clientId}, ${createdBy})`;
@@ -147,14 +148,33 @@ export class OidcOrganisationsService {
         this.log('info', 'oidc.organisations.created', context, { client: client.clientId, key });
         return { ok: true, status: 201, body: { result: 'created', organisation: key } };
       case 'granted':
-        await this.audit(outcome.tenant_id as TenantId, context, client.clientId, key, 'granted');
-        this.log('info', 'oidc.organisations.granted', context, { client: client.clientId, key });
+        await this.audit(
+          outcome.tenant_id as TenantId,
+          context,
+          client.clientId,
+          key,
+          'granted',
+          approval,
+        );
+        this.log('info', 'oidc.organisations.granted', context, {
+          client: client.clientId,
+          key,
+          approval,
+        });
         return { ok: true, status: 200, body: { result: 'exists', organisation: key } };
       case 'exists':
         return { ok: true, status: 200, body: { result: 'exists', organisation: key } };
       case 'taken':
         this.log('warn', 'oidc.organisations.taken', context, { client: client.clientId, key });
         return { ok: false, status: 409, error: 'organisation_taken' };
+      case 'replayed':
+        // Each Control approval grants once (its id is recorded with the grant).
+        this.log('warn', 'oidc.organisations.approval_refused', context, {
+          client: client.clientId,
+          key,
+          reason: 'replayed',
+        });
+        return { ok: false, status: 403, error: 'approval_refused' };
       case 'reserved':
         this.log('warn', 'oidc.organisations.reserved', context, { client: client.clientId, key });
         return { ok: false, status: 403, error: 'organisation_reserved' };
@@ -171,6 +191,7 @@ export class OidcOrganisationsService {
     clientId: string,
     key: string,
     change: 'created' | 'granted' = 'created',
+    approval?: string,
   ): Promise<void> {
     await this.security.audit
       .write(
@@ -178,7 +199,13 @@ export class OidcOrganisationsService {
           name: 'config.changed',
           outcome: 'success',
           actor: { kind: 'service' as const, id: `oidc-client:${clientId}` },
-          payload: { change: `organisation.${change}`, organisation: key, client: clientId },
+          payload: {
+            change: `organisation.${change}`,
+            organisation: key,
+            client: clientId,
+            // The Control approval (its `jti`, Control's onboarding request) behind a grant.
+            ...(approval === undefined ? {} : { approval }),
+          },
         }),
       )
       .catch((error: unknown) => {

@@ -66,8 +66,13 @@ export class ControlApprovals {
     if (algorithm !== 'ES256' && algorithm !== 'RS256') {
       return { ok: false, reason: 'algorithm' };
     }
+    // The algorithm is pinned to the key: ES256 only with a P-256 key, RS256 only with a plain RSA
+    // (PKCS#1 v1.5) key, never RSA-PSS or another curve.
     const keyType = key.asymmetricKeyType;
-    if ((algorithm === 'ES256') !== (keyType === 'ec')) return { ok: false, reason: 'algorithm' };
+    const curve = key.asymmetricKeyDetails?.namedCurve;
+    const fits =
+      algorithm === 'ES256' ? keyType === 'ec' && curve === 'prime256v1' : keyType === 'rsa';
+    if (!fits) return { ok: false, reason: 'algorithm' };
     const signed = verify(
       'sha256',
       Buffer.from(`${head}.${body}`),

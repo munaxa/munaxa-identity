@@ -89,9 +89,12 @@ School sends it along:
 Identity checks it with `IDENTITY_CONTROL_APPROVAL_KEY` (Control's public licence key, SPKI PEM):
 ES256 or RS256, `iss` `munaxa-control`, `aud` `munaxa-identity`, `typ`
 `munaxa-organisation-approval`, `org` the key, `product` the client id's first word (`school`), at
-most 30 days long, 5 minutes of skew. With a valid approval the client is granted the existing
+most 30 days long (Control issues 1 day), 5 minutes of skew; ES256 needs a P-256 key, RS256 a
+plain RSA key. With a valid approval the client is granted the existing
 organisation (`200 exists`, audit `organisation.granted`) through `identity_use_organisation`
-(SECURITY DEFINER, migration `20261203090000`). It still refuses Munaxa's own keys, and an
+(SECURITY DEFINER, migration `20261203090000`). Each approval grants once: its `jti` is recorded
+with the grant and in the audit, and a reuse is `403 approval_refused`. To take a grant back, delete
+its row from `identity_oidc_client_organisation` as the database owner. It still refuses Munaxa's own keys, and an
 organisation another multi-organisation client already serves (`409 organisation_taken`). Without
 the key configured every approval is refused and only new organisations are created.
 

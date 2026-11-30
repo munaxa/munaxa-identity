@@ -33,9 +33,10 @@ import { OidcProviderService, type OidcRequestContext } from './oidc-provider.se
  *
  * - **Only into the client's own organisation.** The organisation is the one the client is bound to
  *   in `IDENTITY_OIDC_CLIENTS`. A multi-organisation client (organisation `*`) names it
- *   (`organisation`), and it must be one that client serves (`identity_oidc_client_organisation`)
- *   and that no other configured client is bound to: an invitation makes a checked account the
- *   whole organisation trusts.
+ *   (`organisation`), and it must be one that client serves (`identity_oidc_client_organisation`).
+ *   Other products may serve the same organisation (ADR-0010, ADR-0011): an invitation makes a
+ *   member and a checked address, never a role, so each product still decides access by its own
+ *   roles (Docs creates no account on membership alone).
  * - **No password is ever chosen for anybody.** A new local account gets a random password nobody
  *   knows, and the person chooses their own through the emailed link, which also marks the address
  *   checked. Until then the account cannot sign in.

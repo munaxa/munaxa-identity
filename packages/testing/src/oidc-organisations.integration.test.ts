@@ -356,6 +356,31 @@ describe('a product creates a new customer organisation', () => {
     const busy = await withApproval(good, [BUSY, BUSY_SECRET]);
     expect(busy.status).toBe(409);
     expect(await busy.json()).toEqual({ error: 'organisation_taken' });
+    // Each approval grants once: with the grant removed (an operator taking it back), the same
+    // approval does not grant again, and the grant's audit names the approval behind it.
+    const again = { key: `again-${run}`, id: randomUUID() as TenantId };
+    const second = await ownerPool.connect();
+    await createOrganisation(second, again.key, again.id);
+    second.release();
+    const once = approval({ org: again.key });
+    const first = await post('organisations', { key: again.key, name: 'Again', approval: once });
+    expect(first.status).toBe(200);
+    // As a database administrator would (the grants table has no delete policy).
+    const revoke = new pg.Client({ connectionString: process.env['TEST_SUPERUSER_URL'] });
+    await revoke.connect();
+    try {
+      const removed = await revoke.query(
+        'delete from identity_oidc_client_organisation where tenant_id = $1',
+        [again.id],
+      );
+      expect(removed.rowCount).toBe(1);
+    } finally {
+      await revoke.end();
+    }
+    const replay = await post('organisations', { key: again.key, name: 'Again', approval: once });
+    expect(replay.status).toBe(403);
+    expect(await replay.json()).toEqual({ error: 'approval_refused' });
+    expect(await servedBy(again.id)).toBeUndefined();
     // Munaxa's own organisations stay out of reach.
     const ours = await post('organisations', {
       key: 'munaxa-group',
