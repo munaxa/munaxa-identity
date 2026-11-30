@@ -98,6 +98,21 @@ token, one answer), `503 temporarily_unavailable`. Every answer is `Cache-Contro
 - Send `Authorization: Bearer <access token>` to Munaxa Work's API. Work's routes and grants are
   the same as for the browser.
 
+## The session's client (review 02 S2-10; Addendum 1 A1-4)
+
+- Each native session is bound to the client that redeemed its code, in the cache, for the
+  session's absolute lifetime. A refresh by any other client, or with a browser session's refresh
+  token, is refused (`invalid_grant`).
+- The binding is checked after the refresh token rotated, because the store has no lookup that
+  names a token's session without rotating it. Presenting someone else's refresh token therefore
+  spends it and signs that session out. Only the holder of the token can do this, so it adds no
+  capability.
+- One direction only: a native refresh token presented at the browser's refresh route is not
+  checked against the binding.
+- The binding lives only in the cache. Losing the cache (a flush, eviction, a failover without
+  persistence) signs every native user out at their next refresh: it fails closed. Plan cache
+  maintenance with that in mind.
+
 ## Enabling it (owner steps)
 
 1. Register the redirect URIs: an App Link / Universal Link host serving `assetlinks.json` and
