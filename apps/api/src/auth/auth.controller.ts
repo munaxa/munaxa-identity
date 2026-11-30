@@ -5,7 +5,7 @@ import type { Request, Response } from 'express';
 import { randomUUID } from 'node:crypto';
 
 import { LOGGER } from '../tokens.js';
-import { signInPage } from '../ui/sign-in.page.js';
+import { signInPage, type SignInPageOptions } from '../ui/sign-in.page.js';
 import { AuthService, type LoginFailure } from './auth.service.js';
 import {
   REFRESH_COOKIE,
@@ -42,6 +42,20 @@ export class AuthController {
    * — the whole point of a 503 is that the credential was never examined.
    */
   private noteUnavailable(request: Request, failure: LoginFailure): void {
+    if (failure.kind === 'session-too-large') {
+      // The operator's half of H-2: which account, and by how much. The person sees a page that
+      // says to ask their administrator; this line is what the administrator's ticket leads to.
+      this.logger.error(
+        {
+          event: 'auth.session_too_large',
+          accountId: failure.accountId,
+          bytes: failure.bytes,
+          correlationId: correlation(request),
+        },
+        'sign-in refused: the session cookie would exceed the browser limit',
+      );
+      return;
+    }
     if (failure.kind !== 'dependency-unavailable') return;
     this.logger.error(
       {
@@ -226,6 +240,11 @@ const refuse = (response: Response, failure: LoginFailure): void => {
     case 'password-change-required':
       response.status(401).json({ code: 'AUTH_PASSWORD_POLICY' });
       return;
+    case 'session-too-large':
+      // Not a credential failure: the details were right. Saying so discloses nothing a correct
+      // password has not already earned, and it is the only way the person can be told why.
+      response.status(403).json({ code: 'AUTH_SESSION_TOO_LARGE' });
+      return;
     case 'dependency-unavailable':
       // 503 and a Retry-After, because this is not the caller's fault and a client that retries in
       // a moment is doing the right thing. The body names no dependency: which piece of our
@@ -257,7 +276,7 @@ const userAgent = (request: Request): string | undefined => {
   return Array.isArray(value) ? value[0] : value;
 };
 
-/** The four reasons the sign-in page can render. Everything credential-shaped is `invalid`. */
+/** The reasons the sign-in page can render. Everything credential-shaped is `invalid`. */
 const reasonCode = (failure: LoginFailure): string => {
   switch (failure.kind) {
     case 'rate-limited':
@@ -268,20 +287,21 @@ const reasonCode = (failure: LoginFailure): string => {
       return 'password-policy';
     case 'dependency-unavailable':
       return 'unavailable';
+    case 'session-too-large':
+      return 'too-large';
     default:
       return 'invalid';
   }
 };
 
-const knownError = (
-  value: string | undefined,
-): 'invalid' | 'locked' | 'mfa' | 'password-policy' | 'unavailable' | 'sso' | undefined =>
+const knownError = (value: string | undefined): SignInPageOptions['error'] =>
   value === 'invalid' ||
   value === 'locked' ||
   value === 'mfa' ||
   value === 'password-policy' ||
   value === 'unavailable' ||
-  value === 'sso'
+  value === 'sso' ||
+  value === 'too-large'
     ? value
     : undefined;
 

@@ -26,7 +26,14 @@ export interface SignInPageOptions {
   readonly returnTo: string;
   /** Present only after a failed attempt. Every credential failure produces the same one. */
   readonly error?:
-    'invalid' | 'locked' | 'mfa' | 'password-policy' | 'unavailable' | 'sso' | undefined;
+    | 'invalid'
+    | 'locked'
+    | 'mfa'
+    | 'password-policy'
+    | 'unavailable'
+    | 'sso'
+    | 'too-large'
+    | undefined;
   readonly organisationRequired: boolean;
   /**
    * Prefills the organisation field, when a product sent the person here for a known organisation
@@ -69,6 +76,10 @@ const COPY = {
     sso: 'Sign-in with your company account could not be completed. Try again, or ask your administrator.',
     stepUp:
       'Please sign in again. You will be asked for the code from your authenticator app, which this service needs.',
+    // Munaxa Work H-2. The details were right; the account holds more access than one browser
+    // sign-in can carry. Only an administrator can fix it, so the message says who to ask.
+    tooLarge:
+      'Your details were accepted, but your account holds more access than a browser sign-in can carry, so you were not signed in. Ask your administrator to review your roles (reference: session too large).',
   },
   ar: {
     title: 'تسجيل الدخول إلى مُناخة',
@@ -88,6 +99,8 @@ const COPY = {
     sso: 'تعذّر إكمال تسجيل الدخول بحساب مؤسستك. حاول مرة أخرى أو تواصل مع المسؤول.',
     stepUp:
       'يرجى تسجيل الدخول مجددًا. سيُطلب منك الرمز من تطبيق المصادقة، وهو ما تحتاجه هذه الخدمة.',
+    tooLarge:
+      'قُبلت بياناتك، لكن حسابك يحمل صلاحيات أكثر مما يتّسع له تسجيل الدخول في المتصفح، لذا لم يتم تسجيل دخولك. اطلب من المسؤول مراجعة أدوارك (المرجع: الجلسة كبيرة جدًا).',
   },
 } as const;
 
@@ -110,6 +123,8 @@ const messageFor = (error: SignInPageOptions['error'], copy: Copy): string | und
       return copy.unavailable;
     case 'sso':
       return copy.sso;
+    case 'too-large':
+      return copy.tooLarge;
     default:
       return undefined;
   }

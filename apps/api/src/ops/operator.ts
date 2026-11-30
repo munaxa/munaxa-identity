@@ -5,6 +5,8 @@ import { randomUUID } from 'node:crypto';
 import { revocationAuditor } from '../account/revocation-audit.js';
 import type { PrismaService } from '../persistence/prisma.service.js';
 import type { SecurityStack } from '../platform/security.js';
+import type { IdentityEnvironment } from '@identity/config';
+import { accountSessionFits } from '../auth/session-size.js';
 
 /**
  * Operator commands: the recovery and enforcement steps that have no HTTP route, on purpose.
@@ -28,6 +30,16 @@ export interface OperatorDeps {
   readonly prisma: PrismaService;
   readonly out: Output;
   readonly now?: () => Date;
+  /**
+   * The service's session cookie lifetime and grant transport, for the cookie-size check on
+   * `role-assign` (Work H-2). `role-assign` refuses to run without it (Work security review I-7):
+   * a guessed default under-measures an `embed` deployment and would admit a role its next
+   * sign-in cannot carry. The CLI always passes the environment it loaded.
+   */
+  readonly environment?: Pick<
+    IdentityEnvironment,
+    'SESSION_COOKIE_MAX_AGE' | 'IDENTITY_TOKEN_PRODUCT_GRANTS'
+  >;
 }
 
 export class OperatorError extends Error {}
@@ -477,6 +489,12 @@ export const roleAssign = async (
   readonly applied: boolean;
   readonly already: boolean;
 }> => {
+  const environment = deps.environment;
+  if (environment === undefined) {
+    throw new OperatorError(
+      'role-assign needs the service environment to measure the next session; nothing changed',
+    );
+  }
   const tenantId = await tenantOf(deps, input.organisation);
   const account = await accountOf(deps, tenantId, input);
   const userId = account.userId;
@@ -511,6 +529,15 @@ export const roleAssign = async (
     assignedAt: Date.now(),
     assignedBy: `operator:${reference}` as UserId,
   });
+  // Work H-2: never leave an account holding roles its next sign-in cannot carry. Measured after
+  // the write with the real resolver and signer, and undone when it does not fit.
+  const fits = await accountSessionFits(deps.security, environment, { tenantId, userId });
+  if (!fits) {
+    await deps.security.roles.revoke(tenantId, userId, role);
+    throw new OperatorError(
+      `Refused: with ${role} the account's session cookie would exceed the browser's 4096-byte limit, and its next sign-in would be refused. Nothing changed.`,
+    );
+  }
   await deps.security.audit
     .write(
       anonymousAuditEvent(tenantId, toCorrelationId(randomUUID()), {

@@ -17,6 +17,12 @@
  *
  * `--check` compares without writing, which is what CI runs: it turns "the catalogue moved under
  * us" into a failed build rather than a 403 in staging that nobody can explain.
+ *
+ * **The MFA-sensitive list comes along** (`artifacts/work-mfa-sensitive-permissions.json`): the
+ * grants Work withholds from a session without a second factor, from the same emitter
+ * (`--mfa-sensitive`). From a Work checkout both are refreshed; from a URL or a file, name the list's
+ * source with `--sensitive-from`. `WORK_PRIVILEGED_ROLES` is checked against it, so a change in
+ * Work's rule fails this repository's tests until the privileged roles follow.
  */
 import { execFileSync } from 'node:child_process';
 import { readFileSync, statSync, writeFileSync } from 'node:fs';
@@ -25,6 +31,7 @@ import { fileURLToPath } from 'node:url';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const TARGET = resolve(HERE, '../../../artifacts/work-permissions.json');
+const SENSITIVE_TARGET = resolve(HERE, '../../../artifacts/work-mfa-sensitive-permissions.json');
 const EMITTER = 'scripts/emit-permission-catalogue.mjs';
 const GRANT = /^work:[a-z0-9][a-z0-9_-]*(?::[a-z0-9][a-z0-9_-]*)*$/;
 
@@ -39,14 +46,16 @@ const fail = (message) => {
 };
 
 /** Run Work's own emitter in a checkout, so the source of truth stays Work's script. */
-const fromCheckout = (directory) => {
+const fromCheckout = (directory, ...flags) => {
   try {
     statSync(resolve(directory, EMITTER));
   } catch {
     fail(`${directory} is not a Munaxa Work checkout: it has no ${EMITTER}.`);
   }
-  return execFileSync('node', [EMITTER], { cwd: directory, encoding: 'utf8' });
+  return execFileSync('node', [EMITTER, ...flags], { cwd: directory, encoding: 'utf8' });
 };
+
+const isUrl = (from) => from.startsWith('http://') || from.startsWith('https://');
 
 const fromUrl = async (url) => {
   const response = await fetch(url);
@@ -98,43 +107,68 @@ const run = async () => {
     );
   }
 
-  const raw =
-    from.startsWith('http://') || from.startsWith('https://')
-      ? await fromUrl(from)
-      : from.endsWith('.json')
-        ? fromFile(from)
-        : fromCheckout(from);
+  const read = async (source, ...flags) =>
+    isUrl(source)
+      ? fromUrl(source)
+      : source.endsWith('.json')
+        ? fromFile(source)
+        : fromCheckout(source, ...flags);
 
-  const fresh = validate(raw);
-  const current = JSON.parse(readFileSync(TARGET, 'utf8'));
-  const added = fresh.filter((grant) => !current.includes(grant));
-  const removed = current.filter((grant) => !fresh.includes(grant));
+  const fresh = validate(await read(from));
+  const sensitiveFrom =
+    argument('sensitive-from') ?? (isUrl(from) || from.endsWith('.json') ? undefined : from);
+  const sensitive =
+    sensitiveFrom === undefined
+      ? undefined
+      : validate(await read(sensitiveFrom, '--mfa-sensitive'));
+  if (sensitive !== undefined) {
+    const undeclared = sensitive.filter((grant) => !fresh.includes(grant));
+    if (undeclared.length > 0)
+      fail(`The MFA-sensitive list names grants the catalogue does not: ${undeclared.join(', ')}.`);
+  }
 
-  if (added.length === 0 && removed.length === 0) {
+  const drifted = [
+    compare('artifacts/work-permissions.json', TARGET, fresh),
+    ...(sensitive === undefined
+      ? []
+      : [compare('artifacts/work-mfa-sensitive-permissions.json', SENSITIVE_TARGET, sensitive)]),
+  ].filter((entry) => entry !== undefined);
+
+  if (drifted.length === 0) {
     process.stdout.write(
-      `No drift: ${String(fresh.length)} grants, identical to the committed catalogue.\n`,
+      `No drift: ${String(fresh.length)} grants${sensitive === undefined ? '' : `, ${String(sensitive.length)} MFA-sensitive`}, identical to the committed files.\n`,
     );
     return;
   }
 
-  const summary =
-    `${String(current.length)} → ${String(fresh.length)} grants` +
-    `${added.length > 0 ? `\n  added:   ${added.join('\n           ')}` : ''}` +
-    `${removed.length > 0 ? `\n  removed: ${removed.join('\n           ')}` : ''}`;
-
   if (process.argv.includes('--check')) {
     fail(
-      `The committed catalogue is out of date.\n  ${summary}\n\n` +
-        'Refresh it, review the diff, and re-run the role seed: a removed grant silently drops out ' +
-        'of every role that named it.',
+      `Committed Work artifacts are out of date.\n${drifted.map((entry) => `  ${entry.name}: ${entry.summary}`).join('\n')}\n\n` +
+        'Refresh them, review the diff, and re-run the role seed: a removed grant silently drops out ' +
+        'of every role that named it, and a newly sensitive grant needs its roles listed in ' +
+        'WORK_PRIVILEGED_ROLES.',
     );
   }
 
-  writeFileSync(TARGET, `${JSON.stringify(fresh, null, 2)}\n`);
+  for (const entry of drifted)
+    writeFileSync(entry.path, `${JSON.stringify(entry.fresh, null, 2)}\n`);
   process.stdout.write(
-    `Updated artifacts/work-permissions.json.\n  ${summary}\n\n` +
+    `Updated ${drifted.map((entry) => entry.name).join(' and ')}.\n${drifted.map((entry) => `  ${entry.summary}`).join('\n')}\n\n` +
       'Review the diff and re-seed roles: pnpm db:seed-work-roles --organisation <slug>.\n',
   );
+};
+
+/** What changed between a committed file and its fresh source, or `undefined` when nothing did. */
+const compare = (name, path, fresh) => {
+  const current = JSON.parse(readFileSync(path, 'utf8'));
+  const added = fresh.filter((grant) => !current.includes(grant));
+  const removed = current.filter((grant) => !fresh.includes(grant));
+  if (added.length === 0 && removed.length === 0) return undefined;
+  const summary =
+    `${String(current.length)} → ${String(fresh.length)} grants` +
+    `${added.length > 0 ? `\n    added:   ${added.join('\n             ')}` : ''}` +
+    `${removed.length > 0 ? `\n    removed: ${removed.join('\n             ')}` : ''}`;
+  return { name, path, fresh, summary };
 };
 
 await run();

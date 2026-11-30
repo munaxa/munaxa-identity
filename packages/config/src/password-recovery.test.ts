@@ -37,6 +37,7 @@ const production: Record<string, string> = {
   REDIS_URL: `rediss://:${randomBytes(24).toString('base64url')}@cache.internal:6379`,
   MFA_ENCRYPTION_KEYS: `mfa-1=${randomBytes(32).toString('base64url')}`,
   MFA_ENCRYPTION_PRIMARY_KID: 'mfa-1',
+  IDENTITY_ORGANISATION_API: 'disabled',
 };
 
 const outbox = {

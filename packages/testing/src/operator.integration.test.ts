@@ -64,6 +64,7 @@ const environmentFor = (overrides: Record<string, string> = {}): IdentityEnviron
   });
 
 interface Replica {
+  readonly environment: IdentityEnvironment;
   readonly security: SecurityStack;
   readonly auth: AuthService;
   readonly flow: MfaFlowService;
@@ -80,7 +81,7 @@ let adminRole: string;
 const replica = async (environment: IdentityEnvironment): Promise<Replica> => {
   const security = await buildSecurityStack(environment, prisma);
   const auth = new AuthService(security, environment, prisma);
-  return { security, auth, flow: new MfaFlowService(security, environment, auth) };
+  return { security, auth, environment, flow: new MfaFlowService(security, environment, auth) };
 };
 
 const asOwner = async <T extends pg.QueryResultRow>(
@@ -250,7 +251,12 @@ const out = () => {
   const lines: string[] = [];
   return { lines, write: (line: string) => void lines.push(line) };
 };
-const deps = (r: Replica, sink = out()) => ({ security: r.security, prisma, out: sink.write });
+const deps = (r: Replica, sink = out()) => ({
+  security: r.security,
+  prisma,
+  environment: r.environment,
+  out: sink.write,
+});
 const live = async (userId: UserId) =>
   (await sessionsOf(userId)).filter((row) => row.revoked_at === null);
 
@@ -503,6 +509,12 @@ describe('role-assign (a product role for an existing account)', () => {
     await expect(roleAssign(deps(a), { ...input, apply: true })).rejects.toBeInstanceOf(
       OperatorError,
     );
+    // Review I-7: no guessed environment, so no under-measured session.
+    const { environment: _unused, ...withoutEnvironment } = deps(a);
+    await expect(
+      roleAssign(withoutEnvironment, { ...input, reference: 'TKT-600', apply: true }),
+    ).rejects.toThrowError(/needs the service environment/);
+    expect(await held()).toBe('0');
     const first = await roleAssign(deps(a), { ...input, reference: 'TKT-601', apply: true });
     expect(first.applied).toBe(true);
     expect(await held()).toBe('1');

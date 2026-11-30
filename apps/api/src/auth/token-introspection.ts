@@ -7,6 +7,7 @@ import type { Logger } from 'pino';
 import { LOGGER, SECURITY_STACK } from '../tokens.js';
 import type { SecurityStack } from '../platform/security.js';
 import { resolvePrincipal } from './principal.js';
+import { introspectedProduct, type IntrospectedProduct } from './product-grants.js';
 
 /**
  * Whether an access token Identity issued still stands, for a product that verified it locally.
@@ -38,6 +39,15 @@ import { resolvePrincipal } from './principal.js';
  * they could learn by using it. It is a `GET` with no side effect, so the edge's origin check (for
  * state-changing methods) does not apply, and the edge's rate limits do.
  *
+ * **A product's grants (ADR-0009).** `?grants=munaxa-work` additionally answers `grants`: the
+ * session's account's *current* grants in that product's namespace (`work:…`), resolved from the
+ * database on this call. Answered only when the token's own `aud` names that product, and only
+ * about the token's own session; any other request gets the answer above with no `grants` field,
+ * which a product must read as "holds nothing". It is how Munaxa Work learns what somebody may do
+ * now that its grants no longer travel in the cookie (MW-012), and why a role change reaches Work
+ * without a restart. The bearer learns its own grants, which the token used to carry in plain
+ * base64; nothing about anybody else is reachable through it.
+ *
  * **When Identity cannot tell.** A database or cache failure is `503` with `Retry-After`, never
  * `{ active: false }` and never `{ active: true }`. The caller must treat it as "not verified" and
  * refuse; it must not cache it, because the next answer may be a real one.
@@ -58,6 +68,7 @@ export class TokenIntrospectionController {
       this.security,
       bearerOf(request),
       this.security.introspectionLimiter,
+      introspectedProduct((request.query as Record<string, unknown> | undefined)?.grants),
     );
     if (outcome.kind === 'limited') {
       response
@@ -86,6 +97,8 @@ export type IntrospectionAnswer =
       readonly tid: string;
       readonly sid: string;
       readonly exp: number;
+      /** Present only when asked for, and only for a product the token is for (ADR-0009). */
+      readonly grants?: readonly string[];
     }
   | { readonly active: false };
 
@@ -133,9 +146,11 @@ const INACTIVE: IntrospectionOutcome = { kind: 'answered', answer: { active: fal
  * logout to the caller, and folding it into `active: true` would make it a bypass.
  */
 export const introspectAccessToken = async (
-  security: Pick<SecurityStack, 'tokens' | 'sessions' | 'directory'>,
+  security: Pick<SecurityStack, 'tokens' | 'sessions' | 'directory'> &
+    Partial<Pick<SecurityStack, 'productGrants'>>,
   accessToken: string | undefined,
   limiter?: Pick<RateLimiter, 'check'>,
+  product?: IntrospectedProduct,
 ): Promise<IntrospectionOutcome> => {
   if (accessToken === undefined) return INACTIVE;
   let resolved;
@@ -157,11 +172,26 @@ export const introspectAccessToken = async (
     if (!decision.allowed)
       return { kind: 'limited', retryAfterSeconds: decision.retryAfterSeconds };
   }
-  return {
-    kind: 'answered',
-    answer: { active: true, sub: userId, tid: tenantId, sid: sessionId, exp: claims.exp },
-  };
+  const answer = { active: true, sub: userId, tid: tenantId, sid: sessionId, exp: claims.exp };
+  if (product === undefined || !audienceIncludes(claims.aud, product.audience)) {
+    return { kind: 'answered', answer };
+  }
+  // A product that asked for its grants and cannot be told them must refuse, not proceed with
+  // none: an outage would otherwise look like everybody's roles being removed at once.
+  if (security.productGrants === undefined) return { kind: 'unavailable' };
+  try {
+    const grants = await security.productGrants.forProduct(tenantId, userId, product);
+    return { kind: 'answered', answer: { ...answer, grants } };
+  } catch {
+    return { kind: 'unavailable' };
+  }
 };
+
+/** `aud` as RFC 7519 allows it: one string, or a list. Compared exactly, never as a substring. */
+const audienceIncludes = (aud: unknown, audience: string): boolean =>
+  typeof aud === 'string'
+    ? aud === audience
+    : Array.isArray(aud) && aud.some((entry) => entry === audience);
 
 /** `Authorization: Bearer <token>`, case-insensitive scheme, exactly one value. Anything else is none. */
 const bearerOf = (request: Request): string | undefined => {

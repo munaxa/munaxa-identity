@@ -87,7 +87,7 @@ const STAGING_OPERATOR = [
 
 describe('the staging role', () => {
   it('is composed of exactly the grants the seed script provisions', () => {
-    expect(STAGING_OPERATOR.length).toBe(45);
+    expect(STAGING_OPERATOR.length).toBe(47);
     expect(seeded('work-staging-operator').grants).toEqual([...STAGING_OPERATOR].sort());
   });
 
@@ -112,7 +112,7 @@ describe('the ceiling this imposes on role design', () => {
   it('refuses a role holding every Work permission, three times over', () => {
     const bytes = cookieBytes(CATALOGUE);
 
-    expect(CATALOGUE.length).toBe(285);
+    expect(CATALOGUE.length).toBe(287);
     expect(bytes).toBeGreaterThan(BROWSER_LIMIT);
   });
 

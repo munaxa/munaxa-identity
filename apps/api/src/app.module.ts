@@ -28,6 +28,8 @@ import { OidcAccountsService } from './oidc/oidc-accounts.service.js';
 import { OidcOrganisationsService } from './oidc/oidc-organisations.service.js';
 import { OidcProviderService } from './oidc/oidc-provider.service.js';
 import { SsoController } from './sso/sso.controller.js';
+import { OrganisationRolesController } from './organisation/organisation-roles.controller.js';
+import { OrganisationRolesService } from './organisation/organisation-roles.service.js';
 import { SsoService } from './sso/sso.service.js';
 import { ENVIRONMENT, LOGGER, SECURITY_STACK } from './tokens.js';
 
@@ -49,6 +51,7 @@ import { ENVIRONMENT, LOGGER, SECURITY_STACK } from './tokens.js';
     PasswordChangeController,
     SsoController,
     OidcProviderController,
+    OrganisationRolesController,
   ],
   providers: [
     PrismaService,
@@ -59,6 +62,7 @@ import { ENVIRONMENT, LOGGER, SECURITY_STACK } from './tokens.js';
     OidcProviderService,
     OidcAccountsService,
     OidcOrganisationsService,
+    OrganisationRolesService,
     EdgeMiddleware,
     RequestLogMiddleware,
     { provide: ENVIRONMENT, useFactory: (): IdentityEnvironment => loadEnvironment() },

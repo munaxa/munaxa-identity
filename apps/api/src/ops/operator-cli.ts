@@ -19,6 +19,7 @@ import {
   ssoConnectionList,
   ssoConnectionSetEnabled,
 } from './sso-operator.js';
+import { roleRemove } from './role-operator.js';
 
 /**
  * `node dist/ops/operator-cli.js <command> [--organisation key] [--account id] [--reference ref] [--apply]`
@@ -32,6 +33,7 @@ import {
  *   sessions-revoke-unsatisfied  end pre-enforcement sessions of covered accounts       --reference
  *   mfa-reencrypt                re-seal TOTP secrets under the primary MFA key          --reference
  *   role-assign                  give an account a defined, non-privileged role  --account-id --role
+ *   role-remove                  take a role away (any role); no restart needed   --account-id --role
  *
  * Company sign-in (`sso-operator.ts`, `docs/runbooks/sso.md`):
  *
@@ -49,7 +51,7 @@ import {
  */
 
 const USAGE =
-  'usage: operator-cli <mfa-reset|account-disable|account-email-verified|sessions-revoke-unsatisfied|mfa-reencrypt|role-assign|' +
+  'usage: operator-cli <mfa-reset|account-disable|account-email-verified|sessions-revoke-unsatisfied|mfa-reencrypt|role-assign|role-remove|' +
   'sso-connection-add|sso-connection-enable|sso-connection-disable|sso-connection-list|' +
   'sso-account-create|sso-account-convert> ' +
   '--organisation <key> [--account-id <id> | --account <identifier>] [--reference <ticket>] [--apply]';
@@ -127,6 +129,15 @@ export const runCommand = async (deps: OperatorDeps, argv: readonly string[]): P
         apply,
       });
       return;
+    case 'role-remove':
+      await roleRemove(deps, {
+        organisation: options.organisation,
+        accountId: options['account-id'],
+        role: options.role,
+        reference: options.reference,
+        apply,
+      });
+      return;
     case 'sessions-revoke-unsatisfied':
       await revokeUnsatisfiedSessions(deps, {
         organisation: options.organisation,
@@ -198,7 +209,7 @@ const main = async (): Promise<void> => {
   const security = await buildSecurityStack(environment, prisma);
   try {
     await runCommand(
-      { security, prisma, out: (line) => process.stdout.write(`${line}\n`) },
+      { security, prisma, environment, out: (line) => process.stdout.write(`${line}\n`) },
       process.argv.slice(2),
     );
   } finally {

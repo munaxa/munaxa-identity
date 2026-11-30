@@ -109,6 +109,20 @@ export class MfaController {
       );
       if (!outcome.ok) {
         if (outcome.refusal !== 'invalid') clearChallengeCookie(response);
+        if (outcome.refusal === 'session-too-large') {
+          this.logger.error(
+            { event: 'auth.session_too_large', correlationId: context.correlationId },
+            'sign-in refused after the second factor: the session cookie would exceed the browser limit',
+          );
+          if (form !== undefined) {
+            // The sign-in page carries the explanation; the factor page has nothing left to ask.
+            response.redirect(
+              303,
+              `/api/auth/login?lang=${lang(body)}&error=too-large&returnTo=${encodeURIComponent(form)}`,
+            );
+            return;
+          }
+        }
         if (form !== undefined) {
           response.redirect(
             303,
@@ -344,6 +358,7 @@ const STATUS: Record<MfaRefusal, [number, string]> = {
   'not-enrolled': [409, 'AUTH_MFA_NOT_ENROLLED'],
   'already-enrolled': [409, 'AUTH_MFA_ALREADY_ENROLLED'],
   'required-by-policy': [403, 'AUTH_MFA_REQUIRED_BY_POLICY'],
+  'session-too-large': [403, 'AUTH_SESSION_TOO_LARGE'],
   unavailable: [503, 'AUTH_UNAVAILABLE'],
 };
 

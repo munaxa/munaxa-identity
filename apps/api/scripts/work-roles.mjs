@@ -8,6 +8,7 @@
  *
  *   node apps/api/scripts/work-roles.mjs                      # every role, as JSON
  *   node apps/api/scripts/work-roles.mjs --testing-personas   # the eight Testing personas only
+ *   node apps/api/scripts/work-roles.mjs --production         # the production roles only
  *
  * Every grant is read from `artifacts/work-permissions.json`, which Munaxa Work generated. The
  * definitions name *groups* — a module, a module's reads, a module without its decisions — and the
@@ -57,6 +58,7 @@ export const OTHER_DECISIONS = [
   'work:attendance:approve',
   'work:attendance:correct:approve',
   'work:leave:approve',
+  'work:leave:approve-team',
   'work:letter:approve',
   'work:organization:establishment:approve',
   'work:recruitment:offer:approve',
@@ -71,6 +73,8 @@ export const DECISIONS = [...PAYROLL_DECISIONS, ...CAREER_DECISIONS, ...OTHER_DE
 
 /** The prefix that marks a role as provisioned for the Testing environment and nowhere else. */
 export const TESTING_PERSONA_PREFIX = 'work-testing-';
+/** The staging roles' keys; seeded only outside production, like the personas (review M-2). */
+export const STAGING_ROLE_PREFIX = 'work-staging-';
 
 /** The environments a Testing persona may be provisioned in, as `--environment` names them. */
 export const NON_PRODUCTION_ENVIRONMENTS = ['testing', 'staging', 'development', 'ci'];
@@ -227,13 +231,17 @@ export const workRoles = (catalogue = workCatalogue()) => {
         'TESTING ONLY. People records (including sensitive fields and identifiers), employment ' +
         'records and contracts, and employee relations cases. Decides career matters for the ' +
         'organisation (confirms successors, decides mobility recommendations) that the manager ' +
-        'persona nominates and recommends, and prepares none of them.',
+        'persona nominates and recommends, and prepares none of them. Approves leave across the ' +
+        'organisation, which the time and leave officer prepares.',
       grants: [
         ...module_('people'),
         ...module_('employment'),
         ...module_('relations'),
         ...CAREER_DECISIONS,
         ...named('work:career:mobility:read', 'work:career:succession:read'),
+        // Tenant-wide leave approval, moved here from the manager persona when that became
+        // team-scoped (H-4). This persona prepares no leave, so nobody decides what they raised.
+        ...named('work:leave:approve'),
       ],
     }),
     role({
@@ -302,18 +310,20 @@ export const workRoles = (catalogue = workCatalogue()) => {
       key: 'work-testing-manager',
       name: 'Munaxa Work - Testing only - approver and manager',
       description:
-        'TESTING ONLY. Decides what the other personas prepare (attendance, leave, letters, ' +
-        'establishment, requisitions, offers, workflow approvals), and runs performance and ' +
+        'TESTING ONLY. Decides what the other personas prepare (attendance, leave for their own ' +
+        'team, letters, establishment, requisitions, offers, workflow approvals), and runs performance and ' +
         'career for a team: nominates successors and recommends moves, which the HR records ' +
         'officer persona confirms or decides. Holds no payroll, compensation or career decision.',
       grants: [
-        ...OTHER_DECISIONS,
+        // Leave is decided for the manager's own team only (H-4): the team grants, never the
+        // tenant-wide `leave.read` / `leave.approve`, which sit with the HR records officer.
+        ...OTHER_DECISIONS.filter((grant) => grant !== 'work:leave:approve'),
         ...module_('performance'),
         ...prepares('career'),
         ...named(
           'work:workflow:instance:read',
           'work:attendance:read',
-          'work:leave:read',
+          'work:leave:read-team',
           'work:people:person:read',
         ),
       ],
@@ -340,18 +350,224 @@ export const workRoles = (catalogue = workCatalogue()) => {
     }),
   ];
 
-  for (const { key, grants } of [...staging, ...testing]) {
+  /**
+   * The production roles (C-3): what a customer's people are actually given.
+   *
+   * Designed for jobs rather than for reaching screens, and for a server-side grant transport: the
+   * access token no longer carries Work grants (ADR-0009 in this repository, MW-012), so a role is
+   * sized by what the job needs, not by a cookie. Each role holds the cross-module reads its job
+   * cannot be done without (an HR officer places staff in departments, so reads the organisation),
+   * names every grant (no wildcard), and keeps the payroll and compensation decisions apart from
+   * their preparation. People combine roles: a manager who is also an employee holds both
+   * `work-manager` and `work-employee`.
+   *
+   * `work-org-admin`, `work-hr-admin`, `work-hr-officer`, `work-payroll-admin` and
+   * `work-payroll-approver` reach national identifiers, pay, payroll, documents or member
+   * administration, which Work refuses without a second factor (H-5); they are Identity's default
+   * `MFA_PRIVILEGED_ROLES` (`packages/config/src/work-roles.ts`), so sign-in asks for the factor.
+   */
+  const leaveTenantWide = module_('leave').filter(
+    (grant) => !grant.endsWith('-team') && !grant.endsWith('-own'),
+  );
+  const production = [
+    role({
+      key: 'work-org-admin',
+      name: 'Munaxa Work - organisation administrator',
+      description:
+        'Runs the company in Munaxa Work: organisation structure and settings, who may sign in ' +
+        '(members, invitations, portals, delegations, employment links), which Work roles each ' +
+        'member holds, and workflow configuration. Reads people and employments to link members to ' +
+        'them. Holds no HR, leave or payroll work. Requires two-step verification.',
+      grants: [
+        ...module_('organization'),
+        ...module_('identity'),
+        ...prepares('workflow'),
+        ...named(
+          'work:workflow:instance:read',
+          'work:people:person:read',
+          'work:employment:employment:read',
+          'work:employment:assignment:read',
+        ),
+      ],
+    }),
+    role({
+      key: 'work-hr-admin',
+      name: 'Munaxa Work - HR administrator',
+      description:
+        'Owns the HR records: people (including identifiers), employments and contracts, ' +
+        'employee relations, documents, letters, onboarding, recruitment, leave and attendance ' +
+        'administration and approval, learning, assets and career decisions. Reads the ' +
+        'organisation, compensation and performance. Holds no payroll grant. Requires two-step ' +
+        'verification.',
+      grants: [
+        ...module_('people'),
+        ...module_('employment'),
+        ...module_('relations'),
+        ...module_('document'),
+        ...module_('letter'),
+        ...module_('onboarding'),
+        ...module_('recruitment'),
+        ...leaveTenantWide,
+        ...module_('attendance').filter((grant) => !grant.endsWith('-own')),
+        ...module_('learning'),
+        ...module_('assets'),
+        ...reads('organization'),
+        ...reads('career'),
+        ...reads('performance'),
+        ...CAREER_DECISIONS,
+        ...named(
+          'work:compensation:read',
+          'work:identity:membership:read',
+          'work:identity:employment-link:read',
+          'work:identity:employment-link:manage',
+          'work:workflow:instance:read',
+          'work:workflow:approval:read-own',
+          'work:workflow:approval:decide',
+          'work:performance:review:read-all',
+        ),
+      ],
+    }),
+    role({
+      key: 'work-hr-officer',
+      name: 'Munaxa Work - HR officer',
+      description:
+        'Keeps the HR records day to day: people (including identifiers), employments, contracts ' +
+        'and placements, documents, letters, onboarding tasks, and raising leave and attendance ' +
+        'records. Reads the organisation structure so staff can be placed in departments and ' +
+        'positions. Cannot import, export, merge or end employments, and approves nothing. ' +
+        'Requires two-step verification.',
+      grants: [
+        ...module_('people').filter(
+          (grant) =>
+            !['work:people:export', 'work:people:import', 'work:people:person:merge'].includes(
+              grant,
+            ),
+        ),
+        ...prepares('employment').filter(
+          (grant) =>
+            ![
+              'work:employment:export',
+              'work:employment:import',
+              'work:employment:employment:end',
+            ].includes(grant),
+        ),
+        ...prepares('leave').filter((grant) => leaveTenantWide.includes(grant)),
+        ...prepares('attendance').filter((grant) => !grant.endsWith('-own')),
+        ...prepares('onboarding'),
+        ...prepares('letter').filter((grant) => grant !== 'work:letter:include-salary'),
+        ...reads('organization'),
+        ...named(
+          'work:document:read',
+          'work:document:manage',
+          'work:document:download',
+          'work:document:type:read',
+          'work:document:verify',
+          'work:identity:membership:read',
+          'work:identity:employment-link:read',
+        ),
+      ].filter((grant) => !/:(export|import)$/.test(grant)),
+    }),
+    role({
+      key: 'work-payroll-admin',
+      name: 'Munaxa Work - payroll administrator',
+      description:
+        'Prepares pay: payroll configuration, calculation, adjustments and accounting output, and ' +
+        'compensation administration, with the people, employment, organisation, leave and ' +
+        'attendance reads that pay is calculated from. Cannot approve, finalize, release payment ' +
+        'for or reverse a payroll, or approve a compensation change. Requires two-step ' +
+        'verification.',
+      grants: [
+        ...prepares('payroll'),
+        ...prepares('compensation'),
+        ...named(
+          'work:people:person:read',
+          'work:employment:employment:read',
+          'work:employment:contract:read',
+          'work:employment:assignment:read',
+          'work:organization:legal-entity:read',
+          'work:organization:cost-center:read',
+          'work:organization:unit:read',
+          'work:attendance:read',
+          'work:leave:balance:read',
+        ),
+      ],
+    }),
+    role({
+      key: 'work-payroll-approver',
+      name: 'Munaxa Work - payroll approver',
+      description:
+        'Approves, finalizes, releases payment for and reverses payroll runs, and approves ' +
+        'compensation changes, with the reads those decisions need. Prepares nothing. Requires ' +
+        'two-step verification.',
+      grants: [
+        ...PAYROLL_DECISIONS,
+        ...named(
+          'work:payroll:read',
+          'work:payroll:read-result',
+          'work:compensation:read',
+          'work:people:person:read',
+          'work:employment:employment:read',
+        ),
+      ],
+    }),
+    role({
+      key: 'work-manager',
+      name: 'Munaxa Work - manager',
+      description:
+        'For a line manager, over their own team only: reads and approves the team’s leave, reads ' +
+        'the team’s performance reviews, goals, feedback, learning assignments and career plans, ' +
+        'gives feedback, and decides approvals addressed to them. No organisation-wide read. ' +
+        'Combine with work-employee for the manager’s own records.',
+      grants: named(
+        'work:leave:read-team',
+        'work:leave:approve-team',
+        'work:performance:review:read-team',
+        'work:performance:goal:read-team',
+        'work:performance:feedback:read-team',
+        'work:performance:feedback:give',
+        'work:learning:assignment:read-team',
+        'work:career:plan:read-team',
+        'work:workflow:approval:read-own',
+        'work:workflow:approval:decide',
+      ),
+    }),
+    role({
+      key: 'work-employee',
+      name: 'Munaxa Work - employee',
+      description:
+        'Self-service over the person’s own records only: their leave, attendance, payslips, ' +
+        'compensation, documents, learning, career and performance, their own requests, and their ' +
+        'profile and preferences. No grant over anybody else.',
+      grants: [
+        ...own(),
+        ...named(
+          'work:identity:invitation:accept',
+          'work:identity:profile:read',
+          'work:identity:preference:read',
+          'work:identity:preference:manage',
+          'work:attendance:correct:request',
+          'work:performance:feedback:give',
+        ),
+      ],
+    }),
+  ];
+
+  for (const { key, grants } of [...staging, ...testing, ...production]) {
     for (const grant of grants) {
       if (!declared.has(grant))
         throw new Error(`Role ${key} names ${grant}, which Work does not declare.`);
     }
   }
 
-  return { staging, testing };
+  return { staging, testing, production };
 };
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const { staging, testing } = workRoles();
-  const roles = process.argv.includes('--testing-personas') ? testing : [...staging, ...testing];
+  const { staging, testing, production } = workRoles();
+  const roles = process.argv.includes('--testing-personas')
+    ? testing
+    : process.argv.includes('--production')
+      ? production
+      : [...staging, ...testing, ...production];
   process.stdout.write(`${JSON.stringify(roles, null, 2)}\n`);
 }

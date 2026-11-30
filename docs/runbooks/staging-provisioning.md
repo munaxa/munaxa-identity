@@ -169,9 +169,11 @@ deployment ends up on the account with the most reach.
 
 ```bash
 # 15 — the Work roles, from Work's own generated catalogue. Refuses a wildcard, a scope, or any
-#      grant Work does not declare.
+#      grant Work does not declare. The staging roles only with --staging-roles, which is refused
+#      unless the environment is named and IDENTITY_BASE_URL is a non-production host.
 DIRECT_DATABASE_URL="postgresql://identity_mig:…@…/identity" \
-  pnpm db:seed-work-roles --organisation acme
+IDENTITY_BASE_URL=https://id.staging.example \
+  pnpm db:seed-work-roles --organisation acme --staging-roles --environment staging
 
 # 16 — the assignment. Unscoped, always: a Platform scope suffixes every permission in the role,
 #      producing strings Work drops as undeclared — a silent, total denial.

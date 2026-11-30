@@ -9,6 +9,10 @@
  *
  * It also refuses the two grant shapes Work will not accept, so a role that cannot work is caught
  * before it is provisioned rather than after somebody signs in with it.
+ *
+ * And it checks `artifacts/work-mfa-sensitive-permissions.json` (Work's MFA-sensitive grants) names
+ * only declared grants, so the list `WORK_PRIVILEGED_ROLES` is checked against cannot go stale
+ * against the catalogue it came with.
  */
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -17,6 +21,9 @@ import { dirname, resolve } from 'node:path';
 const here = dirname(fileURLToPath(import.meta.url));
 const catalogue = JSON.parse(
   readFileSync(resolve(here, '../../../artifacts/work-permissions.json'), 'utf8'),
+);
+const sensitive = JSON.parse(
+  readFileSync(resolve(here, '../../../artifacts/work-mfa-sensitive-permissions.json'), 'utf8'),
 );
 const sources = ['seed-work-roles.mjs', 'work-roles.mjs'].map((file) => [
   file,
@@ -38,6 +45,15 @@ for (const grant of catalogue) {
   }
 }
 
+if (!Array.isArray(sensitive) || sensitive.length === 0)
+  problems.push('The Work MFA-sensitive list is empty or not a list.');
+for (const grant of Array.isArray(sensitive) ? sensitive : []) {
+  if (!declared.has(grant))
+    problems.push(
+      `The MFA-sensitive list names ${JSON.stringify(grant)}, which Work does not declare.`,
+    );
+}
+
 // Every literal `work:…` string written in the role definitions must be a declared grant. Roles are
 // composed mostly from module filters, and the few literals (the decisions, and the reads a
 // persona needs beside its own module) are exactly where drift becomes possible.
@@ -52,9 +68,11 @@ if (problems.length > 0) {
   process.stderr.write(
     `Work permission catalogue drift:\n  - ${problems.join('\n  - ')}\n\n` +
       'Refresh artifacts/work-permissions.json from munaxa-work:\n' +
-      '  node scripts/emit-permission-catalogue.mjs > ../munaxa-identity/artifacts/work-permissions.json\n',
+      '  pnpm catalogue:refresh --from <a munaxa-work checkout>\n',
   );
   process.exit(1);
 }
 
-process.stdout.write(`Work permission catalogue: ${catalogue.length} grants, no drift.\n`);
+process.stdout.write(
+  `Work permission catalogue: ${catalogue.length} grants (${sensitive.length} MFA-sensitive), no drift.\n`,
+);

@@ -1,0 +1,488 @@
+import { Inject, Injectable } from '@nestjs/common';
+import { anonymousAuditEvent } from '@munaxa/audit';
+import type { RoleDefinition } from '@munaxa/interfaces';
+import {
+  isIdentifierLike,
+  toCorrelationId,
+  type SessionId,
+  type TenantId,
+  type UserId,
+} from '@munaxa/types';
+import type { IdentityEnvironment } from '@identity/config';
+
+import { ENVIRONMENT, SECURITY_STACK } from '../tokens.js';
+import type { SecurityStack } from '../platform/security.js';
+import { PrismaService } from '../persistence/prisma.service.js';
+import { resolvePrincipal } from '../auth/principal.js';
+import { accountSessionFits } from '../auth/session-size.js';
+
+import { breaksSegregationOfDuties, grantsOfRoles } from './role-administration-policy.js';
+
+/**
+ * A product's roles, administered by the organisation's own administrator (ADR-0009, Work C-3,
+ * L-2).
+ *
+ * Until this, a role was given by an operator with SQL or a one-off task and took effect after an
+ * Identity restart. Here an organisation's administrator lists the product's roles and gives or
+ * takes them away, in their own organisation and nowhere else, and the change reaches the product
+ * on its next session check (Work: within 5 s), because the product's grants are answered by
+ * introspection rather than frozen into a token.
+ *
+ * **The caller** is a person, never a product: the bearer of a live Identity access token (sent by
+ * the product's API on their behalf, `Authorization: Bearer`; the cookie is never read here, so a
+ * browser cannot be ridden cross-site into it). The token must be for the product (`aud`), its
+ * account must hold the product's administration grant *now* (resolved fresh, not from the token),
+ * and the session must have passed a second factor, **whatever `MFA_POLICY` says** (security
+ * review H-1): a product that withholds its sensitive permissions without a second factor cannot be
+ * administered on a password here. The controller also requires the product's own credential
+ * where one is configured (M-4).
+ *
+ * **What no administrator may do** (M-3): give themselves a role they do not hold, give one person
+ * both sides of a pay decision, or give a privileged role on a sign-in older than the step-up
+ * window (`POST /api/auth/reauthenticate`). Nor may any removal, by anybody, leave the
+ * organisation without an administrator (L-2).
+ *
+ * **Every change is one transaction** (M-5), serialised per organisation by an advisory lock:
+ * re-read under the lock, write, measure the next session's cookie against the written state, and
+ * write the chained audit record. If any of it fails, nothing of it happened; an audit record that
+ * cannot be written refuses the change rather than letting it through unrecorded. Refusals are
+ * audited too, after the fact and best effort, and a failure to record one is logged loudly.
+ *
+ * **The scope** is the token's organisation. Every account and role is looked up inside it, under
+ * row-level security, so another organisation's account id is simply "no such account".
+ *
+ * **Which roles.** Only those whose key carries the product's prefix (`work-`): an organisation
+ * administrator for Work can never hand out a Control role, or any role that is not Work's.
+ */
+export interface AdministeredProduct {
+  readonly key: string;
+  /** The `aud` the product verifies with. The caller's token must carry it. */
+  readonly audience: string;
+  /** Only roles whose key starts with this are listed, given or removed. */
+  readonly rolePrefix: string;
+  /** The grant, in the product's own namespace, that makes somebody its administrator. */
+  readonly administrationGrant: string;
+}
+
+export const ADMINISTERED_PRODUCTS: readonly AdministeredProduct[] = [
+  {
+    key: 'work',
+    audience: 'munaxa-work',
+    rolePrefix: 'work-',
+    administrationGrant: 'work:identity:membership:manage',
+  },
+];
+
+export type RolesRefusal =
+  | 'unauthenticated'
+  | 'forbidden'
+  | 'mfa-required'
+  | 'unknown-product'
+  | 'invalid-request'
+  | 'account-not-found'
+  | 'account-disabled'
+  | 'role-not-found'
+  | 'session-too-large'
+  | 'last-administrator'
+  | 'self-assignment'
+  | 'segregation-of-duties'
+  | 'reauthentication-required'
+  | 'rate-limited';
+
+export type RolesOutcome<T> =
+  { readonly ok: true; readonly value: T } | { readonly ok: false; readonly refusal: RolesRefusal };
+
+export interface Administrator {
+  readonly tenantId: TenantId;
+  readonly userId: UserId;
+  readonly sessionId: SessionId;
+  /** When the session began; a fresh sign-in counts as a step-up for the window. */
+  readonly sessionCreatedAt: number;
+  readonly product: AdministeredProduct;
+  readonly correlationId: string;
+}
+
+export interface ProductRole {
+  readonly key: string;
+  readonly name: string;
+  readonly description: string | null;
+  /** Whether holding it makes an account need a second factor (`MFA_PRIVILEGED_ROLES`). */
+  readonly requiresMfa: boolean;
+}
+
+export interface MemberRoles {
+  readonly accountId: string;
+  /** The sign-in identifier (an email address), so an administrator can tell people apart. */
+  readonly identifier: string;
+  readonly status: string;
+  readonly roles: readonly { readonly key: string; readonly assignedAt: string }[];
+}
+
+export interface RoleChange {
+  readonly accountId: string;
+  readonly role: string;
+  /** False when the account already held (or already did not hold) the role. */
+  readonly changed: boolean;
+}
+
+const refuse = <T>(refusal: RolesRefusal): RolesOutcome<T> => ({ ok: false, refusal });
+const ok = <T>(value: T): RolesOutcome<T> => ({ ok: true, value });
+
+/** An account id is opaque text Identity minted; a role key is the seed script's spelling. */
+const ACCOUNT_ID = /^[A-Za-z0-9_-]{1,64}$/;
+const ROLE_KEY = /^[a-z0-9][a-z0-9-]{0,63}$/;
+
+const audienceIncludes = (aud: unknown, audience: string): boolean =>
+  typeof aud === 'string'
+    ? aud === audience
+    : Array.isArray(aud) && aud.some((entry) => entry === audience);
+
+/** Thrown inside the transaction to roll it back with a refusal; never escapes the service. */
+class Refused extends Error {
+  public constructor(public readonly refusal: RolesRefusal) {
+    super(refusal);
+  }
+}
+
+interface Target {
+  readonly userId: UserId;
+  readonly status: string;
+  readonly role: RoleDefinition;
+  readonly held: readonly string[];
+  readonly definitions: readonly RoleDefinition[];
+}
+
+type Change = 'authz.role.assigned' | 'authz.role.revoked';
+
+@Injectable()
+export class OrganisationRolesService {
+  public constructor(
+    @Inject(SECURITY_STACK) private readonly security: SecurityStack,
+    @Inject(ENVIRONMENT) private readonly environment: IdentityEnvironment,
+    @Inject(PrismaService) private readonly prisma: PrismaService,
+  ) {}
+
+  /** Who is asking, and whether they administer this product in their organisation right now. */
+  public async administrator(
+    accessToken: string | undefined,
+    productKey: string,
+    correlationId: string,
+  ): Promise<RolesOutcome<Administrator>> {
+    const product = ADMINISTERED_PRODUCTS.find((candidate) => candidate.key === productKey);
+    if (product === undefined) return refuse('unknown-product');
+
+    const resolved = await resolvePrincipal(this.security, accessToken);
+    if (!resolved.ok) return refuse('unauthenticated');
+    const { tenantId, userId, sessionId, claims, session } = resolved.principal;
+    const correlation = isIdentifierLike(correlationId) ? correlationId : `corr-${sessionId}`;
+
+    // Per account, before anything else is read (L-1): every product's calls share one address at
+    // the edge, so the edge limit is sized for all of them and this one contains a single person.
+    const decision = await this.security.organisationLimiter.check({
+      method: 'PUT',
+      path: '/api/auth/organisation/',
+      tenantId,
+      userId,
+    });
+    if (!decision.allowed) return refuse('rate-limited');
+
+    if (!audienceIncludes(claims.aud, product.audience)) return refuse('forbidden');
+    const grants = await this.security.productGrants.current(tenantId, userId);
+    if (!grants.includes(product.administrationGrant)) {
+      await this.recordRefusal(tenantId, userId, correlation, product, 'forbidden');
+      return refuse('forbidden');
+    }
+    // Giving somebody access to payroll is at least as sensitive as reading it: a second factor,
+    // always (H-1). Tied to how sign-in is enforced, this was a bypass of the product's own rule.
+    if (!session.mfaSatisfied) {
+      await this.recordRefusal(tenantId, userId, correlation, product, 'mfa-required');
+      return refuse('mfa-required');
+    }
+
+    return ok({
+      tenantId,
+      userId,
+      sessionId,
+      sessionCreatedAt: session.createdAt,
+      product,
+      correlationId: correlation,
+    });
+  }
+
+  public async roles(admin: Administrator): Promise<readonly ProductRole[]> {
+    return (await this.productRoles(admin)).map((role) => ({
+      key: role.id,
+      name: role.name,
+      description: role.description ?? null,
+      requiresMfa: this.security.mfaPolicy.isPrivilegedRole(role.id),
+    }));
+  }
+
+  public async memberRoles(
+    admin: Administrator,
+    accountId: string,
+  ): Promise<RolesOutcome<MemberRoles>> {
+    if (!ACCOUNT_ID.test(accountId)) return refuse('invalid-request');
+    const account = await this.security.directory.findById(admin.tenantId, accountId as UserId);
+    if (account === undefined) return refuse('account-not-found');
+    const held = await this.security.roles.listAssignments(admin.tenantId, account.userId);
+    return ok({
+      accountId: account.userId,
+      identifier: account.identifier,
+      status: account.status,
+      roles: held
+        .filter(
+          (assignment) =>
+            assignment.scope === undefined &&
+            assignment.roleId.startsWith(admin.product.rolePrefix),
+        )
+        .map((assignment) => ({
+          key: assignment.roleId,
+          assignedAt: new Date(assignment.assignedAt).toISOString(),
+        }))
+        .sort((a, b) => a.key.localeCompare(b.key)),
+    });
+  }
+
+  /**
+   * Give a role. Refused when the account is not in the organisation or not active, when the role
+   * is not one of the product's, when it is the administrator's own account, when the member would
+   * then hold both sides of a pay decision, when a privileged role is given on a stale sign-in, and
+   * when the account's next session would no longer fit in a browser cookie (Work H-2): measured
+   * inside the transaction against the written state, with the real resolver and signer, and
+   * rolled back when it does not fit, so no other request ever sees the role.
+   */
+  public async assign(
+    admin: Administrator,
+    accountId: string,
+    roleKey: string,
+  ): Promise<RolesOutcome<RoleChange>> {
+    if (!ACCOUNT_ID.test(accountId) || !ROLE_KEY.test(roleKey)) return refuse('invalid-request');
+    return this.change(admin, 'authz.role.assigned', accountId, roleKey, async () => {
+      const target = await this.target(admin, accountId, roleKey);
+      if (!target.ok) return target;
+      const { userId, role, held, definitions } = target.value;
+      if (target.value.status !== 'active') return refuse('account-disabled');
+      if (held.includes(role.id)) return ok({ accountId: userId, role: role.id, changed: false });
+      if (userId === admin.userId) return refuse('self-assignment');
+      if (breaksSegregationOfDuties(grantsOfRoles(definitions, [...held, role.id]))) {
+        return refuse('segregation-of-duties');
+      }
+      if (this.security.mfaPolicy.isPrivilegedRole(role.id) && !(await this.steppedUp(admin))) {
+        return refuse('reauthentication-required');
+      }
+
+      await this.security.roles.assign({
+        tenantId: admin.tenantId,
+        userId,
+        roleId: role.id,
+        assignedAt: Date.now(),
+        assignedBy: admin.userId,
+      });
+      if (!(await this.fitsInCookie(admin.tenantId, userId)))
+        throw new Refused('session-too-large');
+      await this.record(admin, 'authz.role.assigned', userId, role.id);
+      return ok({ accountId: userId, role: role.id, changed: true });
+    });
+  }
+
+  /**
+   * Take a role away. No removal, by the administrator themselves or anybody else, may leave the
+   * organisation with nobody holding the product's administration grant: that would lock it out of
+   * its own administration with no way back except an operator. Counted under the organisation's
+   * lock, so two administrators removing each other at once cannot both succeed (L-2).
+   */
+  public async remove(
+    admin: Administrator,
+    accountId: string,
+    roleKey: string,
+  ): Promise<RolesOutcome<RoleChange>> {
+    if (!ACCOUNT_ID.test(accountId) || !ROLE_KEY.test(roleKey)) return refuse('invalid-request');
+    return this.change(admin, 'authz.role.revoked', accountId, roleKey, async () => {
+      const target = await this.target(admin, accountId, roleKey);
+      if (!target.ok) return target;
+      const { userId, role, held } = target.value;
+      if (!held.includes(role.id)) return ok({ accountId: userId, role: role.id, changed: false });
+      if (await this.lastAdministrator(admin, target.value)) return refuse('last-administrator');
+
+      await this.security.roles.revoke(admin.tenantId, userId, role.id);
+      await this.record(admin, 'authz.role.revoked', userId, role.id);
+      return ok({ accountId: userId, role: role.id, changed: true });
+    });
+  }
+
+  /**
+   * One change: locked, transactional, audited. A refusal from inside rolls back whatever was
+   * written and is then recorded; a dependency failure (the database, the signer, the audit
+   * write) rolls back too and reaches the controller as a 503.
+   */
+  private async change(
+    admin: Administrator,
+    name: Change,
+    accountId: string,
+    roleKey: string,
+    work: () => Promise<RolesOutcome<RoleChange>>,
+  ): Promise<RolesOutcome<RoleChange>> {
+    let outcome: RolesOutcome<RoleChange>;
+    try {
+      // A refusal decided before any write returns from here and commits nothing; one decided
+      // after a write (`session-too-large`) is thrown, so the write is rolled back with it.
+      outcome = await this.prisma.unitOfWork(admin.tenantId, async () => {
+        await this.lock(admin.tenantId);
+        // Under the lock, again: an administrator another one just removed administers no more.
+        const grants = await this.security.productGrants.current(admin.tenantId, admin.userId);
+        if (!grants.includes(admin.product.administrationGrant)) return refuse('forbidden');
+        return work();
+      });
+    } catch (error) {
+      if (!(error instanceof Refused)) throw error;
+      outcome = refuse(error.refusal);
+    }
+    if (!outcome.ok) {
+      await this.recordRefusal(
+        admin.tenantId,
+        admin.userId,
+        admin.correlationId,
+        admin.product,
+        outcome.refusal,
+        { change: name, account: accountId, role: roleKey },
+      );
+      return outcome;
+    }
+    // After the commit as well as inside it: a resolution cached by a concurrent read between the
+    // write and the commit would otherwise outlive the change.
+    if (outcome.value.changed) {
+      await this.security.resolver.invalidateUser(
+        admin.tenantId,
+        outcome.value.accountId as UserId,
+      );
+    }
+    return outcome;
+  }
+
+  /** Role administration in one organisation is serialised: the checks then see what they guard. */
+  private async lock(tenantId: TenantId): Promise<void> {
+    const key = `identity.role-administration:${tenantId}`;
+    await this.prisma.withTenant(
+      tenantId,
+      (tx) => tx.$executeRaw`select pg_advisory_xact_lock(hashtext(${key}))`,
+    );
+  }
+
+  private async productRoles(admin: Administrator): Promise<readonly RoleDefinition[]> {
+    return (await this.security.roles.listRoles(admin.tenantId)).filter((role) =>
+      role.id.startsWith(admin.product.rolePrefix),
+    );
+  }
+
+  private async target(
+    admin: Administrator,
+    accountId: string,
+    roleKey: string,
+  ): Promise<RolesOutcome<Target>> {
+    const account = await this.security.directory.findById(admin.tenantId, accountId as UserId);
+    if (account === undefined) return refuse('account-not-found');
+    const definitions = await this.security.roles.listRoles(admin.tenantId);
+    const role = definitions.find(
+      (candidate) => candidate.id === roleKey && candidate.id.startsWith(admin.product.rolePrefix),
+    );
+    if (role === undefined) return refuse('role-not-found');
+    const held = (await this.security.roles.listAssignments(admin.tenantId, account.userId))
+      .filter((assignment) => assignment.scope === undefined)
+      .map((assignment) => assignment.roleId);
+    return ok({ userId: account.userId, status: account.status, role, held, definitions });
+  }
+
+  /** Whether the administrator confirmed it is them within the step-up window (M-3). */
+  private steppedUp(admin: Administrator): Promise<boolean> {
+    return this.security.reauthentication.isRecent(
+      admin.tenantId,
+      admin.sessionId,
+      admin.sessionCreatedAt,
+    );
+  }
+
+  private fitsInCookie(tenantId: TenantId, userId: UserId): Promise<boolean> {
+    return accountSessionFits(this.security, this.environment, { tenantId, userId });
+  }
+
+  /**
+   * Whether removing this role from this account would leave no active account in the organisation
+   * holding the administration grant through any other role (L-2).
+   */
+  private async lastAdministrator(admin: Administrator, target: Target): Promise<boolean> {
+    const grant = admin.product.administrationGrant;
+    if (!target.role.permissions.includes(grant)) return false;
+    const administering = target.definitions
+      .filter((role) => role.permissions.includes(grant))
+      .map((role) => role.id);
+    const holders = await this.prisma.withTenant(admin.tenantId, (tx) =>
+      tx.identityRoleAssignment.findMany({
+        where: {
+          tenantId: admin.tenantId,
+          scope: '',
+          role: { key: { in: administering } },
+          account: { status: 'active' },
+          OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
+        },
+        select: { accountId: true, role: { select: { key: true } } },
+      }),
+    );
+    return !holders.some(
+      (holder) => holder.accountId !== target.userId || holder.role.key !== target.role.id,
+    );
+  }
+
+  /**
+   * The chained audit record of a role change, with the administrator who made it, in the change's
+   * own transaction: if it cannot be written, the change does not happen (M-5).
+   */
+  private async record(
+    admin: Administrator,
+    name: Change,
+    accountId: UserId,
+    role: string,
+  ): Promise<void> {
+    await this.security.audit.write(
+      anonymousAuditEvent(admin.tenantId, toCorrelationId(admin.correlationId), {
+        name,
+        outcome: 'success',
+        actor: { kind: 'user', id: admin.userId },
+        target: { type: 'account', id: accountId },
+        payload: { role, scope: null, product: admin.product.key, via: 'organisation-api' },
+      }),
+    );
+  }
+
+  /** A refused administration attempt, recorded after the fact. Never throws; logs if it fails. */
+  private async recordRefusal(
+    tenantId: TenantId,
+    userId: UserId,
+    correlationId: string,
+    product: AdministeredProduct,
+    refusal: RolesRefusal,
+    detail: Record<string, string> = {},
+  ): Promise<void> {
+    await this.security.audit
+      .write(
+        anonymousAuditEvent(tenantId, toCorrelationId(correlationId), {
+          name: 'authz.policy.denied',
+          outcome: 'denied',
+          actor: { kind: 'user', id: userId },
+          target: { type: 'product', id: product.key },
+          payload: { refusal, product: product.key, via: 'organisation-api', ...detail },
+        }),
+      )
+      .catch((error: unknown) => {
+        process.stderr.write(
+          `${JSON.stringify({
+            level: 'error',
+            event: 'organisation.roles_refusal_audit_failed',
+            refusal,
+            correlationId,
+            errorName: error instanceof Error ? error.name : 'unknown',
+          })}\n`,
+        );
+      });
+  }
+}

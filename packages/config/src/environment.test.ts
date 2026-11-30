@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 
 import { loadEnvironment, describeEnvironment } from './environment.js';
 import { isLoopbackHost, redactRedisUrl } from './redis-url.js';
+import { WORK_PRIVILEGED_ROLES } from './work-roles.js';
 
 /** A production cache URL of the approved shape: TLS, a generated password (never a real token). */
 const CACHE_PASSWORD = randomBytes(24).toString('base64url');
@@ -164,7 +165,47 @@ describe('production fails closed', () => {
   });
 
   it('accepts a complete production environment', () => {
-    expect(() => loadEnvironment({ ...production, REDIS_URL: CACHE_URL, ...MFA })).not.toThrow();
+    expect(() =>
+      loadEnvironment({
+        ...production,
+        REDIS_URL: CACHE_URL,
+        ...MFA,
+        IDENTITY_PRODUCT_CREDENTIAL_WORK: 'w'.repeat(40),
+      }),
+    ).not.toThrow();
+  });
+
+  it('binds the organisation role API to its product, or has it off (Work review M-4)', () => {
+    const base = { ...production, REDIS_URL: CACHE_URL, ...MFA };
+    expect(() => loadEnvironment(base)).toThrowError(
+      /IDENTITY_PRODUCT_CREDENTIAL_WORK: is required in production/,
+    );
+    expect(
+      loadEnvironment({ ...base, IDENTITY_ORGANISATION_API: 'disabled' }).IDENTITY_ORGANISATION_API,
+    ).toBe('disabled');
+    expect(() =>
+      loadEnvironment({ ...base, IDENTITY_PRODUCT_CREDENTIAL_WORK: 'short' }),
+    ).toThrowError(/at least 32 characters/);
+  });
+});
+
+describe('the organisation role API outside production', () => {
+  it('is on, with no product credential required, until one is configured', () => {
+    const env = loadEnvironment(complete);
+    expect([env.IDENTITY_ORGANISATION_API, env.IDENTITY_PRODUCT_CREDENTIAL_WORK]).toEqual([
+      'enabled',
+      '',
+    ]);
+  });
+
+  it('never shows the credential when the configuration is rendered', () => {
+    const credential = `cred-${randomBytes(24).toString('base64url')}`;
+    const described = JSON.stringify(
+      describeEnvironment(
+        loadEnvironment({ ...complete, IDENTITY_PRODUCT_CREDENTIAL_WORK: credential }),
+      ),
+    );
+    expect(described).not.toContain(credential);
   });
 });
 
@@ -287,9 +328,9 @@ describe('the MFA key ring', () => {
   });
 
   it('refuses a privileged policy that names no privileged role', () => {
-    expect(() => loadEnvironment({ ...complete, ...MFA, MFA_POLICY: 'privileged' })).toThrowError(
-      /MFA_PRIVILEGED_ROLES: must name at least one role/,
-    );
+    expect(() =>
+      loadEnvironment({ ...complete, ...MFA, MFA_POLICY: 'privileged', MFA_PRIVILEGED_ROLES: ',' }),
+    ).toThrowError(/MFA_PRIVILEGED_ROLES: must name at least one role/);
     const env = loadEnvironment({
       ...complete,
       ...MFA,
@@ -434,6 +475,7 @@ describe('REDIS_URL in production (shared cache over TLS, or the loopback sideca
     NODE_ENV: 'production',
     IDENTITY_BASE_URL: 'https://id.example',
     IDENTITY_PASSWORD_RESET: 'disabled',
+    IDENTITY_ORGANISATION_API: 'disabled',
     ...MFA,
   };
   const password = randomBytes(24).toString('base64url');
@@ -546,5 +588,26 @@ describe('REDIS_URL in production (shared cache over TLS, or the loopback sideca
     expect(redactRedisUrl(`redis://localhost:6379?password=${CACHE_PASSWORD}`)).toBe(
       'redis://localhost:6379',
     );
+  });
+});
+
+describe('Munaxa Work grant transport and privileged roles (MW-012, H-5)', () => {
+  it('leaves Work grants out of the token by default, and embeds them only when asked', () => {
+    expect(loadEnvironment(complete).IDENTITY_TOKEN_PRODUCT_GRANTS).toBe('omit');
+    expect(
+      loadEnvironment({ ...complete, IDENTITY_TOKEN_PRODUCT_GRANTS: 'embed' })
+        .IDENTITY_TOKEN_PRODUCT_GRANTS,
+    ).toBe('embed');
+    expect(() =>
+      loadEnvironment({ ...complete, IDENTITY_TOKEN_PRODUCT_GRANTS: 'sometimes' }),
+    ).toThrowError(/IDENTITY_TOKEN_PRODUCT_GRANTS/);
+  });
+
+  it('counts the Work administration roles as privileged unless told otherwise', () => {
+    const env = loadEnvironment({ ...complete, ...MFA, MFA_POLICY: 'privileged' });
+    expect(env.MFA_PRIVILEGED_ROLES).toEqual([...WORK_PRIVILEGED_ROLES]);
+    expect(env.MFA_PRIVILEGED_ROLES).toContain('work-hr-admin');
+    expect(env.MFA_PRIVILEGED_ROLES).not.toContain('work-employee');
+    expect(env.MFA_PRIVILEGED_ROLES).not.toContain('work-manager');
   });
 });

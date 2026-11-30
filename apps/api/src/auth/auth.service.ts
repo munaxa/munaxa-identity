@@ -8,6 +8,8 @@ import { ENVIRONMENT, SECURITY_STACK } from '../tokens.js';
 import { PrismaService } from '../persistence/prisma.service.js';
 import type { SecurityStack } from '../platform/security.js';
 import { resolvePrincipal, verifiedClaimsIgnoringExpiry } from './principal.js';
+import { tokenGrants } from './product-grants.js';
+import { SESSION_COOKIE_LIMIT_BYTES, sessionCookieBytes } from './session-size.js';
 
 /**
  * The authentication flow, end to end.
@@ -61,7 +63,15 @@ export type LoginFailure =
     }
   | { readonly kind: 'password-change-required' }
   | { readonly kind: 'rate-limited'; readonly retryAfterSeconds: number }
-  | { readonly kind: 'unknown-organisation' };
+  | { readonly kind: 'unknown-organisation' }
+  /**
+   * The password (and factor) were right, but the session cookie would be larger than a browser
+   * stores (Munaxa Work H-2). The session that was created for it has been revoked again. Refused
+   * rather than issued, because an oversized cookie is dropped by the browser in silence and the
+   * person is told only that they are not signed in. `accountId` is for the operator log, never
+   * for the response.
+   */
+  | { readonly kind: 'session-too-large'; readonly accountId: string; readonly bytes: number };
 
 export type LoginResult =
   | {
@@ -407,12 +417,29 @@ export class AuthService {
       subject: userId,
       tenantId,
       tokenVersion,
-      permissions: resolved.permissions,
+      // ADR-0009: a product that resolves its grants by introspection (Munaxa Work) does not have
+      // them in the token unless the deployment asks for the previous behaviour.
+      permissions: tokenGrants(
+        resolved.permissions,
+        this.environment.IDENTITY_TOKEN_PRODUCT_GRANTS,
+      ),
       ...(sessionId === undefined ? {} : { sessionId }),
       ...(factors === undefined
         ? {}
         : { authMethods: factors.authMethods, mfaSatisfied: factors.mfaSatisfied }),
     });
+
+    // Never hand a browser a cookie it will drop in silence. Checked before a refresh token is
+    // issued, so a refused sign-in leaves no lineage behind; the session row is revoked here.
+    const bytes = sessionCookieBytes(access.token, this.environment.SESSION_COOKIE_MAX_AGE);
+    if (bytes > SESSION_COOKIE_LIMIT_BYTES) {
+      if (sessionId !== undefined) {
+        await this.security.revocation
+          .revokeSession(tenantId, userId, sessionId, 'session-too-large')
+          .catch(() => false);
+      }
+      return { ok: false, failure: { kind: 'session-too-large', accountId: userId, bytes } };
+    }
 
     const refresh =
       existingRefresh ??

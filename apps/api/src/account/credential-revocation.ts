@@ -32,6 +32,13 @@ import type { RevocationAuditor } from './revocation-audit.js';
  * a stray promise would meet a closed transaction. Audit records are written
  * by the callers, after the revocation commits (see `revocation-audit.ts`).
  */
+/**
+ * Platform's revocation reasons, plus the one Identity alone gives (Work security review I-7):
+ * `session-too-large`, a sign-in refused because its token would not fit the browser's cookie. It
+ * was recorded as `admin-revoked`, which told an incident responder an administrator had acted.
+ */
+export type IdentityRevocationReason = SessionRevocationReason | 'session-too-large';
+
 export interface RevocationOutcome {
   /** Session rows moved from live to revoked by this call. */
   readonly sessions: number;
@@ -55,7 +62,7 @@ export class CredentialRevocation {
     tenantId: TenantId,
     userId: UserId,
     sessionId: SessionId,
-    reason: SessionRevocationReason,
+    reason: IdentityRevocationReason,
   ): Promise<boolean> {
     const at = new Date(this.clock());
     return this.prisma.withTenant(tenantId, async (tx) => {
