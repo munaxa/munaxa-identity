@@ -8,6 +8,7 @@ import type { SecurityStack } from '../platform/security.js';
 import { PrismaService } from '../persistence/prisma.service.js';
 import {
   AccountInvitations,
+  INVITE_INTERVAL_MS,
   displayNameOf,
   invitableAddress,
   localeOf,
@@ -366,22 +367,43 @@ export class OrganisationAccountsService {
    * 4. only then whether the address is in use elsewhere (`ACCOUNT_UNAVAILABLE`), whose link
    *    would be refused.
    *
-   * A refusal keeps the window closed, so asking again costs the same ten minutes.
+   * A refusal keeps the window closed, so asking again costs the same ten minutes, and is
+   * remembered for that window: an add or resend inside it answers the same refusal (L-C).
    */
   private async reinvite(admin: Administrator, email: string): Promise<RolesOutcome<Reinvite>> {
-    if (!(await this.invitations.claimSend(admin.tenantId, email))) return ok('recent');
+    const refusedKey = cacheKey(
+      'organisation',
+      'reinvite-refused',
+      sha256Hex(`${admin.tenantId}\n${email}`),
+    );
+    if (!(await this.invitations.claimSend(admin.tenantId, email))) {
+      // Inside the window after a refusal, the same refusal again, never `already-invited` and a
+      // role (Addendum 3, L-C). It tells this caller nothing they were not just told.
+      const last = await this.security.cache.get<RolesRefusal>(refusedKey);
+      return last === undefined || last === null ? ok('recent') : refuse(last);
+    }
+    await this.security.cache.delete(refusedKey);
+    const refused = await this.gateRefusal(admin, email);
+    if (refused === undefined) return ok('claimed');
+    await this.security.cache.set(refusedKey, refused, { ttl: INVITE_INTERVAL_MS });
+    return refuse(refused);
+  }
+
+  /** Steps 2 to 4 of `reinvite`, once the window is claimed: why no email may go out, if any. */
+  private async gateRefusal(
+    admin: Administrator,
+    email: string,
+  ): Promise<RolesRefusal | undefined> {
     const day = new Date().toISOString().slice(0, 10);
     const sent = await this.security.cache.increment(
       cacheKey('organisation', 'reinvites', `${sha256Hex(`${admin.tenantId}\n${email}`)}:${day}`),
       1,
       { ttl: 26 * 60 * 60 * 1_000 },
     );
-    if (sent > REINVITES_PER_ADDRESS_PER_DAY) return refuse('invited-recently');
-    if (!(await this.withinDailyAllowance(admin))) return refuse('new-account-limit');
-    if (await this.invitations.elsewhere(admin.tenantId, email)) {
-      return refuse('account-unavailable');
-    }
-    return ok('claimed');
+    if (sent > REINVITES_PER_ADDRESS_PER_DAY) return 'invited-recently';
+    if (!(await this.withinDailyAllowance(admin))) return 'new-account-limit';
+    if (await this.invitations.elsewhere(admin.tenantId, email)) return 'account-unavailable';
+    return undefined;
   }
 
   /**

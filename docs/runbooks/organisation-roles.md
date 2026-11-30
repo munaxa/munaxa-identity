@@ -160,7 +160,9 @@ about to go out, through one gate, in this order:
 4. whether the address is in use elsewhere (`409 ACCOUNT_UNAVAILABLE`).
 
 The gate runs before the role, so an address in use elsewhere is given no role here. A refusal
-keeps the window closed; a refused role or a failed send gives it back, so the retry can send.
+keeps the window closed and is remembered for it: an add or resend inside the same ten minutes
+answers that refusal again, with no role, never `already-invited` (Addendum 3, L-C). A refused role
+or a failed send gives the window back, so the retry can send.
 
 **Known cost (S2-12, follow-up).** The "elsewhere" check visits each other organisation in turn,
 under that organisation's row security, and stops at the first account in use; an add costs

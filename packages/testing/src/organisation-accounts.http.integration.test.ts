@@ -856,9 +856,18 @@ describe('review 02 addendum 2', () => {
     expect(await again.json()).toMatchObject({ code: 'ACCOUNT_UNAVAILABLE' });
     expect(await spent()).toBe(before + 1);
     expect(await rolesOf(accountId)).toEqual([]);
-    // The refusal keeps the window closed: asking again at once asks nothing.
+    // The refusal keeps the window closed: asking again at once asks nothing more, and answers
+    // the same refusal, never `already-invited` with the role (Addendum 3, L-C).
     const resend = await call('POST', `${ROUTES}/accounts/${accountId}/invitation`, admin.token);
-    expect(resend.status).toBe(429);
+    expect(resend.status).toBe(409);
+    expect(await resend.json()).toMatchObject({ code: 'ACCOUNT_UNAVAILABLE' });
+    const readd = await call('POST', `${ROUTES}/accounts`, admin.token, {
+      email,
+      role: 'work-employee',
+    });
+    expect(readd.status).toBe(409);
+    expect(await readd.json()).toMatchObject({ code: 'ACCOUNT_UNAVAILABLE' });
+    expect(await rolesOf(accountId)).toEqual([]);
     expect(await spent()).toBe(before + 1);
     await windowPassed(email);
     const resent = await call('POST', `${ROUTES}/accounts/${accountId}/invitation`, admin.token);
