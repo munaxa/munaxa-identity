@@ -166,7 +166,10 @@ export class OrganisationAccountsService {
     // One live link at a time: the earlier ones stop working now (Work security review 02, S2-8).
     await this.security.recovery.revokeOutstanding(admin.tenantId, account.value.id);
     const sent = await this.send(admin, email, account.value.locale);
-    if (!sent) return this.refused(admin, 'invitation-not-sent', 'resend', accountId);
+    if (!sent) {
+      await this.invitations.releaseSend(admin.tenantId, email.email);
+      return this.refused(admin, 'invitation-not-sent', 'resend', accountId);
+    }
     return ok({ accountId: account.value.id, result: 'reinvited' });
   }
 
@@ -346,7 +349,10 @@ export class OrganisationAccountsService {
     }
     if (!created) await this.security.recovery.revokeOutstanding(admin.tenantId, account.id);
     const sent = await this.send(admin, address, account.locale ?? locale);
-    if (!sent) return refuse('invitation-not-sent');
+    if (!sent) {
+      await this.invitations.releaseSend(admin.tenantId, address.email);
+      return refuse('invitation-not-sent');
+    }
     return ok(created ? 'invited' : 'reinvited');
   }
 

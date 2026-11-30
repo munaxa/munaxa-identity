@@ -1,6 +1,6 @@
 import { generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readdir, readFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -782,5 +782,38 @@ describe('review 02 addendum 1', () => {
     const answer = await call('POST', `${ROUTES}/accounts`, admin.token, { email: owner?.email });
     expect(answer.status).toBe(409);
     expect(await answer.json()).toMatchObject({ code: 'ACCOUNT_UNAVAILABLE' });
+  });
+
+  it('A1-6: a resend whose email did not leave can be retried at once, and then one link lives', async () => {
+    const admin = await holding('work-org-admin');
+    const email = `bounce-${run}@example.test`;
+    const { accountId } = (await (
+      await call('POST', `${ROUTES}/accounts`, admin.token, { email })
+    ).json()) as { accountId: string };
+    await windowPassed(email);
+    const away = `${outbox}-away`;
+    await rename(outbox, away);
+    await writeFile(outbox, 'not a directory');
+    let failed: Response;
+    try {
+      failed = await call('POST', `${ROUTES}/accounts/${accountId}/invitation`, admin.token);
+    } finally {
+      await rm(outbox);
+      await rename(away, outbox);
+    }
+    expect(failed.status).toBe(503);
+    expect(await failed.json()).toMatchObject({ code: 'INVITATION_NOT_SENT' });
+    const retried = await call('POST', `${ROUTES}/accounts/${accountId}/invitation`, admin.token);
+    expect(retried.status).toBe(200);
+    const links = (await invitationsTo(email)).map((mail) => linkIn(mail.body));
+    const states = await Promise.all(
+      links.map((link) =>
+        security.recovery.inspect({
+          organisation: org.key,
+          token: link.searchParams.get('token') ?? '',
+        }),
+      ),
+    );
+    expect(states.filter((state) => state === 'valid')).toHaveLength(1);
   });
 });

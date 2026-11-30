@@ -151,6 +151,17 @@ export class AccountInvitations {
     );
   }
 
+  /**
+   * Gives the window back after an email that did not leave (review 02 Addendum 1, A1-6): nothing
+   * reached the mailbox, and the earlier links are already dead, so the administrator may retry
+   * at once instead of leaving the person with no live link for ten minutes.
+   */
+  public async releaseSend(tenantId: TenantId, email: string): Promise<void> {
+    await this.security.cache.delete(
+      cacheKey('oidc', 'invite', sha256Hex(`${tenantId}\n${email}`)),
+    );
+  }
+
   public async find(tenantId: TenantId, email: string): Promise<ExistingAccount | undefined> {
     return this.findWhere(tenantId, { identifierNormalized: email });
   }
