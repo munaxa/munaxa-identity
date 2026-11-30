@@ -312,6 +312,40 @@ describe('the browser leg', () => {
     expect(page).toContain(`value="${org.key}"`);
   });
 
+  it('keeps the organisation a product named after a wrong password (Testing B-3)', async () => {
+    const someone = await person();
+    const returnTo = new URL(authorizeUrl()).pathname + new URL(authorizeUrl()).search;
+    const post = (fields: Record<string, string>): Promise<Response> =>
+      fetch(`${base}/api/auth/login`, {
+        method: 'POST',
+        redirect: 'manual',
+        headers: {
+          'content-type': 'application/x-www-form-urlencoded',
+          origin: 'http://localhost:3001',
+        },
+        body: new URLSearchParams({
+          identifier: someone.identifier,
+          password: 'not-the-password',
+          organisation: org.key,
+          returnTo,
+          ...fields,
+        }).toString(),
+      });
+
+    const fixed = await post({ organisation_fixed: '1' });
+    expect(fixed.status).toBe(303);
+    const location = fixed.headers.get('location')!;
+    expect(new URL(location, base).searchParams.get('organisation')).toBe(org.key);
+    const page = await (await fetch(`${base}${location}`)).text();
+    expect(page).toContain(`<input type="hidden" name="organisation" value="${org.key}">`);
+
+    // A typed organisation is not locked on the retry page: the person may have mistyped it.
+    const typed = await post({});
+    expect(new URL(typed.headers.get('location')!, base).searchParams.has('organisation')).toBe(
+      false,
+    );
+  });
+
   it('answers prompt=none without a session with login_required, at the client', async () => {
     const response = await authorize(authorizeUrl({ prompt: 'none', state: 'state-12345678' }));
     const location = new URL(response.headers.get('location')!);

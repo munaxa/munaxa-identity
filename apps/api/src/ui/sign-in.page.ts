@@ -157,7 +157,9 @@ const organisationField = (options: SignInPageOptions, copy: Copy): string => {
   if (options.organisation !== undefined) {
     // A product sent the person here for its own organisation (the school code they already
     // typed there): do not ask again (walkthrough L-3). Identity still checks it.
-    return `<input type="hidden" name="organisation" value="${escape(options.organisation)}">`;
+    // `organisation_fixed` lets a failed attempt come back to this same page, organisation still
+    // hidden, instead of an empty box the person fills with another organisation (Testing B-3).
+    return `<input type="hidden" name="organisation" value="${escape(options.organisation)}"><input type="hidden" name="organisation_fixed" value="1">`;
   }
   const remembered = options.rememberedOrganisation;
   return field(

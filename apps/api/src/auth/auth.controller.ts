@@ -159,11 +159,15 @@ export class AuthController {
         // address that does not exist.
         const language = typeof body.lang === 'string' && body.lang === 'ar' ? 'ar' : 'en';
         const product = signInProductOf(body.product);
+        // A product named the organisation (hidden on the page): keep it on the retry page, or the
+        // person is asked for one and may type another they belong to (Testing B-3). Only the
+        // validated key shape is carried, and Identity still checks it on the next attempt.
+        const fixed = fixedOrganisation(body);
         response.redirect(
           303,
-          `/api/auth/login?lang=${language}&error=${reasonCode(result.failure)}&returnTo=${encodeURIComponent(form)}${
-            product === undefined ? '' : `&product=${product}`
-          }`,
+          `/api/auth/login?lang=${language}&error=${reasonCode(result.failure)}${
+            fixed === undefined ? '' : `&organisation=${encodeURIComponent(fixed)}`
+          }&returnTo=${encodeURIComponent(form)}${product === undefined ? '' : `&product=${product}`}`,
         );
         return;
       }
@@ -291,6 +295,14 @@ const userAgent = (request: Request): string | undefined => {
 };
 
 /** The reasons the sign-in page can render. Everything credential-shaped is `invalid`. */
+const fixedOrganisation = (body: Record<string, unknown>): string | undefined => {
+  if (body.organisation_fixed !== '1') return undefined;
+  const organisation = body.organisation;
+  return typeof organisation === 'string' && ORGANISATION_KEY_SHAPE.test(organisation)
+    ? organisation
+    : undefined;
+};
+
 const reasonCode = (failure: LoginFailure): string => {
   switch (failure.kind) {
     case 'rate-limited':
