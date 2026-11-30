@@ -138,7 +138,8 @@ export class AuthController {
         // The password was right. No session exists yet: only a short-lived challenge cookie the
         // MFA routes can redeem.
         issueChallengeCookie(response, challenge.token, Math.ceil(challenge.ttlMs / 1_000));
-        rememberOrganisation(response, optional(body.organisation));
+        // Not remembered yet: a password alone does not mark this computer as this person's
+        // organisation's (Work security review 02, S2-14). The second factor's success does.
         response.setHeader('cache-control', 'no-store');
         if (form !== undefined) {
           const language = typeof body.lang === 'string' && body.lang === 'ar' ? 'ar' : 'en';

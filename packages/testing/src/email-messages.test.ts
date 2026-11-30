@@ -46,6 +46,34 @@ describe('the invitation', () => {
     expect(mail.html).toContain('&lt;script&gt;');
     expect(mail.subject).toBe('You have been invited to Munaxa');
   });
+  it('S2-1: names the inviting organisation, escaped, and falls back when the name is unusable', () => {
+    const named = invitationEmail({
+      locale: 'en',
+      link: LINK,
+      days: 3,
+      product: 'work',
+      organisationName: 'Nour <b>Logistics</b>',
+    });
+    expect(named.text).toContain('Nour <b>Logistics</b> has made a Munaxa Work account for you.');
+    expect(named.html).toContain('Nour &lt;b&gt;Logistics&lt;/b&gt;');
+    expect(named.html).not.toContain('<b>');
+    const ar = invitationEmail({ locale: 'ar', link: LINK, days: 3, organisationName: 'نور' });
+    expect(ar.text).toContain('أنشأت «نور» حسابًا لك');
+    const control = invitationEmail({
+      locale: 'en',
+      link: LINK,
+      days: 3,
+      organisationName: 'evil\u0000name',
+    });
+    expect(control.text).toContain('Your organisation has made');
+    const long = invitationEmail({
+      locale: 'en',
+      link: LINK,
+      days: 3,
+      organisationName: 'x'.repeat(121),
+    });
+    expect(long.text).toContain('Your organisation has made');
+  });
 });
 
 describe('the reset and password-changed notices', () => {

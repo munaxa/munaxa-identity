@@ -19,8 +19,10 @@ import { oneOf, string } from '@munaxa/config';
  *
  * - an `https` URL, which the app claims as a verified App Link / Universal Link (preferred: no
  *   other app can claim it);
- * - a private-use scheme in reverse-DNS form (`com.munaxa.work:/path`, RFC 8252 §7.1), which
- *   another app on the device could also register, and which PKCE is what protects;
+ * - outside production only, a private-use scheme in reverse-DNS form (`com.munaxa.work:/path`,
+ *   RFC 8252 §7.1). Another app on the device can register the same scheme and run its own PKCE
+ *   flow, and a code is issued without a prompt inside the re-authentication window, so production
+ *   takes claimed https links only (Work security review 02, S2-9);
  * - outside production only, `http://127.0.0.1:<port>/…` (loopback, RFC 8252 §7.3) for a
  *   developer's emulator.
  *
@@ -54,6 +56,7 @@ export const isNativeRedirectUri = (uri: string, production: boolean): boolean =
   if (url.protocol === 'http:') {
     return !production && url.hostname === '127.0.0.1' && url.href === uri;
   }
+  if (production) return false;
   const scheme = url.protocol.slice(0, -1);
   return REVERSE_DNS_SCHEME.test(scheme) && url.host === '' && url.pathname.startsWith('/');
 };
@@ -83,9 +86,9 @@ export const parseNativeClients = (
     const refused = redirectUris.filter((uri) => !isNativeRedirectUri(uri, production));
     if (refused.length > 0) {
       problems.push(
-        `IDENTITY_NATIVE_CLIENTS: ${id} has a redirect URI that is not https, a reverse-DNS private-use scheme${
-          production ? '' : ' or http://127.0.0.1'
-        } without a fragment or credentials.`,
+        production
+          ? `IDENTITY_NATIVE_CLIENTS: ${id} has a redirect URI that is not a claimed https link without a fragment or credentials (production takes no private-use scheme).`
+          : `IDENTITY_NATIVE_CLIENTS: ${id} has a redirect URI that is not https, a reverse-DNS private-use scheme or http://127.0.0.1 without a fragment or credentials.`,
       );
       continue;
     }

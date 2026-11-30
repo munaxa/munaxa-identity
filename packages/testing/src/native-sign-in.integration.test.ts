@@ -409,6 +409,28 @@ describe('native sign-in (PKCE, no secret)', () => {
     expect(old.headers.get('location')).toMatch(/^\/api\/auth\/login\?product=work/);
   });
 
+  it('S2-10: refuses a browser session refresh token, and signs out what it produced', async () => {
+    const who = await person();
+    const signed = await auth.login({
+      identifier: who.email,
+      password: PASSWORD,
+      organisation: org.key,
+      correlationId: toCorrelationId(`corr-${randomUUID()}`),
+    });
+    if (!signed.ok) throw new Error('sign-in failed');
+    const exchanged = await token({
+      grant_type: 'refresh_token',
+      client_id: CLIENT,
+      refresh_token: signed.refresh,
+      organization: org.key,
+    });
+    expect(exchanged.status).toBe(400);
+    expect(await exchanged.json()).toEqual({ error: 'invalid_grant' });
+    // The browser's token was rotated by that attempt and the result signed out: it is spent.
+    const browser = await auth.refresh({ refreshToken: signed.refresh, organisation: org.key });
+    expect(browser.ok).toBe(false);
+  });
+
   it('checks its configuration', () => {
     expect(parseNativeClients(`${CLIENT}|${APP_LINK} ${SCHEME}`).problems).toEqual([]);
     for (const refused of [
@@ -422,5 +444,8 @@ describe('native sign-in (PKCE, no secret)', () => {
     }
     expect(parseNativeClients('app|http://127.0.0.1:8080/cb').problems).toEqual([]);
     expect(parseNativeClients('app|http://127.0.0.1:8080/cb', true).problems).toHaveLength(1);
+    // Production: claimed https links only; any app can register a private-use scheme (S2-9).
+    expect(parseNativeClients(`app|${SCHEME}`, true).problems).toHaveLength(1);
+    expect(parseNativeClients(`app|${APP_LINK}`, true).problems).toEqual([]);
   });
 });

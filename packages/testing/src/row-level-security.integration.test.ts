@@ -215,6 +215,12 @@ describe('what Identity deliberately does not copy from Munaxa Work', () => {
       'identity_create_organisation',
       'identity_identifier_elsewhere',
     ]);
+    // The customer writer belongs to the operator, not to the runtime role (review 02, S2-11).
+    const { rows: privilege } = await app.client.query<{ allowed: boolean }>(
+      `select has_function_privilege(current_user,
+         'identity_create_customer_organisation(text, text)', 'execute') as allowed`,
+    );
+    expect(privilege).toEqual([{ allowed: false }]);
   });
 
   it('answers "elsewhere" with one boolean, never for its own organisation, and restores context', async () => {

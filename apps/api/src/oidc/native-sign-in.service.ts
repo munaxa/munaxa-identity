@@ -268,6 +268,9 @@ export class NativeSignInService {
       userAgent: context.userAgent,
     });
     await this.audit(record.tenantId, record.userId, context, client, 'sign-in', signed.ok);
+    // The session this device now holds belongs to this client; only it may rotate the refresh
+    // token (Work security review 02, S2-10).
+    if (signed.ok) await this.bind(signed.claims.sid, client);
     return this.answer(signed, record.organisation, context, client);
   }
 
@@ -292,7 +295,29 @@ export class NativeSignInService {
       ipAddress: context.ipAddress,
       userAgent: context.userAgent,
     });
+    // A refresh token of a browser session, or of another native client, is not this client's to
+    // exchange: what it just produced is signed out again and the answer is a refusal (S2-10).
+    if (rotated.ok && !(await this.boundTo(rotated.claims.sid, client))) {
+      await this.auth.logout({ refreshToken: rotated.refresh }).catch(() => undefined);
+      return this.refuse(context, client, 'REFRESH_OTHER_CLIENT');
+    }
     return this.answer(rotated, key, context, client);
+  }
+
+  private bindingKey(sessionId: string | undefined): string {
+    return cacheKey('oidc', 'native-session', sha256Hex(sessionId ?? ''));
+  }
+
+  private async bind(sessionId: string | undefined, client: NativeClient): Promise<void> {
+    if (sessionId === undefined) return;
+    await this.security.cache.set(this.bindingKey(sessionId), client.clientId, {
+      ttl: this.environment.MUNAXA_SESSION_ABSOLUTE_TIMEOUT,
+    });
+  }
+
+  private async boundTo(sessionId: string | undefined, client: NativeClient): Promise<boolean> {
+    if (sessionId === undefined) return false;
+    return (await this.security.cache.get<string>(this.bindingKey(sessionId))) === client.clientId;
   }
 
   private answer(

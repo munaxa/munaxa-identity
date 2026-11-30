@@ -388,7 +388,9 @@ describe('adding a login for a new person (C-1)', () => {
     const [mail] = await invitationsTo(email);
     expect(mail?.subject).toBe('دعوة للانضمام إلى مُناخة للعمل');
     expect(mail?.body).toContain('خلال 3 أيام');
-    expect(mail?.body).toContain('Your organisation has made a Munaxa Work account for you.');
+    // The inviting organisation is named, by the name Munaxa recorded for it (review 02, S2-1).
+    expect(mail?.body).toContain(`${org.key} has made a Munaxa Work account for you.`);
+    expect(mail?.body).toContain(`أنشأت «${org.key}» حسابًا لك`);
     expect(mail?.html).toContain('lang="ar" dir="rtl"');
     expect(linkIn(mail?.body ?? '').searchParams.get('lang')).toBe('ar');
   });
@@ -570,5 +572,115 @@ describe('what an administrator cannot do through it', () => {
     expect((await call('GET', path, admin.token, undefined, 'x'.repeat(43))).status).toBe(401);
     expect((await call('GET', path, admin.token, undefined, NEXT_CREDENTIAL)).status).toBe(200);
     expect((await call('GET', path, admin.token)).status).toBe(200);
+  });
+});
+
+/** Security review 02 (staff onboarding): the negative cases, one per finding. */
+describe('review 02: what adding a login can no longer be used for', () => {
+  it('S2-1: an unused invitation elsewhere reserves nothing; its link stops working once the address is used', async () => {
+    const foreign = await holding('work-org-admin', other.id, other.key);
+    const admin = await holding('work-org-admin');
+    const email = `squatted-${run}@example.test`;
+    const squat = await call('POST', `${ROUTES}/accounts`, foreign.token, { email });
+    expect(squat.status).toBe(201);
+    const [theirs] = await invitationsTo(email);
+
+    const real = await call('POST', `${ROUTES}/accounts`, admin.token, { email });
+    expect(real.status).toBe(201);
+    const mine = (await invitationsTo(email)).find(
+      (mail) => mail !== theirs && mail.body !== theirs?.body,
+    );
+    expect(await choosePassword(linkIn(mine?.body ?? ''))).toBe(200);
+
+    // The other organisation's link is now refused, and it cannot send another.
+    expect(await choosePassword(linkIn(theirs?.body ?? ''))).toBe(400);
+    await windowPassed(email, other.id);
+    const again = await call('POST', `${ROUTES}/accounts`, foreign.token, { email });
+    expect(again.status).toBe(409);
+    expect(await again.json()).toMatchObject({ code: 'ACCOUNT_UNAVAILABLE' });
+  });
+
+  it("S2-1, S2-4: at most a day's allowance of new accounts per organisation, then 429 and nothing made", async () => {
+    const admin = await holding('work-org-admin', other.id, other.key);
+    const day = new Date().toISOString().slice(0, 10);
+    const key = cacheKey('organisation', 'new-accounts', `${other.id}:${day}`);
+    const before = (await security.cache.get<number>(key)) ?? 0;
+    await security.cache.increment(key, 200 - before, { ttl: 60_000 });
+    const email = `over-${run}@example.test`;
+    const refused = await call('POST', `${ROUTES}/accounts`, admin.token, { email });
+    expect(refused.status).toBe(429);
+    expect(await refused.json()).toMatchObject({ code: 'NEW_ACCOUNT_LIMIT' });
+    expect(await accountsIn(other.id, email)).toBe(0);
+    expect(await invitationsTo(email)).toHaveLength(0);
+    await security.cache.delete(key);
+  });
+
+  it('S2-2: an administrator cannot add a login for their own account, even holding the role already', async () => {
+    const admin = await holding('work-org-admin');
+    await security.roles.assign({
+      tenantId: org.id,
+      userId: admin.id,
+      roleId: 'work-employee',
+      assignedAt: 0,
+    });
+    const own = await call('POST', `${ROUTES}/accounts`, admin.token, {
+      email: admin.email.toUpperCase(),
+      role: 'work-employee',
+    });
+    expect(own.status).toBe(403);
+    expect(await own.json()).toMatchObject({ code: 'SELF_ASSIGNMENT' });
+    const direct = await call(
+      'PUT',
+      `${ROUTES}/members/${admin.id}/roles/work-employee`,
+      admin.token,
+    );
+    expect(direct.status).toBe(403);
+    expect(await direct.json()).toMatchObject({ code: 'SELF_ASSIGNMENT' });
+  });
+
+  it('S2-5: an account is audited when it is made, even when its role is then refused', async () => {
+    const admin = await holding('work-org-admin');
+    const email = `refused-role-${run}@example.test`;
+    const answer = await call('POST', `${ROUTES}/accounts`, admin.token, {
+      email,
+      role: 'work-no-such-role',
+    });
+    expect(answer.status).toBe(404);
+    const [made] = await asOwner<{ id: string }>(
+      org.id,
+      'select id from identity_account where identifier_normalized = $1',
+      [email],
+    );
+    expect(made).toBeDefined();
+    const audited = await asOwner<{ n: number }>(
+      org.id,
+      `select count(*)::int as n from identity_audit_event
+        where event_name = 'config.changed' and event::text like $1 and event::text like '%account.created%'`,
+      [`%${made?.id ?? 'none'}%`],
+    );
+    expect(audited[0]?.n).toBe(1);
+    expect(await invitationsTo(email)).toHaveLength(0);
+  });
+
+  it('S2-7, S2-8: a resend leaves one live link; withdraw after the link was used takes nothing away', async () => {
+    const admin = await holding('work-org-admin');
+    const email = `race-${run}@example.test`;
+    const { accountId } = (await (
+      await call('POST', `${ROUTES}/accounts`, admin.token, { email, role: 'work-employee' })
+    ).json()) as { accountId: string };
+    await windowPassed(email);
+    expect(
+      (await call('POST', `${ROUTES}/accounts/${accountId}/invitation`, admin.token)).status,
+    ).toBe(200);
+    const links = (await invitationsTo(email)).map((mail) => linkIn(mail.body));
+    expect(await choosePassword(links[0] as URL)).toBe(400);
+    expect(await choosePassword(links[1] as URL)).toBe(200);
+    const withdrawn = await call(
+      'DELETE',
+      `${ROUTES}/accounts/${accountId}/invitation`,
+      admin.token,
+    );
+    expect(withdrawn.status).toBe(409);
+    expect(await rolesOf(accountId)).toEqual(['work-employee']);
   });
 });

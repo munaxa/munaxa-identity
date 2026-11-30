@@ -33,6 +33,7 @@ export const ROLES_STATUS: Record<RolesRefusal, readonly [number, string]> = {
   'account-unavailable': [409, 'ACCOUNT_UNAVAILABLE'],
   'account-in-use': [409, 'ACCOUNT_IN_USE'],
   'invited-recently': [429, 'INVITED_RECENTLY'],
+  'new-account-limit': [429, 'NEW_ACCOUNT_LIMIT'],
   'invitation-not-sent': [503, 'INVITATION_NOT_SENT'],
 };
 

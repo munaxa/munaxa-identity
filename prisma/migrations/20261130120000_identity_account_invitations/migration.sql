@@ -10,7 +10,12 @@
 --                    reset and password-changed emails. Null: the request's language, else English.
 --
 -- 2. `identity_identifier_elsewhere`: whether an address already signs in to *another*
---    organisation. An organisation administrator adding a login for somebody who already has a
+--    organisation. Only an account **in use** counts (Work security review 02, S2-1): one with a
+--    checked address, a company sign-in, an operator's making, or a password its person chose. An
+--    unused invitation another organisation made does not, so one administrator cannot reserve an
+--    address against every other organisation by inviting it; using a link is refused instead
+--    while the address is in use elsewhere (`PasswordRecovery.complete`). An organisation
+--    administrator adding a login for somebody who already has a
 --    Munaxa sign-in elsewhere is refused (neutrally: the same refusal as a disabled account or a
 --    domain another organisation's company sign-in owns), so one company cannot mint a second
 --    account in a colleague's name at another company's address. It answers one boolean about one
@@ -19,9 +24,11 @@
 --    organisation's context in turn so row-level security still decides what it can see.
 --
 -- 3. `identity_create_customer_organisation`: the operator's `work-customer-create` opens a new
---    customer's organisation as the runtime role, which cannot write `identity_tenant` (the same
---    rule as `identity_create_organisation`, without binding an OIDC client: Munaxa Work does not
---    sign in through one).
+--    customer's organisation. Executable by `identity_operator` only, never by the runtime role
+--    `identity_app` (Work security review 02, S2-11): a compromised API cannot open organisations.
+--    `identity_operator` (NOLOGIN) is created here when the migration role may create roles; the
+--    owner gives a login role membership of it, or uses the migration owner, and the operator
+--    command connects as that role (`IDENTITY_OPERATOR_DATABASE_URL`) for this one step.
 
 ALTER TABLE "identity_account" ADD COLUMN "display_name" VARCHAR(200);
 ALTER TABLE "identity_account" ADD COLUMN "locale" VARCHAR(8);
@@ -52,6 +59,17 @@ begin
         if exists (
             select 1 from identity_account a
              where a.tenant_id = v_other and a.identifier_normalized = v_identifier
+               and not coalesce(
+                   -- An unused invitation: exactly `unusedInvitation` in account-invitations.ts.
+                   -- Null (no inviter recorded) is an account in use, hence the coalesce.
+                   (a.created_by like 'oidc-client:%' or a.created_by like 'organisation-api:%'
+                     or a.created_by like 'operator-invite:%')
+                   and a.identity_source = 'local'
+                   and a.email_verified_at is null
+                   and a.password_hash is not null
+                   and (a.password_updated_at is null
+                        or a.password_updated_at <= a.created_at + interval '60 seconds'),
+                   false)
         ) then
             v_found := true;
             exit;
@@ -113,4 +131,17 @@ end
 $$;
 
 revoke all on function identity_create_customer_organisation(text, text) from public;
-grant execute on function identity_create_customer_organisation(text, text) to identity_app;
+revoke all on function identity_create_customer_organisation(text, text) from identity_app;
+
+-- The role is made here when the migration role may make roles (the deployed owner has CREATEROLE);
+-- otherwise whoever provisions the database makes it first. Without it the function stays
+-- executable by its owner only, which is still not the runtime role.
+do $$ begin
+    if not exists (select 1 from pg_roles where rolname = 'identity_operator')
+       and exists (select 1 from pg_roles where rolname = current_user and (rolcreaterole or rolsuper)) then
+        create role identity_operator nologin nosuperuser nobypassrls nocreatedb nocreaterole noreplication;
+    end if;
+    if exists (select 1 from pg_roles where rolname = 'identity_operator') then
+        grant execute on function identity_create_customer_organisation(text, text) to identity_operator;
+    end if;
+end $$;

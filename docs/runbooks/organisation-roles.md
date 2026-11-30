@@ -114,7 +114,7 @@ second factor, because that is what the product's member list shows them.
   to choose their own (valid `IDENTITY_OIDC_INVITE_TTL`, 72 hours by default). Using the link marks
   the address checked. Until then the account cannot sign in.
 - `reinvited`: the account already existed as an invitation nobody has used; a fresh link was sent
-  and the earlier ones stopped working.
+  and the earlier ones stopped working (resend too: one live link per account, review 02 S2-8).
 - `already-invited`: an email went to this address in the last 10 minutes; nothing was sent.
 - `exists`: the address already signs in here (the person has chosen a password, or an operator
   made the account). It is **linked**, never changed: no email, no password, no status change.
@@ -122,9 +122,32 @@ second factor, because that is what the product's member list shows them.
   The account is bound to that connection and has no password; no email.
 
 With `role`, the role is given **before** any email, through every rule of the role routes
-(self-assignment, separation of duties, step-up for a privileged role, cookie size). A refused role
-sends nothing; the account, if it was just made, stays as an unused invitation that a retry links.
-Retrying a whole request is safe: the second call finds the account the first one made.
+(self-assignment, separation of duties, step-up for a privileged role, cookie size). Self-assignment
+is checked first, even when the account already holds the role, and the administrator's own address
+is refused outright (`SELF_ASSIGNMENT`, review 02 S2-2). A refused role sends nothing; the account,
+if it was just made, stays as an unused invitation that a retry links, and its creation is audited
+the moment it is made, before the role is tried (S2-5). Retrying a whole request is safe: the
+second call finds the account the first one made.
+
+**An unused invitation reserves nothing (S2-1).** Whether an address "already signs in to another
+organisation" counts only accounts in use there: one whose person has chosen a password, whose
+address is checked, that is federated, or that was not made by an invitation. An invitation
+nobody has used elsewhere does not block an add here. Once the address is used in one organisation,
+the other organisations' unused invitations for it stop working: their links are refused
+(`AUTH_RESET_TOKEN_INVALID`), and resend and add answer `ACCOUNT_UNAVAILABLE`. The email names
+the inviting organisation (its display name, printable, at most 120 characters, escaped), so an
+invitation cannot pass for Munaxa's own.
+
+**A day's allowance (S2-1, S2-4).** At most 200 new accounts per organisation per UTC day through
+these routes; the next add answers `429 NEW_ACCOUNT_LIMIT` and makes nothing, and the first refusal
+of the day logs `organisation.new_account_limit_reached` for alerting. Linking an existing account,
+resending and withdrawing do not count.
+
+**Known cost (S2-12, follow-up).** The "elsewhere" check visits each other organisation in turn,
+under that organisation's row security, and stops at the first account in use; an add costs
+O(organisations). The allowance above bounds how often it runs. The planned replacement is one
+global index of hashed sign-in addresses for accounts in use, maintained by a trigger, so the check
+becomes a single lookup without the runtime role reading any other organisation's rows.
 
 `displayName` (printable, at most 200 characters) and `locale` are filled in only where the account
 has none; what the person or an earlier inviter recorded stands. `email` is the sign-in address,
@@ -133,8 +156,10 @@ confirmation, or company sign-in), `invitationPending` that the person has not c
 Unknown ids, and ids of another organisation, are left out of the directory; at most 100 per call.
 
 `DELETE …/invitation` is for an invitation nobody has used: every outstanding link stops working
-and the product's roles are taken away (by the role rules, so never the last administrator). The
-account remains, still unable to sign in, so a later add links it instead of making another.
+first, then the account is read again and, if it is still unused, the product's roles are taken
+away (by the role rules, so never the last administrator). A person who used the link in between
+keeps their roles and the call answers `ACCOUNT_IN_USE` (S2-7). The account remains, still unable
+to sign in, and reserves nothing elsewhere, so a later add here links it instead of making another.
 
 Refusals added for these routes, besides those of the role routes:
 
@@ -144,20 +169,28 @@ Refusals added for these routes, besides those of the role routes:
 | 400    | `INVALID_REQUEST`     | `ids` missing, more than 100, or not id-shaped                                                                                                                                                                                                                                       |
 | 409    | `ACCOUNT_UNAVAILABLE` | this address cannot be added here: the account here is disabled, **or** the address already signs in to another organisation, **or** another organisation's company sign-in owns its domain. One answer for all three, so an administrator learns nothing about another organisation |
 | 409    | `ACCOUNT_IN_USE`      | resend or withdraw for an account whose person has chosen a password, or that an operator made                                                                                                                                                                                       |
+| 403    | `SELF_ASSIGNMENT`     | the address is the administrator's own account                                                                                                                                                                                                                                       |
+| 429    | `NEW_ACCOUNT_LIMIT`   | this organisation has made its day's allowance of new accounts (200, UTC day); nothing was made                                                                                                                                                                                      |
 | 429    | `INVITED_RECENTLY`    | resend within 10 minutes of the last email to that address (`Retry-After: 600`)                                                                                                                                                                                                      |
 | 503    | `INVITATION_NOT_SENT` | email cannot be delivered on this deployment (password recovery off or no transport), or the transport failed                                                                                                                                                                        |
 
 Every add, resend and withdraw is audited (`config.changed` with `change` `account.created` or
 `invitation.withdrawn`, actor the administrator; role changes as `authz.role.*`), and every
 refusal as `authz.policy.denied`. The invitation email is fixed wording in the account's language
-(Arabic or English, HTML and text, naming the product; `apps/api/src/delivery/messages.ts`):
-nothing the administrator typed appears in it.
+(Arabic or English, HTML and text, naming the product and the organisation's display name, which
+an operator set; `apps/api/src/delivery/messages.ts`): nothing the administrator typed appears in
+it.
+
+**Data inventory (S2-13).** The directory read returns each listed member's sign-in address, display
+name and status to any holder of the membership read grant, without a second factor: that is the
+product's member list. It is personal data shown to readers inside the same organisation only (row
+security, ids of another organisation left out), at most 100 per call, and it is listed here as such.
 
 **What it tells an administrator about other organisations.** `ACCOUNT_UNAVAILABLE` means "one of
 three reasons", and the three are indistinguishable, but it is still one bit about an address: that
 it cannot be added here. It is bounded by the caller (an administrator with a second factor in a
 real organisation), the per-account, per-organisation and per-address limits, and the audit of
-every refusal. Any design that refuses a second account for an address in use elsewhere has this
+every refusal, and by the day's allowance of new accounts, which bounds the total. Any design that refuses a second account for an address in use elsewhere has this
 bit; letting the duplicate be made instead would let one company mint an account in a colleague's
 name at another company's address, which is worse.
 

@@ -19,10 +19,10 @@ MFA reset or a disablement end it like any other.
 
 ## Configuration
 
-| Variable                  | Value                                                                                                  |
-| ------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `IDENTITY_NATIVE_SIGN_IN` | `enabled` or `disabled` (default). Disabled, every route answers 404.                                  |
-| `IDENTITY_NATIVE_CLIENTS` | `work-mobile\|https://work.example.com/app/signed-in com.munaxa.work:/signed-in` (`;` between clients) |
+| Variable                  | Value                                                                                            |
+| ------------------------- | ------------------------------------------------------------------------------------------------ |
+| `IDENTITY_NATIVE_SIGN_IN` | `enabled` or `disabled` (default). Disabled, every route answers 404.                            |
+| `IDENTITY_NATIVE_CLIENTS` | `work-mobile\|https://work.example.com/app/signed-in` (`;` between clients; spaces between URIs) |
 
 There is **no client secret**: an app cannot keep one, and pretending otherwise only moves the
 secret into every copy of the app. A code is bound to the app by the PKCE verifier only the app
@@ -30,8 +30,10 @@ holds and by the redirect URI, compared exactly. Redirect URIs, in order of pref
 
 1. `https://…`, claimed by the app as a verified Android App Link / iOS Universal Link
    (`assetlinks.json` / `apple-app-site-association` on that host). No other app can claim it.
-2. A private-use scheme in reverse-DNS form, one slash: `com.munaxa.work:/signed-in` (RFC 8252
-   §7.1). Another app could register the same scheme; PKCE is what makes an intercepted code useless.
+2. Outside production only: a private-use scheme in reverse-DNS form, one slash:
+   `com.munaxa.work:/signed-in` (RFC 8252 §7.1). Another app could register the same scheme, run
+   its own PKCE flow and, inside the re-authentication window, receive a code with no prompt, so
+   production refuses these at startup (Work security review 02, S2-9).
 3. Outside production only: `http://127.0.0.1:<port>/…` for an emulator (RFC 8252 §7.3).
 
 Startup refuses anything else (`http` to a host, a fragment, credentials, `scheme://host`), a client

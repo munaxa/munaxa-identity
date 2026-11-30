@@ -196,8 +196,15 @@ const organisationFor = async (
   name: string,
   existingAllowed: boolean,
 ): Promise<TenantId> => {
-  const rows = await deps.prisma.$queryRaw<{ status: string; tenant_id: string | null }[]>`
-    select status, tenant_id from identity_create_customer_organisation(${key}, ${name})`;
+  if (deps.operatorDatabase === undefined) {
+    throw new OperatorError(
+      'work-customer-create opens an organisation as the operator role: set IDENTITY_OPERATOR_DATABASE_URL (a login role holding identity_operator). The runtime role cannot.',
+    );
+  }
+  const { rows } = await deps.operatorDatabase.query<{ status: string; tenant_id: string | null }>(
+    'select status, tenant_id from identity_create_customer_organisation($1, $2)',
+    [key, name],
+  );
   const outcome = rows[0];
   if (outcome?.status === 'created' && outcome.tenant_id !== null) {
     deps.out(`organisation: created ${key} (${outcome.tenant_id})`);

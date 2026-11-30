@@ -138,39 +138,52 @@ export const passwordResetEmail = (input: {
       });
 };
 
+/** An organisation name fit for a sentence: printable, one line, at most 120 characters. */
+const organisationNameOf = (raw: string | null | undefined): string | undefined => {
+  const name = (raw ?? '').replace(/\s+/g, ' ').trim();
+  return name === '' || name.length > 120 || /[\u0000-\u001f\u007f-\u009f]/.test(name)
+    ? undefined
+    : name;
+};
+
 export const invitationEmail = (input: {
   readonly locale: EmailLocale;
   readonly link: string;
   readonly days: number;
   readonly product?: InvitingProduct | undefined;
+  /** The inviting organisation's recorded name; escaped like every part. */
+  readonly organisationName?: string | null | undefined;
 }): RenderedEmail => {
   const name = productName(input.product, input.locale);
+  const organisation = organisationNameOf(input.organisationName);
+  const whoAr = organisation === undefined ? 'مؤسستك' : `«${organisation}»`;
+  const whoEn = organisation ?? 'Your organisation';
   return input.locale === 'ar'
     ? render({
         locale: 'ar',
         subject: `دعوة للانضمام إلى ${name}`,
         paragraphs: [
-          `أنشأت مؤسستك حسابًا لك في ${name}.`,
+          `أنشأت ${whoAr} حسابًا لك في ${name}.`,
           `استخدم هذا الرابط خلال ${daysIn('ar', input.days)} لاختيار كلمة المرور الخاصة بك، ثم سجّل الدخول بهذا البريد الإلكتروني وكلمة المرور تلك.`,
         ],
         link: { href: input.link, label: 'اختيار كلمة المرور' },
         after: [
           'لن يطلب منك أحد من مُناخة كلمة مرورك أبدًا. إذا لم تكن تتوقع هذه الرسالة، يمكنك تجاهلها.',
         ],
-        other: `Your organisation has made a ${productName(input.product, 'en')} account for you. Use the link above to choose your password.`,
+        other: `${whoEn} has made a ${productName(input.product, 'en')} account for you. Use the link above to choose your password.`,
       })
     : render({
         locale: 'en',
         subject: `You have been invited to ${name}`,
         paragraphs: [
-          `Your organisation has made a ${name} account for you.`,
+          `${whoEn} has made a ${name} account for you.`,
           `Use this link within ${daysIn('en', input.days)} to choose your password, then sign in with this email address and that password.`,
         ],
         link: { href: input.link, label: 'Choose your password' },
         after: [
           'Nobody at Munaxa will ever ask you for your password. If you were not expecting this, you can ignore this message.',
         ],
-        other: `أنشأت مؤسستك حسابًا لك في ${productName(input.product, 'ar')}. استخدم الرابط أعلاه لاختيار كلمة المرور.`,
+        other: `أنشأت ${whoAr} حسابًا لك في ${productName(input.product, 'ar')}. استخدم الرابط أعلاه لاختيار كلمة المرور.`,
       });
 };
 

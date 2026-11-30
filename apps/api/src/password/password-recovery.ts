@@ -35,6 +35,7 @@ import {
   type RenderedEmail,
 } from '../delivery/messages.js';
 import type { PrismaService } from '../persistence/prisma.service.js';
+import { unusedInvitation } from '../account/account-invitations.js';
 
 /**
  * Password recovery: Platform's `PasswordResetService`, made safe to run on a real deployment.
@@ -346,6 +347,14 @@ export class PasswordRecovery {
             code: 'AUTH_RESET_TOKEN_INVALID',
           });
         }
+        // An invitation's first use while its address already signs in to another organisation:
+        // refused, so an address is in use in one organisation at a time even though an unused
+        // invitation no longer reserves it (Work security review 02, S2-1).
+        if (await this.#claimedElsewhere(tenantId, ticket.userId)) {
+          throw new PlatformError('Account cannot be recovered', {
+            code: 'AUTH_RESET_TOKEN_INVALID',
+          });
+        }
         await this.#reset.complete(tenantId, input.token, input.password);
         // The link reached this person's mailbox and came back: the address is theirs. Docs and
         // School find their user by it, so the id token may now say it is checked.
@@ -473,6 +482,32 @@ export class PasswordRecovery {
     return 'sent';
   }
 
+  /** Whether this account is an unused invitation whose address is in use in another organisation. */
+  async #claimedElsewhere(tenantId: TenantId, userId: UserId): Promise<boolean> {
+    return this.#options.prisma.withTenant(tenantId, async (tx) => {
+      const row = await tx.identityAccount.findFirst({
+        where: { tenantId, id: userId },
+        select: {
+          id: true,
+          status: true,
+          identitySource: true,
+          passwordHash: true,
+          emailVerifiedAt: true,
+          createdBy: true,
+          passwordUpdatedAt: true,
+          createdAt: true,
+          displayName: true,
+          locale: true,
+          identifierNormalized: true,
+        },
+      });
+      if (row === null || !unusedInvitation({ ...row, id: row.id as UserId })) return false;
+      const answer = await tx.$queryRaw<{ elsewhere: boolean }[]>`
+        select identity_identifier_elsewhere(${tenantId}, ${row.identifierNormalized}) as elsewhere`;
+      return answer[0]?.elsewhere === true;
+    });
+  }
+
   /** Revoke outstanding links after a password change by any other route. Joins a unit of work. */
   public revokeOutstanding(tenantId: TenantId, userId: UserId): Promise<number> {
     return this.#reset.revokeAll(tenantId, userId);
@@ -595,11 +630,18 @@ export class PasswordRecovery {
     const locale =
       (await this.#localeOf(input.tenantId, input.userId)) ?? invitation.locale ?? 'en';
     const days = Math.max(1, Math.round((input.expiresAt - Date.now()) / 86_400_000));
+    // The inviting organisation by the name Munaxa recorded for it (an operator typed it, not the
+    // inviting administrator), so the person can tell who is asking (Work security review 02, S2-1).
+    const organisation = await this.#options.prisma.identityTenant.findUnique({
+      where: { id: input.tenantId },
+      select: { name: true },
+    });
     const rendered = invitationEmail({
       locale,
       link: this.#link(invitation.organisation, input.token, locale, invitation.product),
       days,
       product: invitation.product,
+      organisationName: organisation?.name,
     });
     await this.#send(transport, input, rendered, 'security.account-invitation');
   }

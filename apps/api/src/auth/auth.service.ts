@@ -125,6 +125,15 @@ export class AuthService {
     return this.environment.IDENTITY_DEFAULT_ORGANISATION.trim() !== '';
   }
 
+  /** The key of the organisation a completed sign-in belongs to, for the sign-in page's hint. */
+  public async organisationKeyOf(tenantId: string): Promise<string | undefined> {
+    const row = await this.prisma.identityTenant.findUnique({
+      where: { id: tenantId },
+      select: { key: true },
+    });
+    return row?.key;
+  }
+
   /**
    * Resolve the organisation a sign-in belongs to.
    *

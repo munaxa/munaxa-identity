@@ -19,7 +19,13 @@ H-1). Code: `apps/api/src/ops/customer-operator.ts`; tests:
 ## 1. Identity: organisation, roles, owner, invitation
 
 Run in the Identity service task (it has the runtime role, the email transport and the
-environment; `docs/runbooks/aws.md` "operator commands"). Dry run first; it changes nothing:
+environment; `docs/runbooks/aws.md` "operator commands"). Opening the organisation needs one more
+connection: `IDENTITY_OPERATOR_DATABASE_URL`, a login role that is a member of `identity_operator`
+(or the migration owner). Only that role may execute `identity_create_customer_organisation`; the
+runtime role `identity_app` may not, so a compromised API cannot open organisations (review 02,
+S2-11). Without it the command stops before changing anything and says so. Give the URL to this one
+task run only (a task override from Secrets Manager), never to the service. Dry run first; it
+changes nothing:
 
 ```
 operator-cli work-customer-create \

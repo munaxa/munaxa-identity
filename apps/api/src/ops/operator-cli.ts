@@ -1,3 +1,4 @@
+import { Pool } from 'pg';
 import { loadEnvironment } from '@identity/config';
 
 import { PrismaService } from '../persistence/prisma.service.js';
@@ -228,12 +229,23 @@ const main = async (): Promise<void> => {
   const prisma = new PrismaService(environment);
   await prisma.$connect();
   const security = await buildSecurityStack(environment, prisma);
+  // Read only here, and only by the CLI: the service never holds the operator role's URL.
+  const operatorUrl = process.env['IDENTITY_OPERATOR_DATABASE_URL']?.trim() ?? '';
+  const operator =
+    operatorUrl === '' ? undefined : new Pool({ connectionString: operatorUrl, max: 1 });
   try {
     await runCommand(
-      { security, prisma, environment, out: (line) => process.stdout.write(`${line}\n`) },
+      {
+        security,
+        prisma,
+        environment,
+        out: (line) => process.stdout.write(`${line}\n`),
+        ...(operator === undefined ? {} : { operatorDatabase: operator }),
+      },
       process.argv.slice(2),
     );
   } finally {
+    await operator?.end();
     await security.close();
     await prisma.$disconnect();
   }

@@ -1,6 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { anonymousAuditEvent } from '@munaxa/audit';
-import { toCorrelationId, type TenantId, type UserId } from '@munaxa/types';
+import { cacheKey, toCorrelationId, type TenantId, type UserId } from '@munaxa/types';
 
 import { SECURITY_STACK } from '../tokens.js';
 import type { SecurityStack } from '../platform/security.js';
@@ -78,6 +78,13 @@ export interface DirectoryEntry {
   readonly invitationPending: boolean;
 }
 
+/**
+ * At most this many new accounts per organisation per UTC day through this API (Work security
+ * review 02, S2-1, S2-4): enough for any real onboarding day, and a ceiling on how many addresses
+ * one administrator (or a stolen session) can probe or email. Reaching it is logged as an alert.
+ */
+export const NEW_ACCOUNTS_PER_DAY = 200;
+
 /** At most this many accounts per directory read: one page of a member list. */
 export const DIRECTORY_PAGE = 100;
 const ACCOUNT_ID = /^[A-Za-z0-9_-]{1,64}$/;
@@ -122,13 +129,15 @@ export class OrganisationAccountsService {
     const found = await this.accountFor(admin, address, profile);
     if (!found.ok) return this.refused(admin, found.refusal, 'add');
     const { account, created } = found.value;
+    // Audited when made, whatever happens next: a refused role must not leave an account nobody
+    // recorded (Work security review 02, S2-5).
+    if (created) await this.record(admin, 'account.created', account.id);
 
     const given = role === undefined ? undefined : await this.roles.assign(admin, account.id, role);
     if (given !== undefined && !given.ok) return given;
 
     const result = await this.deliverIfNeeded(admin, account, address, profile.locale, created);
     if (!result.ok) return this.refused(admin, result.refusal, 'add', account.id);
-    if (created) await this.record(admin, 'account.created', account.id);
     return ok({
       accountId: account.id,
       result: result.value,
@@ -148,9 +157,14 @@ export class OrganisationAccountsService {
     if (!unusedInvitation(account.value)) return this.refused(admin, 'account-in-use', 'resend');
     const email = await this.emailOf(admin.tenantId, account.value.id);
     if (email === undefined) return refuse('account-not-found');
+    if (await this.invitations.elsewhere(admin.tenantId, email.email)) {
+      return this.refused(admin, 'account-unavailable', 'resend', accountId);
+    }
     if (!(await this.invitations.claimSend(admin.tenantId, email.email))) {
       return refuse('invited-recently');
     }
+    // One live link at a time: the earlier ones stop working now (Work security review 02, S2-8).
+    await this.security.recovery.revokeOutstanding(admin.tenantId, account.value.id);
     const sent = await this.send(admin, email, account.value.locale);
     if (!sent) return this.refused(admin, 'invitation-not-sent', 'resend', accountId);
     return ok({ accountId: account.value.id, result: 'reinvited' });
@@ -174,6 +188,13 @@ export class OrganisationAccountsService {
     const account = await this.ownAccount(admin, accountId);
     if (!account.ok) return account;
     if (!unusedInvitation(account.value)) return this.refused(admin, 'account-in-use', 'withdraw');
+    // Links first, then look again (Work security review 02, S2-7): once they are revoked nobody
+    // can start using one, so an account still unused now stays unused while its roles go. If the
+    // person used a link in between, nothing is taken away.
+    await this.security.recovery.revokeOutstanding(admin.tenantId, account.value.id);
+    const again = await this.ownAccount(admin, accountId);
+    if (!again.ok) return again;
+    if (!unusedInvitation(again.value)) return this.refused(admin, 'account-in-use', 'withdraw');
     const held = await this.roles.memberRoles(admin, account.value.id);
     if (!held.ok) return held;
     const removed: string[] = [];
@@ -182,7 +203,6 @@ export class OrganisationAccountsService {
       if (!taken.ok) return taken;
       if (taken.value.changed) removed.push(key);
     }
-    await this.security.recovery.revokeOutstanding(admin.tenantId, account.value.id);
     await this.record(admin, 'invitation.withdrawn', account.value.id);
     return ok({ accountId: account.value.id, revoked: true, rolesRemoved: removed });
   }
@@ -247,7 +267,17 @@ export class OrganisationAccountsService {
     const tenantId = admin.tenantId;
     const existing = await this.invitations.find(tenantId, address.email);
     if (existing !== undefined) {
+      // Never the administrator's own account, whatever role is asked for (S2-2).
+      if (existing.id === admin.userId) return refuse('self-assignment');
       if (existing.status !== 'active') return refuse('account-unavailable');
+      // An unused invitation here whose address the person has since started using elsewhere:
+      // its link would be refused, so do not send one (S2-1).
+      if (
+        unusedInvitation(existing) &&
+        (await this.invitations.elsewhere(tenantId, address.email))
+      ) {
+        return refuse('account-unavailable');
+      }
       await this.invitations.completeProfile(tenantId, existing.id, profile);
       return ok({ account: existing, created: false });
     }
@@ -264,6 +294,7 @@ export class OrganisationAccountsService {
     if (connection === undefined && !this.invitations.deliverable) {
       return refuse('invitation-not-sent');
     }
+    if (!(await this.withinDailyAllowance(admin))) return refuse('new-account-limit');
     const id =
       connection === undefined
         ? await this.invitations.createLocal(draft)
@@ -272,6 +303,29 @@ export class OrganisationAccountsService {
     const account = await this.invitations.find(tenantId, address.email);
     if (account === undefined) return refuse('account-not-found');
     return ok({ account, created: id !== undefined && account.id === id });
+  }
+
+  /** Counts this new account against the organisation's day; false once the day's are used. */
+  private async withinDailyAllowance(admin: Administrator): Promise<boolean> {
+    const day = new Date().toISOString().slice(0, 10);
+    const used = await this.security.cache.increment(
+      cacheKey('organisation', 'new-accounts', `${admin.tenantId}:${day}`),
+      1,
+      { ttl: 26 * 60 * 60 * 1_000 },
+    );
+    if (used === NEW_ACCOUNTS_PER_DAY + 1) {
+      process.stderr.write(
+        `${JSON.stringify({
+          level: 'warn',
+          event: 'organisation.new_account_limit_reached',
+          alert: true,
+          tenantId: admin.tenantId,
+          product: admin.product.key,
+          correlationId: admin.correlationId,
+        })}\n`,
+      );
+    }
+    return used <= NEW_ACCOUNTS_PER_DAY;
   }
 
   /** Email the link when the account is an unused invitation, at most once per window. */
@@ -287,6 +341,7 @@ export class OrganisationAccountsService {
     if (!(await this.invitations.claimSend(admin.tenantId, address.email))) {
       return ok('already-invited');
     }
+    if (!created) await this.security.recovery.revokeOutstanding(admin.tenantId, account.id);
     const sent = await this.send(admin, address, account.locale ?? locale);
     if (!sent) return refuse('invitation-not-sent');
     return ok(created ? 'invited' : 'reinvited');

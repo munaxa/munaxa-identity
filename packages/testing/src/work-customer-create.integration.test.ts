@@ -53,6 +53,7 @@ const deps = (out: (line: string) => void = () => undefined): OperatorDeps => ({
   prisma,
   out,
   environment,
+  operatorDatabase: ownerPool,
 });
 
 const input = (overrides: Partial<WorkCustomerInput> = {}): WorkCustomerInput => {
@@ -328,5 +329,24 @@ describe('work-customer-create (H-1)', () => {
       workCustomerCreate(deps(), input({ organisation: `fresh-${run}`, ownerEmail: email })),
     ).rejects.toThrowError(/another organisation/);
     expect(await invitationsTo(email)).toHaveLength(0);
+  });
+
+  it('S2-11: the application role cannot create an organisation; the command needs the operator connection', async () => {
+    const app = new pg.Pool({ connectionString: APPLICATION_URL, max: 1 });
+    try {
+      await expect(
+        app.query('select * from identity_create_customer_organisation($1, $2)', [
+          `app-${run}`,
+          'App Role Test',
+        ]),
+      ).rejects.toThrowError(/permission denied/);
+    } finally {
+      await app.end();
+    }
+    const { operatorDatabase: _none, ...withoutOperator } = deps();
+    await expect(
+      workCustomerCreate(withoutOperator, input({ organisation: `noop-${run}` })),
+    ).rejects.toThrowError(/IDENTITY_OPERATOR_DATABASE_URL/);
+    expect(await tenantOf(`noop-${run}`)).toBeUndefined();
   });
 });

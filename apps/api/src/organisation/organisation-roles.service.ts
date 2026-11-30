@@ -98,7 +98,8 @@ export type RolesRefusal =
   | 'account-unavailable'
   | 'account-in-use'
   | 'invited-recently'
-  | 'invitation-not-sent';
+  | 'invitation-not-sent'
+  | 'new-account-limit';
 
 export type RolesOutcome<T> =
   { readonly ok: true; readonly value: T } | { readonly ok: false; readonly refusal: RolesRefusal };
@@ -300,8 +301,10 @@ export class OrganisationRolesService {
       if (!target.ok) return target;
       const { userId, role, held, definitions } = target.value;
       if (target.value.status !== 'active') return refuse('account-disabled');
-      if (held.includes(role.id)) return ok({ accountId: userId, role: role.id, changed: false });
+      // Before the "already held" answer, so an administrator cannot pass their own account through
+      // a route that gives a role as one step of something else (Work security review 02, S2-2).
       if (userId === admin.userId) return refuse('self-assignment');
+      if (held.includes(role.id)) return ok({ accountId: userId, role: role.id, changed: false });
       if (breaksSegregationOfDuties(grantsOfRoles(definitions, [...held, role.id]))) {
         return refuse('segregation-of-duties');
       }
