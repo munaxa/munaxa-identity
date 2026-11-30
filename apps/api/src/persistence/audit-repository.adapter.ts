@@ -21,9 +21,17 @@ import type { PrismaService, TenantClient } from './prisma.service.js';
  * because the first append of a chain has no row to lock, and a chain that is only serialised once
  * it is non-empty is not serialised.
  *
- * `joinsTransactions` is false and the adapter throws when handed a foreign transaction, as the
- * interface requires: silently opening its own would produce an audit record for a change that was
- * then rolled back — evidence of something that never happened.
+ * Two ways a transaction can reach it, and they are treated differently (Work security review N-8):
+ *
+ * - **Handed one explicitly** (`options.transaction`): refused. `joinsTransactions` is false, and
+ *   it describes exactly this, as the interface defines it: silently opening its own would produce
+ *   an audit record for a change that was then rolled back, evidence of something that never
+ *   happened.
+ * - **Called inside `prisma.unitOfWork`**: it joins. `withTenant` finds the open unit of work in
+ *   async-local storage and runs on that transaction, so the record commits or rolls back with the
+ *   change around it. Role administration depends on this (review M-5: a change and its audit
+ *   record land together or not at all), and `organisation-roles.review.integration.test.ts`
+ *   proves it: an audit failure leaves no change behind.
  */
 export class PrismaAuditRepository implements AuditRepositoryPort {
   public readonly joinsTransactions = false;

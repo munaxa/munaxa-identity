@@ -38,7 +38,7 @@ export interface OperatorDeps {
    */
   readonly environment?: Pick<
     IdentityEnvironment,
-    'SESSION_COOKIE_MAX_AGE' | 'IDENTITY_TOKEN_PRODUCT_GRANTS'
+    'SESSION_COOKIE_MAX_AGE' | 'IDENTITY_TOKEN_PRODUCT_GRANTS' | 'MUNAXA_TOKEN_ISSUER'
   >;
 }
 

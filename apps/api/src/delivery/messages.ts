@@ -1,0 +1,204 @@
+/**
+ * The emails Identity sends, in Arabic and English, as plain text and HTML (Work walkthrough L-4).
+ *
+ * Every message is fixed wording: nothing an inviting person or product typed reaches it, so an
+ * invitation cannot be turned into a phishing letter with Munaxa's name on it. The only values are
+ * the link (built from configuration, never from a request), a lifetime and a timestamp. The HTML
+ * is built from escaped parts only, with the link as the single anchor, and the text version is
+ * always present for clients that show no HTML.
+ *
+ * The language is the account's own (`identity_account.locale`), else the language the request was
+ * made in (the forgot-password page's), else English. An Arabic message is `dir="rtl"`, and each
+ * message ends with one line in the other language so a person who cannot read the first knows
+ * what it is.
+ */
+
+export type EmailLocale = 'en' | 'ar';
+
+/** The product an invitation is for; it changes only the name the message uses. */
+export type InvitingProduct = 'work' | 'school' | 'docs';
+
+export interface RenderedEmail {
+  readonly subject: string;
+  readonly text: string;
+  readonly html: string;
+}
+
+const PRODUCT_NAMES: Readonly<Record<InvitingProduct | 'munaxa', Record<EmailLocale, string>>> = {
+  munaxa: { en: 'Munaxa', ar: 'مُناخة' },
+  work: { en: 'Munaxa Work', ar: 'مُناخة للعمل' },
+  school: { en: 'Munaxa School', ar: 'مُناخة للمدارس' },
+  docs: { en: 'Munaxa Docs', ar: 'مُناخة للمستندات' },
+};
+
+export const productName = (product: InvitingProduct | undefined, locale: EmailLocale): string =>
+  PRODUCT_NAMES[product ?? 'munaxa'][locale];
+
+const escape = (value: string): string =>
+  value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+
+const plural = (count: number, one: string, many: string): string => (count === 1 ? one : many);
+
+/** Arabic counted nouns: 1, 2, 3-10, 11+ take different forms. */
+const arabicCount = (
+  count: number,
+  forms: { one: string; two: string; few: string; many: string },
+): string => {
+  if (count === 1) return forms.one;
+  if (count === 2) return forms.two;
+  if (count >= 3 && count <= 10) return `${String(count)} ${forms.few}`;
+  return `${String(count)} ${forms.many}`;
+};
+
+const minutesIn = (locale: EmailLocale, minutes: number): string =>
+  locale === 'en'
+    ? `${String(minutes)} ${plural(minutes, 'minute', 'minutes')}`
+    : arabicCount(minutes, { one: 'دقيقة', two: 'دقيقتين', few: 'دقائق', many: 'دقيقة' });
+
+const daysIn = (locale: EmailLocale, days: number): string =>
+  locale === 'en'
+    ? `${String(days)} ${plural(days, 'day', 'days')}`
+    : arabicCount(days, { one: 'يوم واحد', two: 'يومين', few: 'أيام', many: 'يومًا' });
+
+interface Parts {
+  readonly locale: EmailLocale;
+  readonly subject: string;
+  readonly paragraphs: readonly string[];
+  readonly link?: { readonly href: string; readonly label: string };
+  readonly after?: readonly string[];
+  /** One line in the other language. */
+  readonly other: string;
+}
+
+const render = (parts: Parts): RenderedEmail => {
+  const text = [
+    ...parts.paragraphs,
+    ...(parts.link === undefined ? [] : [`${parts.link.label}: ${parts.link.href}`]),
+    ...(parts.after ?? []),
+    '',
+    parts.other,
+  ].join('\n\n');
+  const dir = parts.locale === 'ar' ? 'rtl' : 'ltr';
+  const otherDir = parts.locale === 'ar' ? 'ltr' : 'rtl';
+  const otherLang = parts.locale === 'ar' ? 'en' : 'ar';
+  const paragraph = (value: string): string =>
+    `<p style="margin:0 0 16px;line-height:1.6">${escape(value)}</p>`;
+  const button =
+    parts.link === undefined
+      ? ''
+      : `<p style="margin:24px 0"><a href="${escape(parts.link.href)}" style="background:#0f4c5c;color:#ffffff;padding:12px 20px;border-radius:6px;text-decoration:none;display:inline-block">${escape(parts.link.label)}</a></p>` +
+        `<p style="margin:0 0 16px;font-size:13px;color:#555;word-break:break-all">${escape(parts.link.href)}</p>`;
+  const html =
+    `<!doctype html><html lang="${parts.locale}" dir="${dir}"><head><meta charset="utf-8">` +
+    `<meta name="viewport" content="width=device-width,initial-scale=1"><title>${escape(parts.subject)}</title></head>` +
+    `<body style="margin:0;padding:24px;background:#f5f5f2;font-family:Arial,'Segoe UI',Tahoma,sans-serif;color:#1d1d1b">` +
+    `<div style="max-width:560px;margin:0 auto;background:#ffffff;border-radius:8px;padding:24px">` +
+    parts.paragraphs.map(paragraph).join('') +
+    button +
+    (parts.after ?? []).map(paragraph).join('') +
+    `<p lang="${otherLang}" dir="${otherDir}" style="margin:24px 0 0;font-size:13px;color:#555">${escape(parts.other)}</p>` +
+    `</div></body></html>`;
+  return { subject: parts.subject, text, html };
+};
+
+export const passwordResetEmail = (input: {
+  readonly locale: EmailLocale;
+  readonly link: string;
+  readonly minutes: number;
+}): RenderedEmail => {
+  const name = productName(undefined, input.locale);
+  return input.locale === 'ar'
+    ? render({
+        locale: 'ar',
+        subject: `إعادة تعيين كلمة مرور ${name}`,
+        paragraphs: [
+          `استخدم هذا الرابط خلال ${minutesIn('ar', input.minutes)} لاختيار كلمة مرور جديدة.`,
+        ],
+        link: { href: input.link, label: 'اختيار كلمة مرور جديدة' },
+        after: ['إذا لم تطلب ذلك، يمكنك تجاهل هذه الرسالة، فكلمة مرورك لم تتغيّر.'],
+        other:
+          'This message lets you choose a new Munaxa password. If you did not ask for it, ignore it.',
+      })
+    : render({
+        locale: 'en',
+        subject: `Reset your ${name} password`,
+        paragraphs: [
+          `Use this link within ${minutesIn('en', input.minutes)} to choose a new password.`,
+        ],
+        link: { href: input.link, label: 'Choose a new password' },
+        after: [
+          'If you did not ask for this, you can ignore this message: your password has not changed.',
+        ],
+        other: 'تتيح لك هذه الرسالة اختيار كلمة مرور جديدة لمُناخة. إذا لم تطلبها فتجاهلها.',
+      });
+};
+
+export const invitationEmail = (input: {
+  readonly locale: EmailLocale;
+  readonly link: string;
+  readonly days: number;
+  readonly product?: InvitingProduct | undefined;
+}): RenderedEmail => {
+  const name = productName(input.product, input.locale);
+  return input.locale === 'ar'
+    ? render({
+        locale: 'ar',
+        subject: `دعوة للانضمام إلى ${name}`,
+        paragraphs: [
+          `أنشأت مؤسستك حسابًا لك في ${name}.`,
+          `استخدم هذا الرابط خلال ${daysIn('ar', input.days)} لاختيار كلمة المرور الخاصة بك، ثم سجّل الدخول بهذا البريد الإلكتروني وكلمة المرور تلك.`,
+        ],
+        link: { href: input.link, label: 'اختيار كلمة المرور' },
+        after: [
+          'لن يطلب منك أحد من مُناخة كلمة مرورك أبدًا. إذا لم تكن تتوقع هذه الرسالة، يمكنك تجاهلها.',
+        ],
+        other: `Your organisation has made a ${productName(input.product, 'en')} account for you. Use the link above to choose your password.`,
+      })
+    : render({
+        locale: 'en',
+        subject: `You have been invited to ${name}`,
+        paragraphs: [
+          `Your organisation has made a ${name} account for you.`,
+          `Use this link within ${daysIn('en', input.days)} to choose your password, then sign in with this email address and that password.`,
+        ],
+        link: { href: input.link, label: 'Choose your password' },
+        after: [
+          'Nobody at Munaxa will ever ask you for your password. If you were not expecting this, you can ignore this message.',
+        ],
+        other: `أنشأت مؤسستك حسابًا لك في ${productName(input.product, 'ar')}. استخدم الرابط أعلاه لاختيار كلمة المرور.`,
+      });
+};
+
+export const passwordChangedEmail = (input: {
+  readonly locale: EmailLocale;
+  readonly when: Date;
+  readonly forgotUrl: string;
+}): RenderedEmail => {
+  const name = productName(undefined, input.locale);
+  const stamp = input.when
+    .toISOString()
+    .replace('T', ' ')
+    .replace(/\.\d+Z$/, ' UTC');
+  return input.locale === 'ar'
+    ? render({
+        locale: 'ar',
+        subject: `تم تغيير كلمة مرور ${name}`,
+        paragraphs: [`تم تغيير كلمة مرورك في ${stamp}، وسُجّل الخروج من جميع الأجهزة.`],
+        link: { href: input.forgotUrl, label: 'لم أكن أنا: طلب رابط جديد' },
+        after: ['إذا لم تكن أنت من غيّرها، فاطلب رابطًا جديدًا وتواصل مع المسؤول.'],
+        other: 'Your Munaxa password was changed and every device was signed out.',
+      })
+    : render({
+        locale: 'en',
+        subject: `Your ${name} password was changed`,
+        paragraphs: [`Your password was changed on ${stamp}, and every device was signed out.`],
+        link: { href: input.forgotUrl, label: 'This was not me: get a new link' },
+        after: ['If this was not you, request a new link and contact your administrator.'],
+        other: 'تم تغيير كلمة مرور مُناخة الخاصة بك وسُجّل الخروج من جميع الأجهزة.',
+      });
+};

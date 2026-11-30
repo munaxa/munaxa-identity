@@ -129,6 +129,8 @@ export const resetPage = (options: {
   readonly organisation: string;
   readonly token: string;
   readonly error?: ResetError;
+  /** The product an invitation was for (`work`), carried to the sign-in page afterwards (M-7). */
+  readonly product?: 'work' | undefined;
 }): string => {
   const copy: Copy = COPY[options.language];
   const text =
@@ -149,7 +151,12 @@ export const resetPage = (options: {
   <form method="post" action="/api/auth/password/reset" autocomplete="off">
     <input type="hidden" name="lang" value="${options.language}">
     <input type="hidden" name="organisation" value="${escape(options.organisation)}">
-    <input type="hidden" name="token" value="${escape(options.token)}">
+    <input type="hidden" name="token" value="${escape(options.token)}">${
+      options.product === undefined
+        ? ''
+        : `
+    <input type="hidden" name="product" value="${options.product}">`
+    }
     ${field('password', copy.password, '<input id="password" name="password" type="password" autocomplete="new-password" required autofocus>', true)}
     ${field('confirm', copy.confirm, '<input id="confirm" name="confirm" type="password" autocomplete="new-password" required>', true)}
     <button type="submit">${escape(copy.save)}</button>
@@ -179,13 +186,26 @@ export const unavailablePage = (language: Language): string => {
   );
 };
 
-export const donePage = (language: Language): string => {
+/**
+ * After a new password is saved: straight on to sign in, with the organisation the link was for
+ * (and the product an invitation came from) already filled in, so a new member of staff never has
+ * to know their organisation key (Work walkthrough M-7). The sign-in checks it as usual.
+ */
+export const donePage = (
+  language: Language,
+  carry: { readonly organisation?: string; readonly product?: 'work' | undefined } = {},
+): string => {
   const copy: Copy = COPY[language];
+  const signIn = `/api/auth/login?lang=${language}${
+    carry.organisation === undefined
+      ? ''
+      : `&amp;organisation=${encodeURIComponent(carry.organisation)}`
+  }${carry.product === undefined ? '' : `&amp;product=${carry.product}`}`;
   return shell(
     language,
     copy.doneTitle,
     `  <h1>${escape(copy.doneTitle)}</h1>
   ${note(copy.done)}
-  <a class="link" href="/api/auth/login?lang=${language}">${escape(copy.signInNow)}</a>`,
+  <a class="link" href="${signIn}">${escape(copy.signInNow)}</a>`,
   );
 };

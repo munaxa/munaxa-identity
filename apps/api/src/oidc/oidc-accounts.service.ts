@@ -1,20 +1,21 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { randomBytes, randomUUID } from 'node:crypto';
-
 import {
   inviteClientIds,
   servesManyOrganisations,
   type IdentityEnvironment,
 } from '@identity/config';
 import { anonymousAuditEvent } from '@munaxa/audit';
-import { defaultPasswordHasher, sha256Hex } from '@munaxa/crypto';
-import { cacheKey, toCorrelationId, type TenantId, type UserId } from '@munaxa/types';
+import { toCorrelationId, type TenantId, type UserId } from '@munaxa/types';
 import type { Logger } from 'pino';
 
 import { PrismaService } from '../persistence/prisma.service.js';
 import type { SecurityStack } from '../platform/security.js';
-import { SsoDirectory } from '../sso/sso-directory.js';
-import { domainOf } from '../sso/providers.js';
+import {
+  AccountInvitations,
+  invitableAddress,
+  unusedInvitation,
+} from '../account/account-invitations.js';
+import type { InvitingProduct } from '../delivery/messages.js';
 import { ENVIRONMENT, LOGGER, SECURITY_STACK } from '../tokens.js';
 import { OidcProviderService, type OidcRequestContext } from './oidc-provider.service.js';
 
@@ -65,15 +66,13 @@ export type AccountInviteOutcome =
       readonly error: string;
     };
 
-/** One invitation per address and organisation in this window, whatever the outcome. */
-const INVITE_INTERVAL_MS = 10 * 60 * 1_000;
-
-/** Same shape the rest of Identity accepts for an email identifier, bounded. */
-const EMAIL = /^[^\s@<>"]{1,64}@[^\s@<>"]+\.[^\s@<>"]+$/;
+/** The product a client belongs to, by its id's prefix, for the invitation's wording only. */
+const productOfClient = (clientId: string): InvitingProduct | undefined =>
+  clientId.startsWith('school') ? 'school' : clientId.startsWith('docs') ? 'docs' : undefined;
 
 @Injectable()
 export class OidcAccountsService {
-  private readonly sso: SsoDirectory;
+  private readonly invitations: AccountInvitations;
   private readonly inviters: ReadonlySet<string>;
 
   public constructor(
@@ -83,7 +82,7 @@ export class OidcAccountsService {
     private readonly prisma: PrismaService,
     private readonly oidc: OidcProviderService,
   ) {
-    this.sso = new SsoDirectory(prisma);
+    this.invitations = new AccountInvitations(security, prisma);
     // Startup refused a listed client that shares its organisation (`oidcProviderIssues`).
     this.inviters = new Set(inviteClientIds(environment.IDENTITY_OIDC_INVITE_CLIENTS));
   }
@@ -105,12 +104,8 @@ export class OidcAccountsService {
       return { ok: false, status: 403, error: 'invitations_not_allowed' };
     }
 
-    const raw = typeof body['email'] === 'string' ? body['email'] : '';
-    const identifier = raw.trim();
-    const email = identifier.toLowerCase();
-    if (identifier.length > 254 || !EMAIL.test(identifier) || domainOf(email) === undefined) {
-      return { ok: false, status: 400, error: 'invalid_email' };
-    }
+    const address = invitableAddress(body['email']);
+    if (address === undefined) return { ok: false, status: 400, error: 'invalid_email' };
 
     const named = typeof body['organisation'] === 'string' ? body['organisation'] : undefined;
     if (servesManyOrganisations(client) && named === undefined) {
@@ -137,33 +132,25 @@ export class OidcAccountsService {
     const tenantId = served.tenantId;
     const organisation = served.key;
     const correlationId = toCorrelationId(context.correlationId);
+    const invitedBy = `oidc-client:${client.clientId}`;
+    const delivery = {
+      tenantId,
+      organisation,
+      identifier: address.identifier,
+      invitedBy: client.clientId,
+      correlationId,
+      product: productOfClient(client.clientId),
+    };
 
     // At most one invitation per address per organisation per window: no mailbox flooding through
     // a product's resend button, and no guessing at scale. Counted before anything is looked up.
-    const first = await this.security.cache.setIfAbsent(
-      cacheKey('oidc', 'invite', sha256Hex(`${tenantId}\n${email}`)),
-      1,
-      { ttl: INVITE_INTERVAL_MS },
-    );
-    if (!first) return { ok: false, status: 429, error: 'invited_recently' };
+    if (!(await this.invitations.claimSend(tenantId, address.email))) {
+      return { ok: false, status: 429, error: 'invited_recently' };
+    }
 
     // An existing account is reported, never changed.
-    const existing = await this.prisma.withTenant(tenantId, (tx) =>
-      tx.identityAccount.findFirst({
-        where: { tenantId, identifierNormalized: email },
-        select: {
-          id: true,
-          status: true,
-          identitySource: true,
-          passwordHash: true,
-          emailVerifiedAt: true,
-          createdBy: true,
-          passwordUpdatedAt: true,
-          createdAt: true,
-        },
-      }),
-    );
-    if (existing !== null) {
+    const existing = await this.invitations.find(tenantId, address.email);
+    if (existing !== undefined) {
       if (existing.status !== 'active')
         return this.done(200, 'disabled', undefined, client, context);
       if (existing.identitySource === 'federated') {
@@ -171,53 +158,24 @@ export class OidcAccountsService {
       }
       // Invited again only when an invitation made it and nobody has set a password since: an
       // account an operator made, or one in use, is never sent a link from here.
-      const unused =
-        existing.createdBy?.startsWith('oidc-client:') === true &&
-        existing.emailVerifiedAt === null &&
-        existing.passwordHash !== null &&
-        (existing.passwordUpdatedAt === null ||
-          existing.passwordUpdatedAt.getTime() <= existing.createdAt.getTime() + 60_000);
-      if (!unused) return this.done(200, 'exists', undefined, client, context);
-      const sub = existing.id;
-      const sent = await this.security.recovery.invite({
-        tenantId,
-        organisation,
-        identifier,
-        invitedBy: client.clientId,
-        correlationId,
-      });
+      if (!unusedInvitation(existing)) return this.done(200, 'exists', undefined, client, context);
+      const sent = await this.invitations.send(delivery);
       if (sent !== 'sent') return this.undelivered(sent, client, context);
-      return this.done(200, 'reinvited', sub, client, context);
+      return this.done(200, 'reinvited', existing.id, client, context);
     }
 
     // Company sign-in: a password-less account, bound at the person's first company sign-in.
-    const connection = await this.sso.forEmail(email);
+    const connection = await this.invitations.connectionFor(address.email);
     if (connection !== undefined) {
       if (connection.tenantId !== tenantId) {
         this.log('warn', 'oidc.accounts.domain_elsewhere', context, { client: client.clientId });
         return { ok: false, status: 409, error: 'domain_belongs_to_another_organisation' };
       }
-      const id = randomUUID() as UserId;
-      const made = await this.createOnce(() =>
-        this.prisma.withTenant(tenantId, (tx) =>
-          tx.identityAccount.create({
-            data: {
-              id,
-              tenantId,
-              identifier,
-              identifierNormalized: email,
-              passwordHash: null,
-              status: 'active',
-              identitySource: 'federated',
-              identityProviderId: connection.id,
-              externalId: null,
-              createdBy: `oidc-client:${client.clientId}`,
-              updatedBy: `oidc-client:${client.clientId}`,
-            },
-          }),
-        ),
+      const id = await this.invitations.createFederated(
+        { tenantId, address, createdBy: invitedBy },
+        connection.id,
       );
-      if (!made) return { ok: false, status: 409, error: 'try_again' };
+      if (id === undefined) return { ok: false, status: 409, error: 'try_again' };
       await this.audit(tenantId, context, id, 'auth.provider.linked', {
         kind: 'invitation',
         invitedBy: client.clientId,
@@ -227,55 +185,15 @@ export class OidcAccountsService {
     }
 
     // A local account: refuse before creating anything if the link could not be sent.
-    if (this.security.recovery.availability !== 'available') {
-      return this.undelivered('unavailable', client, context);
-    }
-    const id = randomUUID() as UserId;
-    // A password nobody knows, never shown or stored anywhere but as this hash: the account cannot
-    // sign in until its owner chooses a password through the invitation.
-    const unusable = await defaultPasswordHasher.hash(randomBytes(48).toString('base64url'));
-    const created = await this.createOnce(() =>
-      this.prisma.withTenant(tenantId, (tx) =>
-        tx.identityAccount.create({
-          data: {
-            id,
-            tenantId,
-            identifier,
-            identifierNormalized: email,
-            passwordHash: unusable,
-            passwordAlgorithm: unusable.split('$')[1] ?? 'unknown',
-            status: 'active',
-            identitySource: 'local',
-            createdBy: `oidc-client:${client.clientId}`,
-            updatedBy: `oidc-client:${client.clientId}`,
-          },
-        }),
-      ),
-    );
-    if (!created) return { ok: false, status: 409, error: 'try_again' };
-    const sent = await this.security.recovery.invite({
-      tenantId,
-      organisation,
-      identifier,
-      invitedBy: client.clientId,
-      correlationId,
-    });
+    if (!this.invitations.deliverable) return this.undelivered('unavailable', client, context);
+    const id = await this.invitations.createLocal({ tenantId, address, createdBy: invitedBy });
+    if (id === undefined) return { ok: false, status: 409, error: 'try_again' };
+    const sent = await this.invitations.send(delivery);
     if (sent !== 'sent') {
       // Keep the account (an unchecked local account can be invited again), report the failure.
       return this.undelivered(sent, client, context);
     }
     return this.done(201, 'invited', id, client, context);
-  }
-
-  /** Run a create; `false` when another request made the same account first (unique key). */
-  private async createOnce(create: () => Promise<unknown>): Promise<boolean> {
-    try {
-      await create();
-      return true;
-    } catch (error) {
-      if ((error as { code?: string }).code === 'P2002') return false;
-      throw error;
-    }
   }
 
   private done(

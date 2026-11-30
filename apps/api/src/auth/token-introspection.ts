@@ -46,7 +46,9 @@ import { introspectedProduct, type IntrospectedProduct } from './product-grants.
  * which a product must read as "holds nothing". It is how Munaxa Work learns what somebody may do
  * now that its grants no longer travel in the cookie (MW-012), and why a role change reaches Work
  * without a restart. The bearer learns its own grants, which the token used to carry in plain
- * base64; nothing about anybody else is reachable through it.
+ * base64; nothing about anybody else is reachable through it. The same answer carries the bearer's
+ * own address and `email_verified` (Work walkthrough C-1): Work accepts an invitation only for a
+ * checked address that matches it, and never reads an address from anywhere else.
  *
  * **When Identity cannot tell.** A database or cache failure is `503` with `Retry-After`, never
  * `{ active: false }` and never `{ active: true }`. The caller must treat it as "not verified" and
@@ -99,6 +101,12 @@ export type IntrospectionAnswer =
       readonly exp: number;
       /** Present only when asked for, and only for a product the token is for (ADR-0009). */
       readonly grants?: readonly string[];
+      /**
+       * With `grants`: the bearer's own sign-in address and whether it is checked (Work C-1), so
+       * the product can match an invitation to it. Never another account's.
+       */
+      readonly email?: string;
+      readonly email_verified?: boolean;
     }
   | { readonly active: false };
 
@@ -181,7 +189,17 @@ export const introspectAccessToken = async (
   if (security.productGrants === undefined) return { kind: 'unavailable' };
   try {
     const grants = await security.productGrants.forProduct(tenantId, userId, product);
-    return { kind: 'answered', answer: { ...answer, grants } };
+    const contact = await security.productGrants.contactOf(tenantId, userId);
+    return {
+      kind: 'answered',
+      answer: {
+        ...answer,
+        grants,
+        ...(contact === undefined
+          ? {}
+          : { email: contact.email, email_verified: contact.emailVerified }),
+      },
+    };
   } catch {
     return { kind: 'unavailable' };
   }

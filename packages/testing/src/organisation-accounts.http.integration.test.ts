@@ -1,0 +1,574 @@
+import { generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { mkdtemp, readdir, readFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { defaultPasswordHasher, sha256Hex } from '@munaxa/crypto';
+import { cacheKey, toCorrelationId, type TenantId, type UserId } from '@munaxa/types';
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+import { APPLICATION_URL, OWNER_URL, createOrganisation } from './index.js';
+import { loadEnvironment } from '../../config/src/index.js';
+import type { createApplication as CreateApplication } from '../../../apps/api/src/application.js';
+import type { AuthService as AuthServiceType } from '../../../apps/api/src/auth/auth.service.js';
+import type { SecurityStack } from '../../../apps/api/src/platform/security.js';
+
+/**
+ * An organisation's own administrator adds a sign-in for a person through Munaxa Work
+ * (`POST /api/auth/organisation/products/work/accounts`, Work walkthrough C-1), over real HTTP
+ * through the whole application: the invitation rules of identity#38 (nobody chooses a password,
+ * the link marks the address checked, one email per window, an existing account linked), the
+ * default role given in the same request, a neutral refusal for an address that signs in to
+ * another organisation, the directory read, resend and withdraw, the Arabic invitation, the
+ * product credential and its rotation value, and introspection's checked email for Work.
+ */
+
+const DIST = new URL('../../../apps/api/dist/', import.meta.url);
+if (!existsSync(new URL('application.js', DIST))) {
+  throw new Error('apps/api/dist is missing: run `pnpm build` before the integration tests.');
+}
+const compiled = createRequire(import.meta.url);
+const load = <T>(path: string): T => compiled(new URL(path, DIST).pathname) as T;
+const { createApplication } = load<{ createApplication: typeof CreateApplication }>(
+  'application.js',
+);
+const { AuthService } = load<{ AuthService: typeof AuthServiceType }>('auth/auth.service.js');
+const { PrismaService } = load<{ PrismaService: new (...args: never[]) => unknown }>(
+  'persistence/prisma.service.js',
+);
+const { SECURITY_STACK } = load<{ SECURITY_STACK: symbol }>('tokens.js');
+
+const signingKey = generateKeyPairSync('ec', {
+  namedCurve: 'prime256v1',
+  privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+  publicKeyEncoding: { type: 'spki', format: 'pem' },
+}).privateKey;
+const run = randomUUID().slice(0, 8);
+const org = { key: `accounts-${run}`, id: randomUUID() as TenantId };
+const other = { key: `accounts-other-${run}`, id: randomUUID() as TenantId };
+const ISSUER = 'http://localhost:4001';
+const PASSWORD = `Correct-Horse-${randomUUID()}`;
+const NEW_PASSWORD = `A-chosen-password-${randomUUID()}`;
+const CREDENTIAL = randomBytes(32).toString('base64url');
+const NEXT_CREDENTIAL = randomBytes(32).toString('base64url');
+const COMPANY_DOMAIN = `company-${run}.example.test`;
+const FOREIGN_DOMAIN = `foreign-${run}.example.test`;
+const ROUTES = '/api/auth/organisation/products/work';
+const ROLES: readonly (readonly [string, readonly string[]])[] = [
+  ['work-org-admin', ['work:identity:membership:manage', 'work:organization:unit:read']],
+  ['work-hr-officer', ['work:identity:membership:read', 'work:employee:read']],
+  ['work-employee', ['work:leave:read-own', 'work:leave:request-own']],
+];
+
+let outbox = '';
+let variables: Record<string, string>;
+let saved: NodeJS.ProcessEnv;
+let app: Awaited<ReturnType<typeof createApplication>>;
+let base = '';
+let security: SecurityStack;
+let auth: AuthServiceType;
+let ownerPool: pg.Pool;
+
+const asOwner = async <T extends pg.QueryResultRow>(
+  tenant: TenantId,
+  sql: string,
+  values: unknown[] = [],
+): Promise<T[]> => {
+  const owner = await ownerPool.connect();
+  try {
+    await owner.query('begin');
+    await owner.query('select set_config($1, $2, true)', ['identity.tenant_id', tenant]);
+    const result = await owner.query<T>(sql, values);
+    await owner.query('commit');
+    return result.rows;
+  } finally {
+    owner.release();
+  }
+};
+
+const person = async (
+  tenant: TenantId = org.id,
+  email = `p-${randomUUID().slice(0, 10)}@example.test`,
+): Promise<{ id: UserId; email: string }> => {
+  const id = randomUUID() as UserId;
+  await asOwner(
+    tenant,
+    `insert into identity_account
+       (id, tenant_id, identifier, identifier_normalized, password_hash, password_algorithm,
+        password_updated_at, status, token_version, mfa_enrolled, must_change_password,
+        identity_source, created_at, updated_at, version)
+     values ($1, $2, $3, lower($3), $4, 'scrypt', now(), 'active', 1, false, false, 'local', now(), now(), 1)`,
+    [id, tenant, email, await defaultPasswordHasher.hash(PASSWORD)],
+  );
+  return { id, email };
+};
+
+const signIn = (identifier: string, password: string, organisation = org.key) =>
+  auth.login({
+    identifier,
+    password,
+    organisation,
+    correlationId: toCorrelationId(`corr-${randomUUID()}`),
+  });
+
+/** A signed-in token; `secondFactor` marks the session as an MFA sign-in leaves it. */
+const tokenFor = async (
+  identifier: string,
+  secondFactor = true,
+  organisation = org.key,
+  tenant = org.id,
+): Promise<string> => {
+  const result = await signIn(identifier, PASSWORD, organisation);
+  if (!result.ok) throw new Error('sign-in failed');
+  if (secondFactor) {
+    const { sid } = JSON.parse(
+      Buffer.from(result.access.split('.')[1] ?? '', 'base64url').toString('utf8'),
+    ) as { sid: string };
+    await asOwner(tenant, 'update identity_session set mfa_satisfied = true where id = $1', [sid]);
+  }
+  return result.access;
+};
+
+const holding = async (role: string, tenant = org.id, organisation = org.key) => {
+  const who = await person(tenant);
+  await security.roles.assign({ tenantId: tenant, userId: who.id, roleId: role, assignedAt: 0 });
+  return { ...who, token: await tokenFor(who.email, true, organisation, tenant) };
+};
+
+const call = (
+  method: string,
+  path: string,
+  token: string | undefined,
+  body?: unknown,
+  credential: string | null = CREDENTIAL,
+) =>
+  fetch(`${base}${path}`, {
+    method,
+    headers: {
+      ...(token === undefined ? {} : { authorization: `Bearer ${token}` }),
+      ...(credential === null ? {} : { 'x-munaxa-product-credential': credential }),
+      ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+    },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+
+interface Mail {
+  subject: string;
+  body: string;
+  html?: string;
+  recipient: { email?: string };
+}
+
+const invitationsTo = async (address: string): Promise<Mail[]> => {
+  const found: Mail[] = [];
+  for (const name of (await readdir(outbox)).sort()) {
+    const message = JSON.parse(await readFile(join(outbox, name), 'utf8')) as Mail;
+    if (
+      message.recipient.email?.toLowerCase() === address.toLowerCase() &&
+      /invited|دعوة/.test(message.subject)
+    ) {
+      found.push(message);
+    }
+  }
+  return found;
+};
+
+const windowPassed = async (email: string, tenant: TenantId = org.id): Promise<void> => {
+  await security.cache.delete(
+    cacheKey('oidc', 'invite', sha256Hex(`${tenant}\n${email.trim().toLowerCase()}`)),
+  );
+};
+
+const linkIn = (body: string): URL => {
+  const match = /(https?:\/\/\S+\/api\/auth\/password\/reset\?\S+)/.exec(body);
+  if (match === null) throw new Error('no link in the invitation');
+  return new URL(match[1] ?? '');
+};
+
+const choosePassword = async (link: URL): Promise<number> =>
+  (
+    await fetch(`${base}/api/auth/password/reset`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json', origin: ISSUER },
+      body: JSON.stringify({
+        organisation: link.searchParams.get('org'),
+        token: link.searchParams.get('token'),
+        password: NEW_PASSWORD,
+      }),
+    })
+  ).status;
+
+const rolesOf = async (userId: string, tenant = org.id): Promise<string[]> =>
+  (await security.roles.listAssignments(tenant, userId as UserId)).map((r) => r.roleId).sort();
+
+const accountsIn = async (tenant: TenantId, email: string): Promise<number> =>
+  (
+    await asOwner<{ n: number }>(
+      tenant,
+      'select count(*)::int as n from identity_account where identifier_normalized = $1',
+      [email.toLowerCase()],
+    )
+  )[0]?.n ?? 0;
+
+beforeAll(async () => {
+  outbox = await mkdtemp(join(tmpdir(), 'identity-accounts-outbox-'));
+  variables = {
+    NODE_ENV: 'test',
+    IDENTITY_SIGNING_SECRET: `test-only-pepper-${randomUUID()}`,
+    DATABASE_URL: APPLICATION_URL,
+    IDENTITY_BASE_URL: ISSUER,
+    IDENTITY_AUTH_AUDIENCE: 'munaxa-work',
+    IDENTITY_SIGNING_KID: 'identity-accounts-test',
+    IDENTITY_SIGNING_PRIVATE_KEY: signingKey,
+    CSRF_TRUSTED_ORIGINS: `http://localhost:3001,${ISSUER}`,
+    REDIS_URL: process.env.TEST_REDIS_URL ?? 'redis://localhost:6379',
+    IDENTITY_EMAIL_TRANSPORT: 'outbox',
+    IDENTITY_EMAIL_FROM: 'no-reply@example.test',
+    IDENTITY_EMAIL_OUTBOX_DIR: outbox,
+    IDENTITY_PASSWORD_RESET_URL: `${ISSUER}/api/auth/password/reset`,
+    IDENTITY_PRODUCT_CREDENTIAL_WORK: CREDENTIAL,
+    IDENTITY_PRODUCT_CREDENTIAL_WORK_NEXT: NEXT_CREDENTIAL,
+    MFA_PRIVILEGED_ROLES: 'work-org-admin',
+  };
+  saved = { ...process.env };
+  for (const key of Object.keys(process.env)) {
+    if (key.endsWith('_FILE')) Reflect.deleteProperty(process.env, key);
+  }
+  Object.assign(process.env, variables);
+  ownerPool = new pg.Pool({ connectionString: OWNER_URL, max: 1 });
+  const owner = await ownerPool.connect();
+  await createOrganisation(owner, org.key, org.id);
+  await createOrganisation(owner, other.key, other.id);
+  owner.release();
+  for (const tenant of [org.id, other.id]) {
+    for (const [key, grants] of ROLES) {
+      await asOwner(
+        tenant,
+        `insert into identity_role (id, tenant_id, key, name, description, permissions, inherits, system, created_at, updated_at)
+         values ($1, $2, $3, $3, 'test', $4, '{}', true, now(), now())`,
+        [randomUUID(), tenant, key, grants],
+      );
+    }
+  }
+  for (const [tenant, domain] of [
+    [org.id, COMPANY_DOMAIN],
+    [other.id, FOREIGN_DOMAIN],
+  ] as const) {
+    const connection = randomUUID();
+    await asOwner(
+      tenant,
+      `insert into identity_sso_connection (id, tenant_id, provider, directory_id, enabled)
+       values ($1, $2, 'google', $3, true)`,
+      [connection, tenant, domain],
+    );
+    await asOwner(
+      tenant,
+      `insert into identity_sso_domain (domain, connection_id, tenant_id) values ($1, $2, $3)`,
+      [domain, connection, tenant],
+    );
+  }
+
+  app = await createApplication(loadEnvironment(variables), { quiet: true });
+  await app.listen(0, '127.0.0.1');
+  base = `http://127.0.0.1:${String((app.getHttpServer().address() as AddressInfo).port)}`;
+  security = app.get<SecurityStack>(SECURITY_STACK);
+  auth = new AuthService(security, loadEnvironment(variables), app.get(PrismaService) as never);
+});
+
+afterAll(async () => {
+  await app?.close();
+  await ownerPool?.end();
+  for (const key of Object.keys(process.env)) {
+    if (!(key in saved)) Reflect.deleteProperty(process.env, key);
+  }
+  Object.assign(process.env, saved);
+});
+
+describe('adding a login for a new person (C-1)', () => {
+  it('invites, gives the default role, and the link lets the person sign in with a checked email', async () => {
+    const admin = await holding('work-org-admin');
+    const email = `New.Hire-${run}@example.test`;
+    const added = await call('POST', `${ROUTES}/accounts`, admin.token, {
+      email,
+      displayName: '  Samir   Haddad ',
+      locale: 'en',
+      role: 'work-employee',
+    });
+    expect(added.status).toBe(201);
+    expect(added.headers.get('cache-control')).toBe('no-store');
+    const body = (await added.json()) as { accountId: string };
+    expect(body).toEqual({
+      accountId: expect.any(String),
+      result: 'invited',
+      emailVerified: false,
+      created: true,
+      role: { key: 'work-employee', changed: true },
+    });
+    expect(await rolesOf(body.accountId)).toEqual(['work-employee']);
+
+    // Nobody knows the password it was made with.
+    expect((await signIn(email, '')).ok).toBe(false);
+    expect((await signIn(email, PASSWORD)).ok).toBe(false);
+
+    const mails = await invitationsTo(email);
+    expect(mails).toHaveLength(1);
+    expect(mails[0]?.subject).toBe('You have been invited to Munaxa Work');
+    expect(mails[0]?.body).toMatch(/within 3 days/);
+    expect(mails[0]?.html).toContain('dir="ltr"');
+    const link = linkIn(mails[0]?.body ?? '');
+    expect(link.searchParams.get('product')).toBe('work');
+    expect(link.searchParams.get('lang')).toBe('en');
+
+    // The directory shows a pending invitation, with the name the administrator typed.
+    const before = await call('GET', `${ROUTES}/accounts?ids=${body.accountId}`, admin.token);
+    expect(before.status).toBe(200);
+    expect(await before.json()).toEqual({
+      accounts: [
+        {
+          accountId: body.accountId,
+          email,
+          displayName: 'Samir Haddad',
+          status: 'active',
+          emailVerified: false,
+          invitationPending: true,
+        },
+      ],
+    });
+
+    expect(await choosePassword(link)).toBe(200);
+    const signed = await signIn(email, NEW_PASSWORD);
+    expect(signed.ok).toBe(true);
+    if (!signed.ok) return;
+
+    // Introspection for Work now carries the address and that it is checked.
+    const introspected = await fetch(`${base}/api/auth/introspect?grants=munaxa-work`, {
+      headers: { authorization: `Bearer ${signed.access}` },
+    });
+    expect(introspected.status).toBe(200);
+    expect(await introspected.json()).toMatchObject({
+      active: true,
+      sub: body.accountId,
+      email: email.toLowerCase(),
+      email_verified: true,
+      grants: expect.arrayContaining(['work:leave:read-own']),
+    });
+
+    const after = await call('GET', `${ROUTES}/accounts?ids=${body.accountId}`, admin.token);
+    expect(await after.json()).toMatchObject({
+      accounts: [{ emailVerified: true, invitationPending: false }],
+    });
+
+    // Adding the same address again links the account in use: no new account, no email.
+    await windowPassed(email);
+    const again = await call('POST', `${ROUTES}/accounts`, admin.token, {
+      email: email.toUpperCase(),
+      role: 'work-employee',
+    });
+    expect(again.status).toBe(200);
+    expect(await again.json()).toEqual({
+      accountId: body.accountId,
+      result: 'exists',
+      emailVerified: true,
+      created: false,
+      role: { key: 'work-employee', changed: false },
+    });
+    expect(await accountsIn(org.id, email)).toBe(1);
+    expect(await invitationsTo(email)).toHaveLength(1);
+  });
+
+  it('writes the invitation in Arabic, right to left, with one English line', async () => {
+    const admin = await holding('work-org-admin');
+    const email = `arabic-${run}@example.test`;
+    const added = await call('POST', `${ROUTES}/accounts`, admin.token, { email, locale: 'ar' });
+    expect(added.status).toBe(201);
+    const [mail] = await invitationsTo(email);
+    expect(mail?.subject).toBe('دعوة للانضمام إلى مُناخة للعمل');
+    expect(mail?.body).toContain('خلال 3 أيام');
+    expect(mail?.body).toContain('Your organisation has made a Munaxa Work account for you.');
+    expect(mail?.html).toContain('lang="ar" dir="rtl"');
+    expect(linkIn(mail?.body ?? '').searchParams.get('lang')).toBe('ar');
+  });
+
+  it('sends one email per window, then resends with a fresh link, and withdraws', async () => {
+    const admin = await holding('work-org-admin');
+    const email = `waiting-${run}@example.test`;
+    const first = (await (
+      await call('POST', `${ROUTES}/accounts`, admin.token, { email, role: 'work-employee' })
+    ).json()) as { accountId: string };
+
+    const soon = await call('POST', `${ROUTES}/accounts`, admin.token, { email });
+    expect(soon.status).toBe(200);
+    expect(await soon.json()).toMatchObject({ result: 'already-invited', created: false });
+    const tooSoon = await call(
+      'POST',
+      `${ROUTES}/accounts/${first.accountId}/invitation`,
+      admin.token,
+    );
+    expect(tooSoon.status).toBe(429);
+    expect(tooSoon.headers.get('retry-after')).toBe('600');
+    expect(await tooSoon.json()).toMatchObject({ code: 'INVITED_RECENTLY' });
+    expect(await invitationsTo(email)).toHaveLength(1);
+
+    await windowPassed(email);
+    const resent = await call(
+      'POST',
+      `${ROUTES}/accounts/${first.accountId}/invitation`,
+      admin.token,
+    );
+    expect(resent.status).toBe(200);
+    expect(await resent.json()).toEqual({ accountId: first.accountId, result: 'reinvited' });
+    const links = (await invitationsTo(email)).map((mail) => linkIn(mail.body));
+    expect(links).toHaveLength(2);
+    const states = await Promise.all(
+      links.map((link) =>
+        security.recovery.inspect({
+          organisation: org.key,
+          token: link.searchParams.get('token') ?? '',
+        }),
+      ),
+    );
+    expect(states.filter((state) => state === 'valid')).toHaveLength(1);
+
+    const withdrawn = await call(
+      'DELETE',
+      `${ROUTES}/accounts/${first.accountId}/invitation`,
+      admin.token,
+    );
+    expect(withdrawn.status).toBe(200);
+    expect(await withdrawn.json()).toEqual({
+      accountId: first.accountId,
+      revoked: true,
+      rolesRemoved: ['work-employee'],
+    });
+    expect(await rolesOf(first.accountId)).toEqual([]);
+    for (const link of links) {
+      expect(await choosePassword(link)).not.toBe(200);
+    }
+  });
+
+  it('refuses to resend or withdraw for an account in use', async () => {
+    const admin = await holding('work-org-admin');
+    const member = await person();
+    for (const method of ['POST', 'DELETE']) {
+      const answer = await call(method, `${ROUTES}/accounts/${member.id}/invitation`, admin.token);
+      expect(answer.status).toBe(409);
+      expect(await answer.json()).toMatchObject({ code: 'ACCOUNT_IN_USE' });
+    }
+  });
+
+  it('binds an address on the organisation company domain to company sign-in, with no email', async () => {
+    const admin = await holding('work-org-admin');
+    const email = `staff-${run}@${COMPANY_DOMAIN}`;
+    const added = await call('POST', `${ROUTES}/accounts`, admin.token, { email });
+    expect(added.status).toBe(201);
+    expect(await added.json()).toMatchObject({
+      result: 'company-sign-in',
+      emailVerified: true,
+      created: true,
+    });
+    expect(await invitationsTo(email)).toHaveLength(0);
+  });
+});
+
+describe('what an administrator cannot do through it', () => {
+  it('answers one neutral refusal for another organisation, a foreign company domain and a disabled account', async () => {
+    const admin = await holding('work-org-admin');
+    const elsewhere = await person(other.id);
+    const disabled = await person();
+    await asOwner(org.id, `update identity_account set status = 'disabled' where id = $1`, [
+      disabled.id,
+    ]);
+    const answers: unknown[] = [];
+    for (const email of [elsewhere.email, `x-${run}@${FOREIGN_DOMAIN}`, disabled.email]) {
+      const answer = await call('POST', `${ROUTES}/accounts`, admin.token, {
+        email,
+        role: 'work-employee',
+      });
+      expect(answer.status).toBe(409);
+      const body = (await answer.json()) as Record<string, unknown>;
+      answers.push({ ...body, correlationId: undefined });
+    }
+    expect(new Set(answers.map((a) => JSON.stringify(a))).size).toBe(1);
+    expect(answers[0]).toMatchObject({ code: 'ACCOUNT_UNAVAILABLE' });
+    // Nothing was made, given or sent.
+    expect(await accountsIn(org.id, elsewhere.email)).toBe(0);
+    expect(await rolesOf(elsewhere.id, other.id)).toEqual([]);
+    expect(await invitationsTo(elsewhere.email)).toHaveLength(0);
+  });
+
+  it('cannot see or touch accounts of another organisation', async () => {
+    const admin = await holding('work-org-admin');
+    const foreign = await holding('work-org-admin', other.id, other.key);
+    const theirs = (await (
+      await call('POST', `${ROUTES}/accounts`, foreign.token, {
+        email: `theirs-${run}@example.test`,
+      })
+    ).json()) as { accountId: string };
+
+    const listed = await call(
+      'GET',
+      `${ROUTES}/accounts?ids=${theirs.accountId},${admin.id}`,
+      admin.token,
+    );
+    expect(await listed.json()).toEqual({
+      accounts: [expect.objectContaining({ accountId: admin.id })],
+    });
+    for (const method of ['POST', 'DELETE']) {
+      const answer = await call(
+        method,
+        `${ROUTES}/accounts/${theirs.accountId}/invitation`,
+        admin.token,
+      );
+      expect(answer.status).toBe(404);
+    }
+  });
+
+  it('refuses a malformed address, a role of another product and a missing second factor', async () => {
+    const admin = await holding('work-org-admin');
+    const bad = await call('POST', `${ROUTES}/accounts`, admin.token, { email: 'not an address' });
+    expect(bad.status).toBe(400);
+    expect(await bad.json()).toMatchObject({ code: 'INVALID_EMAIL' });
+
+    const foreignRole = await call('POST', `${ROUTES}/accounts`, admin.token, {
+      email: `role-${run}@example.test`,
+      role: 'docs-editor',
+    });
+    expect(foreignRole.status).toBe(404);
+
+    const noFactor = await tokenFor(admin.email, false);
+    const refused = await call('POST', `${ROUTES}/accounts`, noFactor, {
+      email: `factor-${run}@example.test`,
+    });
+    expect(refused.status).toBe(403);
+    expect(await accountsIn(org.id, `factor-${run}@example.test`)).toBe(0);
+  });
+
+  it('lets a member with the read grant read the directory, but not add', async () => {
+    const officer = await holding('work-hr-officer');
+    const employee = await holding('work-employee');
+    const read = await call('GET', `${ROUTES}/accounts?ids=${employee.id}`, officer.token);
+    expect(read.status).toBe(200);
+    expect(await read.json()).toMatchObject({ accounts: [{ accountId: employee.id }] });
+    const add = await call('POST', `${ROUTES}/accounts`, officer.token, {
+      email: `officer-${run}@example.test`,
+    });
+    expect(add.status).toBe(403);
+    const none = await call('GET', `${ROUTES}/accounts?ids=${officer.id}`, employee.token);
+    expect(none.status).toBe(403);
+    const empty = await call('GET', `${ROUTES}/accounts`, officer.token);
+    expect(empty.status).toBe(400);
+  });
+
+  it('needs the product credential, current or next, and nothing else', async () => {
+    const admin = await holding('work-org-admin');
+    const path = `${ROUTES}/accounts?ids=${admin.id}`;
+    expect((await call('GET', path, admin.token, undefined, null)).status).toBe(401);
+    expect((await call('GET', path, admin.token, undefined, 'x'.repeat(43))).status).toBe(401);
+    expect((await call('GET', path, admin.token, undefined, NEXT_CREDENTIAL)).status).toBe(200);
+    expect((await call('GET', path, admin.token)).status).toBe(200);
+  });
+});

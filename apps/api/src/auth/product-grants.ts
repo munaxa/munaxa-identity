@@ -2,6 +2,8 @@ import { PermissionResolver } from '@munaxa/rbac';
 import type { RoleAssignmentPort, RoleRepositoryPort } from '@munaxa/interfaces';
 import type { TenantId, UserId } from '@munaxa/types';
 
+import type { PrismaService } from '../persistence/prisma.service.js';
+
 /**
  * A product's grants, answered by Identity on each session check instead of carried in the token
  * (ADR-0009, Munaxa Work MW-012).
@@ -58,11 +60,49 @@ export const tokenGrants = (
 ): readonly string[] =>
   mode === 'embed' ? permissions : permissions.filter((grant) => !isIntrospectedGrant(grant));
 
+/**
+ * The account's address, as a product that resolves grants by introspection may learn it about its
+ * own bearer (Work walkthrough C-1): so Work can match a person to an invitation sent to that
+ * address. `emailVerified` is true only when the address was shown to belong to the person (a used
+ * recovery or invitation link, an operator's recorded confirmation, or a bound company sign-in),
+ * exactly as the OIDC id token says it; a product must not trust an unverified address.
+ */
+export interface AccountContact {
+  readonly email: string;
+  readonly emailVerified: boolean;
+}
+
+const EMAIL = /^[^\s@<>"]{1,64}@[^\s@<>"]+\.[^\s@<>"]+$/;
+
 export class ProductGrants {
   public constructor(
     private readonly roles: RoleRepositoryPort,
     private readonly assignments: RoleAssignmentPort,
+    private readonly prisma?: PrismaService,
   ) {}
+
+  /** The bearer's own address and whether it is checked; `undefined` when it is not an address. */
+  public async contactOf(tenantId: TenantId, userId: UserId): Promise<AccountContact | undefined> {
+    if (this.prisma === undefined) return undefined;
+    const row = await this.prisma.withTenant(tenantId, (tx) =>
+      tx.identityAccount.findFirst({
+        where: { tenantId, id: userId },
+        select: {
+          identifierNormalized: true,
+          emailVerifiedAt: true,
+          identitySource: true,
+          externalId: true,
+        },
+      }),
+    );
+    if (row === null || !EMAIL.test(row.identifierNormalized)) return undefined;
+    return {
+      email: row.identifierNormalized,
+      emailVerified:
+        row.emailVerifiedAt !== null ||
+        (row.identitySource === 'federated' && row.externalId !== null),
+    };
+  }
 
   /**
    * Everything the account holds in its organisation now, resolved without any cache.

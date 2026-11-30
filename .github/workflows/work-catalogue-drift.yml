@@ -1,0 +1,59 @@
+name: Work catalogue drift
+
+# Munaxa Work's permission catalogue and MFA-sensitive list are committed here
+# (`artifacts/work-*.json`) so this repository builds with no external dependency. This compares
+# them with Work's main branch every weekday, so a change in Work's rule is a red run here within a
+# day instead of a silent 403 (Work security review N-9). It never writes: a refresh is a reviewed
+# pull request (`pnpm catalogue:refresh --from <work checkout>`).
+#
+# Needs one repository secret, WORK_CATALOGUE_READ_TOKEN: a fine-grained token with read-only
+# "Contents" access to munaxa/munaxa-work and nothing else. Until it exists the job says so and
+# passes, so a missing secret is visible in the run log but does not block anything.
+
+on:
+  schedule:
+    - cron: '17 5 * * 1-5'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check for the read token
+        id: token
+        env:
+          WORK_CATALOGUE_READ_TOKEN: ${{ secrets.WORK_CATALOGUE_READ_TOKEN }}
+        run: |
+          if [ -z "$WORK_CATALOGUE_READ_TOKEN" ]; then
+            echo "::notice::WORK_CATALOGUE_READ_TOKEN is not set; the Work catalogue was not compared."
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        if: steps.token.outputs.present == 'true'
+        with:
+          persist-credentials: false
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        if: steps.token.outputs.present == 'true'
+        with:
+          repository: munaxa/munaxa-work
+          ref: main
+          path: work
+          token: ${{ secrets.WORK_CATALOGUE_READ_TOKEN }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        if: steps.token.outputs.present == 'true'
+        with:
+          node-version: 22
+
+      # Work's own emitter, run in its checkout: the source of truth stays Work's script.
+      - name: Compare the committed artifacts with Work main
+        if: steps.token.outputs.present == 'true'
+        run: node apps/api/scripts/refresh-work-catalogue.mjs --from ./work --check

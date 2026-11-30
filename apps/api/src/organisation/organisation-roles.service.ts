@@ -62,6 +62,11 @@ export interface AdministeredProduct {
   readonly rolePrefix: string;
   /** The grant, in the product's own namespace, that makes somebody its administrator. */
   readonly administrationGrant: string;
+  /**
+   * The grant that lets somebody see who the product's members are (name, address, status): the
+   * product's own member list. Administration implies it.
+   */
+  readonly directoryGrant: string;
 }
 
 export const ADMINISTERED_PRODUCTS: readonly AdministeredProduct[] = [
@@ -70,6 +75,7 @@ export const ADMINISTERED_PRODUCTS: readonly AdministeredProduct[] = [
     audience: 'munaxa-work',
     rolePrefix: 'work-',
     administrationGrant: 'work:identity:membership:manage',
+    directoryGrant: 'work:identity:membership:read',
   },
 ];
 
@@ -87,7 +93,12 @@ export type RolesRefusal =
   | 'self-assignment'
   | 'segregation-of-duties'
   | 'reauthentication-required'
-  | 'rate-limited';
+  | 'rate-limited'
+  | 'invalid-email'
+  | 'account-unavailable'
+  | 'account-in-use'
+  | 'invited-recently'
+  | 'invitation-not-sent';
 
 export type RolesOutcome<T> =
   { readonly ok: true; readonly value: T } | { readonly ok: false; readonly refusal: RolesRefusal };
@@ -168,6 +179,28 @@ export class OrganisationRolesService {
     productKey: string,
     correlationId: string,
   ): Promise<RolesOutcome<Administrator>> {
+    return this.caller(accessToken, productKey, correlationId, 'administer');
+  }
+
+  /**
+   * Who is asking, and whether they may see the product's members (its directory grant, or its
+   * administration grant) in their organisation right now. No second factor: this is what the
+   * product's own member list shows them, and the product decides its own reads.
+   */
+  public async reader(
+    accessToken: string | undefined,
+    productKey: string,
+    correlationId: string,
+  ): Promise<RolesOutcome<Administrator>> {
+    return this.caller(accessToken, productKey, correlationId, 'directory');
+  }
+
+  private async caller(
+    accessToken: string | undefined,
+    productKey: string,
+    correlationId: string,
+    purpose: 'administer' | 'directory',
+  ): Promise<RolesOutcome<Administrator>> {
     const product = ADMINISTERED_PRODUCTS.find((candidate) => candidate.key === productKey);
     if (product === undefined) return refuse('unknown-product');
 
@@ -176,8 +209,9 @@ export class OrganisationRolesService {
     const { tenantId, userId, sessionId, claims, session } = resolved.principal;
     const correlation = isIdentifierLike(correlationId) ? correlationId : `corr-${sessionId}`;
 
-    // Per account, before anything else is read (L-1): every product's calls share one address at
-    // the edge, so the edge limit is sized for all of them and this one contains a single person.
+    // Per account and per organisation, before anything else is read (L-1, N-3): every product's
+    // calls share one address at the edge, so the edge limit is sized for all of them, and these
+    // contain a single person and a single customer.
     const decision = await this.security.organisationLimiter.check({
       method: 'PUT',
       path: '/api/auth/organisation/',
@@ -188,13 +222,16 @@ export class OrganisationRolesService {
 
     if (!audienceIncludes(claims.aud, product.audience)) return refuse('forbidden');
     const grants = await this.security.productGrants.current(tenantId, userId);
-    if (!grants.includes(product.administrationGrant)) {
+    const allowed =
+      grants.includes(product.administrationGrant) ||
+      (purpose === 'directory' && grants.includes(product.directoryGrant));
+    if (!allowed) {
       await this.recordRefusal(tenantId, userId, correlation, product, 'forbidden');
       return refuse('forbidden');
     }
     // Giving somebody access to payroll is at least as sensitive as reading it: a second factor,
     // always (H-1). Tied to how sign-in is enforced, this was a bypass of the product's own rule.
-    if (!session.mfaSatisfied) {
+    if (purpose === 'administer' && !session.mfaSatisfied) {
       await this.recordRefusal(tenantId, userId, correlation, product, 'mfa-required');
       return refuse('mfa-required');
     }
@@ -455,7 +492,7 @@ export class OrganisationRolesService {
   }
 
   /** A refused administration attempt, recorded after the fact. Never throws; logs if it fails. */
-  private async recordRefusal(
+  public async recordRefusal(
     tenantId: TenantId,
     userId: UserId,
     correlationId: string,

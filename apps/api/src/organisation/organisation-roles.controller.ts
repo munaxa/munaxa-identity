@@ -1,7 +1,6 @@
 import { Controller, Delete, Get, Inject, Param, Put, Req, Res } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import type { Logger } from 'pino';
-import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { IdentityEnvironment } from '@identity/config';
 
 import { ENVIRONMENT, LOGGER } from '../tokens.js';
@@ -9,8 +8,8 @@ import {
   OrganisationRolesService,
   type Administrator,
   type RolesOutcome,
-  type RolesRefusal,
 } from './organisation-roles.service.js';
+import { answerOrganisation } from './organisation-http.js';
 
 /**
  * A product's roles in the caller's own organisation (ADR-0009). Contract:
@@ -95,117 +94,25 @@ export class OrganisationRolesController {
     );
   }
 
-  /** Authorise, run, and render: a refusal as its code, a dependency failure as a bare 503. */
-  private async answer<T>(
+  private answer<T>(
     request: Request,
     response: Response,
     product: string,
     work: (admin: Administrator) => Promise<RolesOutcome<T>>,
   ): Promise<void> {
-    response.setHeader('cache-control', 'no-store');
-    const correlationId =
-      (request as Request & { correlationId?: string }).correlationId ?? randomUUID();
-    const gate = gateOf(request, product, this.environment);
-    if (gate !== undefined) {
-      const [status, code] = gate;
-      response.status(status).json({ code });
-      return;
-    }
-    try {
-      const admin = await this.roles.administrator(bearerOf(request), product, correlationId);
-      if (!admin.ok) {
-        refuse(response, admin.refusal);
-        return;
-      }
-      const outcome = await work(admin.value);
-      if (!outcome.ok) {
-        refuse(response, outcome.refusal);
-        return;
-      }
-      response.status(200).json(outcome.value);
-    } catch (error) {
-      this.logger.error(
-        {
-          event: 'organisation.roles_unavailable',
-          errorName: error instanceof Error ? error.name : 'unknown',
-          correlationId,
-        },
-        'organisation role administration dependency unavailable',
-      );
-      if (!response.headersSent) {
-        response.status(503).setHeader('retry-after', '5').json({ code: 'AUTH_UNAVAILABLE' });
-      }
-    }
+    return answerOrganisation(
+      {
+        request,
+        response,
+        product,
+        environment: this.environment,
+        logger: this.logger,
+        caller: (token, key, correlationId) => this.roles.administrator(token, key, correlationId),
+      },
+      work,
+    );
   }
 }
 
-/** Status and code per refusal. The codes are the contract a product's screen is built on. */
-export const ROLES_STATUS: Record<RolesRefusal, readonly [number, string]> = {
-  unauthenticated: [401, 'AUTH_UNAUTHENTICATED'],
-  forbidden: [403, 'AUTH_FORBIDDEN'],
-  'mfa-required': [403, 'AUTH_MFA_REQUIRED'],
-  'unknown-product': [404, 'PRODUCT_NOT_FOUND'],
-  'invalid-request': [400, 'INVALID_REQUEST'],
-  'account-not-found': [404, 'ACCOUNT_NOT_FOUND'],
-  'account-disabled': [409, 'ACCOUNT_DISABLED'],
-  'role-not-found': [404, 'ROLE_NOT_FOUND'],
-  'session-too-large': [422, 'ROLE_ASSIGNMENT_TOO_LARGE'],
-  'last-administrator': [409, 'LAST_ADMINISTRATOR'],
-  'self-assignment': [403, 'SELF_ASSIGNMENT'],
-  'segregation-of-duties': [409, 'SEGREGATION_OF_DUTIES'],
-  'reauthentication-required': [403, 'REAUTHENTICATION_REQUIRED'],
-  'rate-limited': [429, 'RATE_LIMITED'],
-};
-
-const refuse = (response: Response, refusal: RolesRefusal): void => {
-  const [status, code] = ROLES_STATUS[refusal];
-  if (refusal === 'rate-limited') response.setHeader('retry-after', '60');
-  response.status(status).json({ code });
-};
-
-const SESSION_COOKIE = /(?:^|;\s*)(?:__Host-)?mx_session=/;
-export const PRODUCT_CREDENTIAL_HEADER = 'x-munaxa-product-credential';
-
-/** The product credentials this deployment configured, by product key. Empty: none required. */
-const credentialsOf = (environment: IdentityEnvironment): Readonly<Record<string, string>> => ({
-  work: environment.IDENTITY_PRODUCT_CREDENTIAL_WORK.trim(),
-});
-
-const digest = (value: string): Buffer => createHash('sha256').update(value).digest();
-
-/**
- * What is refused before the token is even read: the API switched off, a request from a browser
- * (I-1), and a caller that is not the product (M-4). `undefined` when none applies.
- */
-export const gateOf = (
-  request: Request,
-  product: string,
-  environment: IdentityEnvironment,
-): readonly [number, string] | undefined => {
-  if (environment.IDENTITY_ORGANISATION_API === 'disabled') {
-    return [404, 'ORGANISATION_API_DISABLED'];
-  }
-  const cookie = request.headers.cookie;
-  if (
-    (typeof cookie === 'string' && SESSION_COOKIE.test(cookie)) ||
-    request.headers.origin !== undefined ||
-    request.headers['sec-fetch-site'] !== undefined
-  ) {
-    return [403, 'BROWSER_REQUEST_REFUSED'];
-  }
-  const expected = credentialsOf(environment)[product] ?? '';
-  if (expected === '') return undefined;
-  const presented = request.headers[PRODUCT_CREDENTIAL_HEADER];
-  if (typeof presented !== 'string' || !timingSafeEqual(digest(presented), digest(expected))) {
-    return [401, 'PRODUCT_CREDENTIAL_REQUIRED'];
-  }
-  return undefined;
-};
-
-/** `Authorization: Bearer <token>`, case-insensitive scheme, exactly one value. Never the cookie. */
-const bearerOf = (request: Request): string | undefined => {
-  const raw = request.headers.authorization;
-  if (typeof raw !== 'string') return undefined;
-  const match = /^Bearer[ ]+([^\s]+)$/i.exec(raw.trim());
-  return match?.[1];
-};
+/** Kept here as well as in `organisation-http.ts`, which owns them, for existing importers. */
+export { PRODUCT_CREDENTIAL_HEADER, ROLES_STATUS, gateOf } from './organisation-http.js';

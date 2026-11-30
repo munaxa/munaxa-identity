@@ -197,7 +197,7 @@ describe('the owner, whom FORCE also applies to', () => {
 });
 
 describe('what Identity deliberately does not copy from Munaxa Work', () => {
-  it('has no SECURITY DEFINER function for reading, because it has no cross-tenant read to make', async () => {
+  it('has no SECURITY DEFINER function that returns another organisation’s data', async () => {
     const { rows } = await app.client.query(
       `select p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace
         where n.nspname = 'public' and p.prosecdef`,
@@ -206,10 +206,41 @@ describe('what Identity deliberately does not copy from Munaxa Work', () => {
     // Work needs one to answer "which tenants may this person act in?" before a tenant exists.
     // Every Platform port method here takes a tenant as its first argument, so the question never
     // arises — and a mechanism added by analogy would be a hole opened for a problem we do not have.
-    // The one SECURITY DEFINER function is a writer that only adds a new organisation (walkthrough
-    // H-1, migration 20261129210000), so the runtime role needs no INSERT on `identity_tenant`; it
-    // reads no account, session or other personal data.
-    expect(rows).toEqual([{ proname: 'identity_create_organisation' }]);
+    // The SECURITY DEFINER functions are two writers that only add a new organisation (walkthrough
+    // H-1, migrations 20261129210000 and 20261130120000), so the runtime role needs no INSERT on
+    // `identity_tenant`, and one question answered with a single boolean: whether an address
+    // already signs in to another organisation (C-1), which returns no row, id or organisation.
+    expect(rows.map((row: { proname: string }) => row.proname).sort()).toEqual([
+      'identity_create_customer_organisation',
+      'identity_create_organisation',
+      'identity_identifier_elsewhere',
+    ]);
+  });
+
+  it('answers "elsewhere" with one boolean, never for its own organisation, and restores context', async () => {
+    const ask = async (tenant: string, identifier: string) => {
+      await app.client.query('begin');
+      try {
+        await app.client.query("select set_config('identity.tenant_id', $1, true)", [tenant]);
+        const answer = await app.client.query<{ elsewhere: boolean }>(
+          'select identity_identifier_elsewhere($1, $2) as elsewhere',
+          [tenant, identifier],
+        );
+        const context = await app.client.query<{ tenant: string }>(
+          "select current_setting('identity.tenant_id', true) as tenant",
+        );
+        return { answer: answer.rows, context: context.rows[0]?.tenant };
+      } finally {
+        await app.client.query('rollback');
+      }
+    };
+    expect(await ask(alpha, 'SOMEONE@beta.example')).toEqual({
+      answer: [{ elsewhere: true }],
+      context: alpha,
+    });
+    // Its own organisation's account is not "elsewhere", and an unknown address is not either.
+    expect((await ask(beta, 'someone@beta.example')).answer).toEqual([{ elsewhere: false }]);
+    expect((await ask(alpha, 'nobody@beta.example')).answer).toEqual([{ elsewhere: false }]);
   });
 });
 

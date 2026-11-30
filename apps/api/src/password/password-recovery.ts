@@ -26,6 +26,14 @@ import {
 } from '@munaxa/types';
 
 import { sendEmail, type EmailTransport } from '../delivery/email.js';
+import {
+  invitationEmail,
+  passwordChangedEmail,
+  passwordResetEmail,
+  type EmailLocale,
+  type InvitingProduct,
+  type RenderedEmail,
+} from '../delivery/messages.js';
 import type { PrismaService } from '../persistence/prisma.service.js';
 
 /**
@@ -77,7 +85,6 @@ export interface PasswordRecoveryOptions {
   readonly inviteTtl?: number;
   readonly from: string;
   readonly pepper: string;
-  readonly productName?: string;
   /** Operational log. Called with an event name and safe fields only — never a token or address. */
   readonly log?: (
     level: 'info' | 'warn' | 'error',
@@ -215,6 +222,8 @@ export class PasswordRecovery {
     readonly identifier: string;
     readonly ipAddress?: string | undefined;
     readonly correlationId: CorrelationId;
+    /** The language the request was made in; the account's own language wins (L-4). */
+    readonly language?: EmailLocale | undefined;
   }): Promise<RequestOutcome> {
     const availability = this.availability;
     if (availability !== 'available') return { kind: availability };
@@ -248,7 +257,13 @@ export class PasswordRecovery {
 
     if (processable) {
       this.#schedule(() =>
-        this.#process(organisation, identifier, input.ipAddress, input.correlationId),
+        this.#process(
+          organisation,
+          identifier,
+          input.ipAddress,
+          input.correlationId,
+          input.language,
+        ),
       );
     }
     return { kind: 'accepted' };
@@ -405,6 +420,10 @@ export class PasswordRecovery {
     readonly identifier: string;
     readonly invitedBy: string;
     readonly correlationId: CorrelationId;
+    /** Which product the invitation is for; only the name in the message changes. */
+    readonly product?: InvitingProduct | undefined;
+    /** The language to write in when the account has none of its own. */
+    readonly locale?: EmailLocale | undefined;
   }): Promise<InviteOutcome> {
     if (this.availability !== 'available') return 'unavailable';
     const options = this.#options;
@@ -418,7 +437,7 @@ export class PasswordRecovery {
       pepper: options.pepper,
       deliver: async (delivery) => {
         recipient = delivery.userId;
-        await this.#deliverInvitation(input.organisation, delivery);
+        await this.#deliverInvitation(input, delivery);
       },
       onReset: (tenantId, userId) => options.revokeCredentials(tenantId, userId),
     });
@@ -466,6 +485,7 @@ export class PasswordRecovery {
     identifier: string,
     ipAddress: string | undefined,
     correlationId: CorrelationId,
+    language: EmailLocale | undefined,
   ): Promise<void> {
     const tenantId = await this.#options.tenants.idForKey(organisation);
     if (tenantId === undefined) return;
@@ -482,7 +502,7 @@ export class PasswordRecovery {
     let recipient: UserId | undefined;
     const reset = this.#service(async (delivery) => {
       recipient = delivery.userId;
-      await this.#deliver(organisation, delivery);
+      await this.#deliver(organisation, delivery, language);
     });
 
     try {
@@ -533,7 +553,11 @@ export class PasswordRecovery {
     });
   }
 
-  async #deliver(organisation: string, input: DeliverResetInput): Promise<void> {
+  async #deliver(
+    organisation: string,
+    input: DeliverResetInput,
+    language: EmailLocale | undefined,
+  ): Promise<void> {
     const transport = this.#options.transport;
     if (transport === undefined) {
       throw new Error('no delivery transport');
@@ -542,28 +566,77 @@ export class PasswordRecovery {
       // An account whose identifier is not an address has nowhere to receive a link.
       throw new Error('identifier is not an email address');
     }
+    const locale = (await this.#localeOf(input.tenantId, input.userId)) ?? language ?? 'en';
+    const minutes = Math.max(1, Math.round((input.expiresAt - Date.now()) / 60_000));
+    // Platform's `security.password-reset-requested` wording. No password, no code: one link.
+    const rendered = passwordResetEmail({
+      locale,
+      link: this.#link(organisation, input.token, locale),
+      minutes,
+    });
+    await this.#send(transport, input, rendered, 'security.password-reset-requested');
+  }
 
+  /**
+   * An invitation. Fixed wording: nothing the inviting person or product typed reaches the
+   * message. `invitedBy` goes to the audit trail only.
+   */
+  async #deliverInvitation(
+    invitation: {
+      readonly organisation: string;
+      readonly product?: InvitingProduct | undefined;
+      readonly locale?: EmailLocale | undefined;
+    },
+    input: DeliverResetInput,
+  ): Promise<void> {
+    const transport = this.#options.transport;
+    if (transport === undefined) throw new Error('no delivery transport');
+    if (!EMAIL.test(input.identifier)) throw new Error('identifier is not an email address');
+    const locale =
+      (await this.#localeOf(input.tenantId, input.userId)) ?? invitation.locale ?? 'en';
+    const days = Math.max(1, Math.round((input.expiresAt - Date.now()) / 86_400_000));
+    const rendered = invitationEmail({
+      locale,
+      link: this.#link(invitation.organisation, input.token, locale, invitation.product),
+      days,
+      product: invitation.product,
+    });
+    await this.#send(transport, input, rendered, 'security.account-invitation');
+  }
+
+  /** The link in a reset or invitation email: configuration's URL, never a request header. */
+  #link(
+    organisation: string,
+    token: string,
+    locale: EmailLocale,
+    product?: InvitingProduct,
+  ): string {
     const link = new URL(this.#options.resetUrl);
     link.searchParams.set('org', organisation);
-    link.searchParams.set('token', input.token);
-    const minutes = Math.max(1, Math.round((input.expiresAt - Date.now()) / 60_000));
-    const product = this.#options.productName ?? 'Munaxa';
+    link.searchParams.set('token', token);
+    link.searchParams.set('lang', locale);
+    if (product !== undefined) link.searchParams.set('product', product);
+    return link.toString();
+  }
 
+  async #send(
+    transport: EmailTransport,
+    input: { readonly tenantId: TenantId; readonly userId: UserId; readonly identifier: string },
+    rendered: RenderedEmail,
+    templateId: string,
+  ): Promise<void> {
     const message: NotificationMessage = {
       id: prefixedId('mail'),
       tenantId: input.tenantId,
       channel: 'email',
       recipient: { userId: input.userId, email: input.identifier },
-      subject: `Reset your ${product} password`,
-      // Platform's `security.password-reset-requested` wording. No password, no code: one link.
-      body:
-        `Use this link within ${String(minutes)} minutes to choose a new password: ${link.toString()}\n\n` +
-        'If you did not ask for this, you can ignore this message — your password has not changed.',
-      templateId: 'security.password-reset-requested',
+      subject: rendered.subject,
+      body: rendered.text,
+      html: rendered.html,
+      templateId,
       priority: 'critical',
       metadata: { from: this.#options.from },
     };
-
     await sendEmail(transport, message, {
       ...(this.#options.retryDelayMs === undefined
         ? {}
@@ -571,41 +644,12 @@ export class PasswordRecovery {
     });
   }
 
-  async #deliverInvitation(organisation: string, input: DeliverResetInput): Promise<void> {
-    const transport = this.#options.transport;
-    if (transport === undefined) throw new Error('no delivery transport');
-    if (!EMAIL.test(input.identifier)) throw new Error('identifier is not an email address');
-
-    const link = new URL(this.#options.resetUrl);
-    link.searchParams.set('org', organisation);
-    link.searchParams.set('token', input.token);
-    const days = Math.max(1, Math.round((input.expiresAt - Date.now()) / 86_400_000));
-    const product = this.#options.productName ?? 'Munaxa';
-    // Fixed wording: nothing the inviting person or product typed reaches the message. `invitedBy`
-    // (a configured client id) goes to the audit trail only.
-    await sendEmail(
-      transport,
-      {
-        id: prefixedId('mail'),
-        tenantId: input.tenantId,
-        channel: 'email',
-        recipient: { userId: input.userId, email: input.identifier },
-        subject: `You have been invited to ${product}`,
-        body:
-          `Your school or organisation has made a ${product} account for you. Use this link within ${String(days)} ` +
-          `day${days === 1 ? '' : 's'} to choose your password: ${link.toString()}\n\n` +
-          'Then sign in with this email address and that password. If you were not expecting this, ' +
-          'you can ignore this message.',
-        templateId: 'security.account-invitation',
-        priority: 'critical',
-        metadata: { from: this.#options.from },
-      },
-      {
-        ...(this.#options.retryDelayMs === undefined
-          ? {}
-          : { retryDelayMs: this.#options.retryDelayMs }),
-      },
+  /** The account's own language, when it has one. */
+  async #localeOf(tenantId: TenantId, userId: UserId): Promise<EmailLocale | undefined> {
+    const row = await this.#options.prisma.withTenant(tenantId, (tx) =>
+      tx.identityAccount.findFirst({ where: { tenantId, id: userId }, select: { locale: true } }),
     );
+    return row?.locale === 'ar' || row?.locale === 'en' ? row.locale : undefined;
   }
 
   async #notifyChanged(
@@ -617,28 +661,15 @@ export class PasswordRecovery {
     if (transport === undefined) return;
     const account = await this.#options.directory.findById(tenantId, userId);
     if (account === undefined || !EMAIL.test(account.identifier)) return;
-    const product = this.#options.productName ?? 'Munaxa';
     try {
-      await sendEmail(
+      const locale = (await this.#localeOf(tenantId, userId)) ?? 'en';
+      const forgot = new URL('/api/auth/password/forgot', new URL(this.#options.resetUrl).origin);
+      forgot.searchParams.set('lang', locale);
+      await this.#send(
         transport,
-        {
-          id: prefixedId('mail'),
-          tenantId,
-          channel: 'email',
-          recipient: { userId, email: account.identifier },
-          subject: `Your ${product} password was changed`,
-          body:
-            `Your password was changed on ${new Date().toISOString()}, and every device was signed out. ` +
-            `If this was not you, request a new reset link at ${new URL(this.#options.resetUrl).origin}/api/auth/password/forgot and contact your administrator.`,
-          templateId: 'security.password-changed',
-          priority: 'critical',
-          metadata: { from: this.#options.from },
-        },
-        {
-          ...(this.#options.retryDelayMs === undefined
-            ? {}
-            : { retryDelayMs: this.#options.retryDelayMs }),
-        },
+        { tenantId, userId, identifier: account.identifier },
+        passwordChangedEmail({ locale, when: new Date(), forgotUrl: forgot.toString() }),
+        'security.password-changed',
       );
     } catch (error) {
       // The password change has already happened; the notice is best effort and its failure is

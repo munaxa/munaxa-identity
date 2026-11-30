@@ -1,0 +1,109 @@
+# Native app sign-in (contract)
+
+Sign-in for Munaxa's own native apps (first: the Munaxa Work mobile app) by OAuth 2.0 for native
+apps (RFC 8252) with PKCE S256 (RFC 7636). **Off by default.** Code:
+`apps/api/src/oidc/native-sign-in.service.ts`; configuration:
+`packages/config/src/native-clients.ts`; tests: `packages/testing/src/native-sign-in.integration.test.ts`.
+
+## What the app gets
+
+Identity's ordinary access token for the product audience (`aud` contains `munaxa-work`), exactly
+what a browser sign-in gets, so Munaxa Work authenticates it, resolves its grants by introspection
+and applies MFA and revocation with no change. It lives `ACCESS_TOKEN_TTL` (the deployment's
+access-token lifetime). Beside it, a refresh token that **rotates on every use**: presenting one
+that was already used ends the whole lineage, the newest token with it (reuse detection).
+
+The device has **its own session**, made at the token exchange with the factors the browser
+sign-in used. It appears in the person's sessions, and "sign out everywhere", a password change, an
+MFA reset or a disablement end it like any other.
+
+## Configuration
+
+| Variable                  | Value                                                                                                  |
+| ------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `IDENTITY_NATIVE_SIGN_IN` | `enabled` or `disabled` (default). Disabled, every route answers 404.                                  |
+| `IDENTITY_NATIVE_CLIENTS` | `work-mobile\|https://work.example.com/app/signed-in com.munaxa.work:/signed-in` (`;` between clients) |
+
+There is **no client secret**: an app cannot keep one, and pretending otherwise only moves the
+secret into every copy of the app. A code is bound to the app by the PKCE verifier only the app
+holds and by the redirect URI, compared exactly. Redirect URIs, in order of preference:
+
+1. `https://…`, claimed by the app as a verified Android App Link / iOS Universal Link
+   (`assetlinks.json` / `apple-app-site-association` on that host). No other app can claim it.
+2. A private-use scheme in reverse-DNS form, one slash: `com.munaxa.work:/signed-in` (RFC 8252
+   §7.1). Another app could register the same scheme; PKCE is what makes an intercepted code useless.
+3. Outside production only: `http://127.0.0.1:<port>/…` for an emulator (RFC 8252 §7.3).
+
+Startup refuses anything else (`http` to a host, a fragment, credentials, `scheme://host`), a client
+id that is also an `IDENTITY_OIDC_CLIENTS` id, and `enabled` with no client.
+
+## The flow
+
+1. The app makes a `code_verifier` (43 to 128 characters) and its S256 `code_challenge`, and opens
+   the **system browser** (Custom Tabs / `ASWebAuthenticationSession`, never an embedded web view)
+   at:
+
+   ```
+   GET /api/auth/native/authorize?response_type=code&client_id=work-mobile
+       &redirect_uri=<registered URI>&state=<8-512 printable characters>
+       &code_challenge=<43 base64url characters>&code_challenge_method=S256
+       [&organization=<organisation key>]
+   ```
+
+   - An unknown client or redirect URI: an error page, never a redirect.
+   - No PKCE S256, no `state`, or `response_type` other than `code`: back to the app with
+     `error=invalid_request` (or `unsupported_response_type`), no code.
+   - No session, a session that did not sign in within `MFA_REAUTH_WINDOW` (5 minutes), or a
+     session in a different organisation from `organization`: the Identity sign-in page, titled
+     "Sign in to Munaxa Work", then back here. A phone is never given a session on the strength of
+     a browser that has been signed in for a week.
+   - Otherwise back to the app: `<redirect_uri>?code=…&state=…&iss=<issuer>`. The code is single
+     use and lives `IDENTITY_OIDC_CODE_TTL` (one minute). The app checks `state` and `iss`.
+
+2. The app exchanges the code (form or JSON body, no `Authorization` header, no cookie):
+
+   ```
+   POST /api/auth/native/token
+   grant_type=authorization_code&client_id=work-mobile&code=…&redirect_uri=…&code_verifier=…
+   ```
+
+   `200`: `{ "access_token", "token_type": "Bearer", "expires_in", "refresh_token", "organization" }`.
+   The code is spent on first presentation, right or wrong. The account must still be active and
+   the browser session still live.
+
+3. Before the access token expires:
+
+   ```
+   POST /api/auth/native/token
+   grant_type=refresh_token&client_id=work-mobile&refresh_token=…&organization=<from step 2>
+   ```
+
+   The same answer, with a new refresh token. Keep only the newest.
+
+4. Signing out on the device: `POST /api/auth/native/revoke` with `access_token` and
+   `refresh_token`. Always `200 {}` (RFC 7009); the session and its refresh tokens are ended.
+
+Errors from the token endpoint: `401 invalid_client` (unknown client, or a `client_secret` was
+sent), `400 unsupported_grant_type`, `400 invalid_grant` (everything about a code or a refresh
+token, one answer), `503 temporarily_unavailable`. Every answer is `Cache-Control: no-store`.
+
+## What the app must do
+
+- Keep the refresh token in the platform keystore (Android Keystore-backed storage, iOS Keychain
+  with `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`), never in plain preferences or logs.
+- Keep the access token in memory.
+- Verify `state` and `iss` on the redirect, and use the system browser.
+- Send `Authorization: Bearer <access token>` to Munaxa Work's API. Work's routes and grants are
+  the same as for the browser.
+
+## Enabling it (owner steps)
+
+1. Register the redirect URIs: an App Link / Universal Link host serving `assetlinks.json` and
+   `apple-app-site-association` for the app's signing identity, and the reverse-DNS scheme.
+2. Set `IDENTITY_NATIVE_CLIENTS` and `IDENTITY_NATIVE_SIGN_IN=enabled` for the environment (Platform
+   `identity_native_sign_in` / `identity_native_clients`, defaults off) and roll Identity.
+3. Nothing changes in Munaxa Work's API: the tokens are the ones it already accepts.
+
+Rate limits: the three routes are in the sign-in budget per address (`SSO_ROUTES` in
+`auth-edge-limits.ts`). Token and revoke skip the origin check (no browser calls them, and neither
+reads a cookie).

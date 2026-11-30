@@ -73,6 +73,10 @@ export const SSO_ROUTES: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ['/api/auth/oidc/accounts', new Set(['POST'])],
   // A product creating a new customer's organisation: client-authenticated, bounded per client.
   ['/api/auth/oidc/organisations', new Set(['POST'])],
+  // A native app's sign-in: the browser leg that issues codes, and the token and revoke calls.
+  ['/api/auth/native/authorize', new Set(['GET'])],
+  ['/api/auth/native/token', new Set(['POST'])],
+  ['/api/auth/native/revoke', new Set(['POST'])],
 ]);
 
 /** Routes that check a second factor or a password inside a session, each with its method. */

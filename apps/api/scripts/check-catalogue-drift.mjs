@@ -64,6 +64,20 @@ for (const [file, source] of sources) {
   }
 }
 
+// `artifacts/work-roles.json` is what the operator's `work-customer-create` provisions (it runs the
+// compiled service, which cannot import a script). It must be exactly what `work-roles.mjs` builds
+// from the current catalogue, or a new customer would get different roles from the seed script.
+const { workRoles } = await import('./work-roles.mjs');
+const committedRoles = JSON.parse(
+  readFileSync(resolve(here, '../../../artifacts/work-roles.json'), 'utf8'),
+);
+if (JSON.stringify(committedRoles) !== JSON.stringify(workRoles(catalogue).production)) {
+  problems.push(
+    'artifacts/work-roles.json is not what work-roles.mjs builds. Regenerate it:\n' +
+      '      node apps/api/scripts/work-roles.mjs --production > artifacts/work-roles.json',
+  );
+}
+
 if (problems.length > 0) {
   process.stderr.write(
     `Work permission catalogue drift:\n  - ${problems.join('\n  - ')}\n\n` +

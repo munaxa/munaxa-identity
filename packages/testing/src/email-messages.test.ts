@@ -1,0 +1,73 @@
+import { describe, expect, it } from 'vitest';
+
+import {
+  invitationEmail,
+  passwordChangedEmail,
+  passwordResetEmail,
+} from '../../../apps/api/src/delivery/messages.js';
+
+/**
+ * The emails Identity sends (Work walkthrough L-4): fixed wording in Arabic and English, an HTML
+ * part built from escaped values with the link as its only anchor, and a text part always.
+ */
+
+const LINK = 'https://identity.example.test/api/auth/password/reset?org=acme&token=abc&lang=en';
+
+describe('the invitation', () => {
+  it('names the inviting product, in English, left to right, with an Arabic line', () => {
+    const mail = invitationEmail({ locale: 'en', link: LINK, days: 3, product: 'work' });
+    expect(mail.subject).toBe('You have been invited to Munaxa Work');
+    expect(mail.text).toContain('within 3 days');
+    expect(mail.text).toContain(`Choose your password: ${LINK}`);
+    expect(mail.text).toContain('أنشأت مؤسستك حسابًا لك في مُناخة للعمل');
+    expect(mail.html).toContain('<html lang="en" dir="ltr">');
+    expect(mail.html).toContain('lang="ar" dir="rtl"');
+    expect(mail.html.match(/<a /g)).toHaveLength(1);
+    expect(mail.html).toContain(`href="${LINK.replace(/&/g, '&amp;')}"`);
+  });
+
+  it('is written in Arabic, right to left, with the counted noun in its Arabic form', () => {
+    expect(invitationEmail({ locale: 'ar', link: LINK, days: 1, product: 'work' }).text).toContain(
+      'خلال يوم واحد',
+    );
+    expect(invitationEmail({ locale: 'ar', link: LINK, days: 2 }).text).toContain('خلال يومين');
+    expect(invitationEmail({ locale: 'ar', link: LINK, days: 7 }).text).toContain('خلال 7 أيام');
+    expect(invitationEmail({ locale: 'ar', link: LINK, days: 14 }).text).toContain('خلال 14 يومًا');
+    const mail = invitationEmail({ locale: 'ar', link: LINK, days: 3, product: 'school' });
+    expect(mail.subject).toBe('دعوة للانضمام إلى مُناخة للمدارس');
+    expect(mail.html).toContain('<html lang="ar" dir="rtl">');
+    expect(mail.text).toContain('Munaxa School');
+  });
+
+  it('escapes the link, so a value can never become markup', () => {
+    const hostile = 'https://x.example.test/?a="><script>alert(1)</script>';
+    const mail = invitationEmail({ locale: 'en', link: hostile, days: 3 });
+    expect(mail.html).not.toContain('<script>');
+    expect(mail.html).toContain('&lt;script&gt;');
+    expect(mail.subject).toBe('You have been invited to Munaxa');
+  });
+});
+
+describe('the reset and password-changed notices', () => {
+  it('give the lifetime in minutes, in both languages', () => {
+    expect(passwordResetEmail({ locale: 'en', link: LINK, minutes: 30 }).text).toContain(
+      'within 30 minutes',
+    );
+    expect(passwordResetEmail({ locale: 'en', link: LINK, minutes: 1 }).text).toContain(
+      'within 1 minute ',
+    );
+    const ar = passwordResetEmail({ locale: 'ar', link: LINK, minutes: 30 });
+    expect(ar.subject).toBe('إعادة تعيين كلمة مرور مُناخة');
+    expect(ar.text).toContain('خلال 30 دقيقة');
+  });
+
+  it('say when, in UTC, and link to a new reset', () => {
+    const when = new Date('2026-11-30T08:15:42.123Z');
+    const en = passwordChangedEmail({ locale: 'en', when, forgotUrl: LINK });
+    expect(en.text).toContain('2026-11-30 08:15:42 UTC');
+    expect(en.text).toContain(`This was not me: get a new link: ${LINK}`);
+    const ar = passwordChangedEmail({ locale: 'ar', when, forgotUrl: LINK });
+    expect(ar.subject).toBe('تم تغيير كلمة مرور مُناخة');
+    expect(ar.html).toContain('dir="rtl"');
+  });
+});

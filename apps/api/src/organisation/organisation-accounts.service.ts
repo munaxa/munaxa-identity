@@ -1,0 +1,381 @@
+import { Inject, Injectable } from '@nestjs/common';
+import { anonymousAuditEvent } from '@munaxa/audit';
+import { toCorrelationId, type TenantId, type UserId } from '@munaxa/types';
+
+import { SECURITY_STACK } from '../tokens.js';
+import type { SecurityStack } from '../platform/security.js';
+import { PrismaService } from '../persistence/prisma.service.js';
+import {
+  AccountInvitations,
+  displayNameOf,
+  invitableAddress,
+  localeOf,
+  unusedInvitation,
+  type ExistingAccount,
+  type InvitedAddress,
+} from '../account/account-invitations.js';
+import type { InvitingProduct } from '../delivery/messages.js';
+
+import {
+  OrganisationRolesService,
+  type Administrator,
+  type RoleChange,
+  type RolesOutcome,
+  type RolesRefusal,
+} from './organisation-roles.service.js';
+
+/**
+ * Sign-in accounts in the caller's own organisation, added by its administrator through a product
+ * (Munaxa Work walkthrough C-1; contract in `docs/runbooks/organisation-roles.md`).
+ *
+ *     POST   …/products/:product/accounts                         add (invite or link) a login
+ *     GET    …/products/:product/accounts?ids=a,b                 who those accounts are
+ *     POST   …/products/:product/accounts/:accountId/invitation   send the invitation again
+ *     DELETE …/products/:product/accounts/:accountId/invitation   withdraw an unused invitation
+ *
+ * The caller is the same as for roles (`OrganisationRolesService.administrator`): the product's
+ * credential, the administrator's own bearer token, the product's administration grant held now,
+ * and a second factor. The read is the exception: any member holding the product's membership
+ * read grant may see the people of their own organisation's product, without a second factor,
+ * because that is what the product's own member list shows them.
+ *
+ * Adding a login follows identity#38's invitation rules exactly (`account-invitations.ts`): nobody
+ * chooses a password, the emailed link marks the address checked, at most one email per address
+ * per ten minutes, an account already in the organisation is linked rather than duplicated, and
+ * one in use is never sent a link. Two rules are added because the caller is a person, not a
+ * configured client:
+ *
+ * - **No address that already signs in elsewhere.** An address with an account in another
+ *   organisation is refused with the same `ACCOUNT_UNAVAILABLE` as a disabled account or a domain
+ *   another organisation's company sign-in owns, so the refusal does not say which.
+ * - **The default role is given in the same request, before any email**, through the role rules
+ *   (`OrganisationRolesService.assign`: self-assignment, separation of duties, step-up for a
+ *   privileged role, cookie size). A refused role sends nothing.
+ *
+ * Retrying is safe: the account found the second time is the one made the first time.
+ */
+
+export type AccountResult =
+  'invited' | 'reinvited' | 'already-invited' | 'exists' | 'company-sign-in';
+
+export interface AddedAccount {
+  readonly accountId: string;
+  readonly result: AccountResult;
+  /** Whether the address is known to belong to the person (a used link, or company sign-in). */
+  readonly emailVerified: boolean;
+  readonly role?: { readonly key: string; readonly changed: boolean };
+  /** 201 when this request created the account. */
+  readonly created: boolean;
+}
+
+export interface DirectoryEntry {
+  readonly accountId: string;
+  readonly email: string;
+  readonly displayName: string | null;
+  readonly status: string;
+  readonly emailVerified: boolean;
+  /** An invitation nobody has used yet: the person has not chosen a password. */
+  readonly invitationPending: boolean;
+}
+
+/** At most this many accounts per directory read: one page of a member list. */
+export const DIRECTORY_PAGE = 100;
+const ACCOUNT_ID = /^[A-Za-z0-9_-]{1,64}$/;
+
+const refuse = <T>(refusal: RolesRefusal): RolesOutcome<T> => ({ ok: false, refusal });
+const ok = <T>(value: T): RolesOutcome<T> => ({ ok: true, value });
+
+const verified = (account: ExistingAccount): boolean =>
+  account.emailVerifiedAt !== null || account.identitySource === 'federated';
+
+@Injectable()
+export class OrganisationAccountsService {
+  private readonly invitations: AccountInvitations;
+
+  public constructor(
+    @Inject(SECURITY_STACK) private readonly security: SecurityStack,
+    @Inject(PrismaService) private readonly prisma: PrismaService,
+    private readonly roles: OrganisationRolesService,
+  ) {
+    this.invitations = new AccountInvitations(security, prisma);
+  }
+
+  /**
+   * Add a login: link the account this address already has in the organisation, or create one and
+   * invite the person to choose a password. With `role`, give it first.
+   */
+  public async add(
+    admin: Administrator,
+    body: Readonly<Record<string, unknown>>,
+  ): Promise<RolesOutcome<AddedAccount>> {
+    const address = invitableAddress(body['email']);
+    if (address === undefined) return this.refused(admin, 'invalid-email', 'add');
+    const role = typeof body['role'] === 'string' ? body['role'] : undefined;
+    if (role !== undefined && !role.startsWith(admin.product.rolePrefix)) {
+      return this.refused(admin, 'role-not-found', 'add');
+    }
+    const profile = {
+      displayName: displayNameOf(body['displayName']),
+      locale: localeOf(body['locale']),
+    };
+
+    const found = await this.accountFor(admin, address, profile);
+    if (!found.ok) return this.refused(admin, found.refusal, 'add');
+    const { account, created } = found.value;
+
+    const given = role === undefined ? undefined : await this.roles.assign(admin, account.id, role);
+    if (given !== undefined && !given.ok) return given;
+
+    const result = await this.deliverIfNeeded(admin, account, address, profile.locale, created);
+    if (!result.ok) return this.refused(admin, result.refusal, 'add', account.id);
+    if (created) await this.record(admin, 'account.created', account.id);
+    return ok({
+      accountId: account.id,
+      result: result.value,
+      emailVerified: verified(account),
+      created,
+      ...(given === undefined ? {} : { role: roleOf(given.value) }),
+    });
+  }
+
+  /** Send the invitation again, for an account nobody has used yet. */
+  public async resend(
+    admin: Administrator,
+    accountId: string,
+  ): Promise<RolesOutcome<{ readonly accountId: string; readonly result: 'reinvited' }>> {
+    const account = await this.ownAccount(admin, accountId);
+    if (!account.ok) return account;
+    if (!unusedInvitation(account.value)) return this.refused(admin, 'account-in-use', 'resend');
+    const email = await this.emailOf(admin.tenantId, account.value.id);
+    if (email === undefined) return refuse('account-not-found');
+    if (!(await this.invitations.claimSend(admin.tenantId, email.email))) {
+      return refuse('invited-recently');
+    }
+    const sent = await this.send(admin, email, account.value.locale);
+    if (!sent) return this.refused(admin, 'invitation-not-sent', 'resend', accountId);
+    return ok({ accountId: account.value.id, result: 'reinvited' });
+  }
+
+  /**
+   * Withdraw an invitation nobody has used: every outstanding link stops working and the product's
+   * roles are taken away (by the role rules, so never the last administrator). The account stays,
+   * with its unknown password, so a later add links it again rather than making another.
+   */
+  public async withdraw(
+    admin: Administrator,
+    accountId: string,
+  ): Promise<
+    RolesOutcome<{
+      readonly accountId: string;
+      readonly revoked: true;
+      readonly rolesRemoved: readonly string[];
+    }>
+  > {
+    const account = await this.ownAccount(admin, accountId);
+    if (!account.ok) return account;
+    if (!unusedInvitation(account.value)) return this.refused(admin, 'account-in-use', 'withdraw');
+    const held = await this.roles.memberRoles(admin, account.value.id);
+    if (!held.ok) return held;
+    const removed: string[] = [];
+    for (const { key } of held.value.roles) {
+      const taken = await this.roles.remove(admin, account.value.id, key);
+      if (!taken.ok) return taken;
+      if (taken.value.changed) removed.push(key);
+    }
+    await this.security.recovery.revokeOutstanding(admin.tenantId, account.value.id);
+    await this.record(admin, 'invitation.withdrawn', account.value.id);
+    return ok({ accountId: account.value.id, revoked: true, rolesRemoved: removed });
+  }
+
+  /** Who these accounts are, in the caller's organisation only. Unknown ids are left out. */
+  public async directory(
+    tenantId: TenantId,
+    ids: readonly string[],
+  ): Promise<RolesOutcome<{ readonly accounts: readonly DirectoryEntry[] }>> {
+    const wanted = [...new Set(ids)];
+    if (
+      wanted.length === 0 ||
+      wanted.length > DIRECTORY_PAGE ||
+      !wanted.every((id) => ACCOUNT_ID.test(id))
+    ) {
+      return refuse('invalid-request');
+    }
+    const rows = await this.prisma.withTenant(tenantId, (tx) =>
+      tx.identityAccount.findMany({
+        where: { tenantId, id: { in: wanted } },
+        select: {
+          id: true,
+          identifier: true,
+          status: true,
+          identitySource: true,
+          passwordHash: true,
+          emailVerifiedAt: true,
+          createdBy: true,
+          passwordUpdatedAt: true,
+          createdAt: true,
+          displayName: true,
+          locale: true,
+        },
+      }),
+    );
+    return ok({
+      accounts: rows
+        .map((row) => {
+          const account: ExistingAccount = { ...row, id: row.id as UserId };
+          return {
+            accountId: row.id,
+            email: row.identifier,
+            displayName: row.displayName,
+            status: row.status,
+            emailVerified: verified(account),
+            invitationPending: unusedInvitation(account),
+          };
+        })
+        .sort((a, b) => a.accountId.localeCompare(b.accountId)),
+    });
+  }
+
+  /** The account this address has here, or a new one; refusals neutral across organisations. */
+  private async accountFor(
+    admin: Administrator,
+    address: InvitedAddress,
+    profile: {
+      readonly displayName?: string | undefined;
+      readonly locale?: 'en' | 'ar' | undefined;
+    },
+  ): Promise<RolesOutcome<{ readonly account: ExistingAccount; readonly created: boolean }>> {
+    const tenantId = admin.tenantId;
+    const existing = await this.invitations.find(tenantId, address.email);
+    if (existing !== undefined) {
+      if (existing.status !== 'active') return refuse('account-unavailable');
+      await this.invitations.completeProfile(tenantId, existing.id, profile);
+      return ok({ account: existing, created: false });
+    }
+    // Neither of these says which applies: both are "this address cannot be added here".
+    if (await this.invitations.elsewhere(tenantId, address.email)) {
+      return refuse('account-unavailable');
+    }
+    const connection = await this.invitations.connectionFor(address.email);
+    if (connection !== undefined && connection.tenantId !== tenantId) {
+      return refuse('account-unavailable');
+    }
+    const createdBy = `organisation-api:${admin.product.key}:${admin.userId}`;
+    const draft = { tenantId, address, createdBy, ...profile };
+    if (connection === undefined && !this.invitations.deliverable) {
+      return refuse('invitation-not-sent');
+    }
+    const id =
+      connection === undefined
+        ? await this.invitations.createLocal(draft)
+        : await this.invitations.createFederated(draft, connection.id);
+    // Another request made it a moment ago: link that one.
+    const account = await this.invitations.find(tenantId, address.email);
+    if (account === undefined) return refuse('account-not-found');
+    return ok({ account, created: id !== undefined && account.id === id });
+  }
+
+  /** Email the link when the account is an unused invitation, at most once per window. */
+  private async deliverIfNeeded(
+    admin: Administrator,
+    account: ExistingAccount,
+    address: InvitedAddress,
+    locale: 'en' | 'ar' | undefined,
+    created: boolean,
+  ): Promise<RolesOutcome<AccountResult>> {
+    if (account.identitySource === 'federated') return ok('company-sign-in');
+    if (!unusedInvitation(account)) return ok('exists');
+    if (!(await this.invitations.claimSend(admin.tenantId, address.email))) {
+      return ok('already-invited');
+    }
+    const sent = await this.send(admin, address, account.locale ?? locale);
+    if (!sent) return refuse('invitation-not-sent');
+    return ok(created ? 'invited' : 'reinvited');
+  }
+
+  private async send(
+    admin: Administrator,
+    address: InvitedAddress,
+    locale: string | null | undefined,
+  ): Promise<boolean> {
+    const organisation = await this.prisma.identityTenant.findUnique({
+      where: { id: admin.tenantId },
+      select: { key: true },
+    });
+    if (organisation === null) return false;
+    const outcome = await this.invitations.send({
+      tenantId: admin.tenantId,
+      organisation: organisation.key,
+      identifier: address.identifier,
+      invitedBy: `organisation-api:${admin.product.key}`,
+      correlationId: toCorrelationId(admin.correlationId),
+      product: admin.product.key as InvitingProduct,
+      locale: localeOf(locale),
+    });
+    return outcome === 'sent';
+  }
+
+  private async ownAccount(
+    admin: Administrator,
+    accountId: string,
+  ): Promise<RolesOutcome<ExistingAccount>> {
+    if (!ACCOUNT_ID.test(accountId)) return refuse('invalid-request');
+    const account = await this.invitations.findById(admin.tenantId, accountId);
+    return account === undefined ? refuse('account-not-found') : ok(account);
+  }
+
+  private async emailOf(tenantId: TenantId, id: UserId): Promise<InvitedAddress | undefined> {
+    const row = await this.prisma.withTenant(tenantId, (tx) =>
+      tx.identityAccount.findFirst({ where: { tenantId, id }, select: { identifier: true } }),
+    );
+    return row === null ? undefined : invitableAddress(row.identifier);
+  }
+
+  private async refused<T>(
+    admin: Administrator,
+    refusal: RolesRefusal,
+    action: string,
+    accountId?: string,
+  ): Promise<RolesOutcome<T>> {
+    await this.roles.recordRefusal(
+      admin.tenantId,
+      admin.userId,
+      admin.correlationId,
+      admin.product,
+      refusal,
+      { change: `account.${action}`, ...(accountId === undefined ? {} : { account: accountId }) },
+    );
+    return refuse(refusal);
+  }
+
+  /** The chained audit record of an account change, with the administrator who made it. */
+  private async record(admin: Administrator, change: string, accountId: string): Promise<void> {
+    // After the fact: the account exists whether or not this lands, and a retry links it without
+    // making it again, so a failure here is reported loudly rather than turned into a 503.
+    await this.security.audit
+      .write(
+        anonymousAuditEvent(admin.tenantId, toCorrelationId(admin.correlationId), {
+          name: 'config.changed',
+          outcome: 'success',
+          actor: { kind: 'user', id: admin.userId },
+          target: { type: 'account', id: accountId },
+          payload: { change, product: admin.product.key, via: 'organisation-api' },
+        }),
+      )
+      .catch((error: unknown) => {
+        process.stderr.write(
+          `${JSON.stringify({
+            level: 'error',
+            event: 'organisation.accounts_audit_failed',
+            change,
+            correlationId: admin.correlationId,
+            errorName: error instanceof Error ? error.name : 'unknown',
+          })}\n`,
+        );
+      });
+  }
+}
+
+const roleOf = (change: RoleChange): { readonly key: string; readonly changed: boolean } => ({
+  key: change.role,
+  changed: change.changed,
+});
