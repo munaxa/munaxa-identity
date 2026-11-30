@@ -1,5 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import type { AccessTokenClaims } from '@munaxa/auth';
+import type { LoginOutcome } from '@munaxa/auth';
+import { defaultPasswordHasher, dummyPasswordHash } from '@munaxa/crypto';
 import { isPlatformError } from '@munaxa/types';
 import type { AuthMethod, CorrelationId, SessionId, TenantId, UserId } from '@munaxa/types';
 import type { IdentityEnvironment } from '@identity/config';
@@ -7,7 +9,7 @@ import type { IdentityEnvironment } from '@identity/config';
 import { ENVIRONMENT, SECURITY_STACK } from '../tokens.js';
 import { PrismaService } from '../persistence/prisma.service.js';
 import type { SecurityStack } from '../platform/security.js';
-import { resolvePrincipal, verifiedClaimsIgnoringExpiry } from './principal.js';
+import { resolvePrincipal, verifiedClaimsIgnoringExpiry, type Principal } from './principal.js';
 import { tokenGrants } from './product-grants.js';
 import { SESSION_COOKIE_LIMIT_BYTES, sessionCookieBytes } from './session-size.js';
 
@@ -65,6 +67,24 @@ export type LoginFailure =
   | { readonly kind: 'rate-limited'; readonly retryAfterSeconds: number }
   | { readonly kind: 'unknown-organisation' }
   /**
+   * The password was right, no organisation was named, and the person belongs to more than one
+   * (ADR-0010). Nothing is issued but a short-lived choice (`OrganisationChoices`); the list is the
+   * person's own organisations, shown only after their password was proven.
+   */
+  | {
+      readonly kind: 'choose-organisation';
+      readonly token: string;
+      readonly ttlMs: number;
+      readonly organisations: readonly OrganisationChoice[];
+    }
+  /** A choice cookie that is missing, spent, expired, or from another browser. */
+  | { readonly kind: 'choice-expired' }
+  /**
+   * Switching organisation needs a fresh sign-in there: its second-factor rule asks for more than
+   * this session proved.
+   */
+  | { readonly kind: 'sign-in-required'; readonly organisation: string }
+  /**
    * The password (and factor) were right, but the session cookie would be larger than a browser
    * stores (Munaxa Work H-2). The session that was created for it has been revoked again. Refused
    * rather than issued, because an oversized cookie is dropped by the browser in silence and the
@@ -81,6 +101,31 @@ export type LoginResult =
       readonly claims: AccessTokenClaims;
     }
   | { readonly ok: false; readonly failure: LoginFailure };
+
+/** One organisation a person may sign in to: shown to them by name. */
+export interface OrganisationChoice {
+  readonly key: string;
+  readonly name: string;
+}
+
+/** The person behind a session, and the organisations they belong to. */
+export interface OrganisationsView {
+  readonly current: string;
+  readonly organisations: readonly (OrganisationChoice & { readonly current: boolean })[];
+}
+
+/** What the password check proved, carried to the organisation the person signs in to. */
+interface ProvenCredential {
+  readonly mfaOwed: boolean;
+  readonly authMethods: readonly AuthMethod[];
+}
+
+const provenBy = (outcome: LoginOutcome): ProvenCredential | 'password-change-required' =>
+  outcome.status === 'password-change-required'
+    ? 'password-change-required'
+    : outcome.status === 'mfa-required'
+      ? { mfaOwed: true, authMethods: ['password'] }
+      : { mfaOwed: false, authMethods: outcome.authMethods };
 
 export interface LoginRequest {
   readonly identifier: string;
@@ -169,6 +214,8 @@ export class AuthService {
   }
 
   private async attemptLogin(request: LoginRequest): Promise<LoginResult> {
+    const named = (request.organisation ?? this.environment.IDENTITY_DEFAULT_ORGANISATION).trim();
+    if (named === '') return this.signInWithoutOrganisation(request);
     const tenantId = await this.organisation(request.organisation);
     if (tenantId === undefined) {
       return { ok: false, failure: { kind: 'unknown-organisation' } };
@@ -178,14 +225,35 @@ export class AuthService {
     // while Platform 2.4.1 keys the lockout by the lowercased one only: `" victim@x"` found the same
     // account under a fresh lockout counter, so every respelling handed back a full set of guesses.
     const identifier = request.identifier.trim();
+
+    // A linked membership (ADR-0010) has no password of its own: the person's home credential is
+    // checked, with the home's lockout counter, and the session is this organisation's.
+    const member = await this.security.directory.findByIdentifier(tenantId, identifier);
+    const home =
+      member === undefined ? undefined : await this.security.homes.home(tenantId, member.userId);
+    if (member !== undefined && home?.linked === true) {
+      let proven;
+      try {
+        proven = provenBy(
+          await this.security.login.authenticate(
+            identifier,
+            request.password,
+            this.loginContext(home.tenantId, request),
+          ),
+        );
+      } catch (error) {
+        return { ok: false, failure: await this.failureOf(error) };
+      }
+      return this.continueAs(proven, { tenantId, userId: member.userId }, request);
+    }
+
     let outcome;
     try {
-      outcome = await this.security.login.authenticate(identifier, request.password, {
-        tenantId,
-        correlationId: request.correlationId,
-        ...(request.ipAddress === undefined ? {} : { ipAddress: request.ipAddress }),
-        ...(request.userAgent === undefined ? {} : { userAgent: request.userAgent }),
-      });
+      outcome = await this.security.login.authenticate(
+        identifier,
+        request.password,
+        this.loginContext(tenantId, request),
+      );
     } catch (error) {
       return { ok: false, failure: await this.failureOf(error) };
     }
@@ -198,24 +266,13 @@ export class AuthService {
         return { ok: false, failure: { kind: 'mfa-required' } };
       }
       const kind = outcome.account.mfaEnrolled ? 'verify' : 'enroll';
-      const issued = await this.security.mfaChallenges.issue({
+      return this.challenge(
         kind,
         tenantId,
-        userId: outcome.account.userId,
-        tokenVersion: outcome.account.tokenVersion,
-        userAgent: request.userAgent,
-      });
-      return {
-        ok: false,
-        failure: {
-          kind: 'mfa-required',
-          challenge: {
-            token: issued.token,
-            kind,
-            ttlMs: this.security.mfaChallenges.ttlOf(kind),
-          },
-        },
-      };
+        outcome.account.userId,
+        outcome.account.tokenVersion,
+        request,
+      );
     }
     if (outcome.status === 'password-change-required') {
       return { ok: false, failure: { kind: 'password-change-required' } };
@@ -231,6 +288,327 @@ export class AuthService {
       ipAddress: request.ipAddress,
       userAgent: request.userAgent,
     });
+  }
+
+  private loginContext(tenantId: TenantId, request: LoginRequest) {
+    return {
+      tenantId,
+      correlationId: request.correlationId,
+      ...(request.ipAddress === undefined ? {} : { ipAddress: request.ipAddress }),
+      ...(request.userAgent === undefined ? {} : { userAgent: request.userAgent }),
+    };
+  }
+
+  private async challenge(
+    kind: 'verify' | 'enroll',
+    tenantId: TenantId,
+    userId: UserId,
+    tokenVersion: number,
+    request: { readonly userAgent?: string | undefined },
+  ): Promise<LoginResult> {
+    const issued = await this.security.mfaChallenges.issue({
+      kind,
+      tenantId,
+      userId,
+      tokenVersion,
+      userAgent: request.userAgent,
+    });
+    return {
+      ok: false,
+      failure: {
+        kind: 'mfa-required',
+        challenge: { token: issued.token, kind, ttlMs: this.security.mfaChallenges.ttlOf(kind) },
+      },
+    };
+  }
+
+  /**
+   * The person proved their home credential; now sign them in to one organisation they belong to.
+   *
+   * The organisation's own rules apply here, not the home's: its membership must be active, and a
+   * second factor is owed when the home credential has one, when the password check already said
+   * so, or when this organisation's policy requires one for the roles held **here**. A factor owed
+   * becomes a challenge for this membership (verified against the home's factor by `MfaFlowService`);
+   * otherwise the session is created for this membership.
+   */
+  private async continueAs(
+    proven: ProvenCredential | 'password-change-required',
+    target: { readonly tenantId: TenantId; readonly userId: UserId },
+    request: {
+      readonly ipAddress?: string | undefined;
+      readonly userAgent?: string | undefined;
+    },
+  ): Promise<LoginResult> {
+    if (proven === 'password-change-required') {
+      return { ok: false, failure: { kind: 'password-change-required' } };
+    }
+    const member = await this.security.directory.findById(target.tenantId, target.userId);
+    if (member === undefined || member.status !== 'active') {
+      return { ok: false, failure: { kind: 'invalid-credentials' } };
+    }
+    const owed =
+      proven.mfaOwed ||
+      member.mfaEnrolled ||
+      (await this.security.mfaPolicy.requires(target.tenantId, target.userId));
+    if (owed) {
+      if (this.security.mfa === undefined) {
+        return { ok: false, failure: { kind: 'mfa-required' } };
+      }
+      return this.challenge(
+        member.mfaEnrolled ? 'verify' : 'enroll',
+        target.tenantId,
+        target.userId,
+        member.tokenVersion,
+        request,
+      );
+    }
+    return this.completeSignIn({
+      tenantId: target.tenantId,
+      userId: target.userId,
+      tokenVersion: member.tokenVersion,
+      authMethods: proven.authMethods,
+      mfaSatisfied: false,
+      ipAddress: request.ipAddress,
+      userAgent: request.userAgent,
+    });
+  }
+
+  /**
+   * A sign-in that names no organisation, on a deployment with no default (ADR-0010).
+   *
+   * The address finds its credential (`identity_sign_in_home`); the password is checked there, with
+   * that credential's own lockout; then the person goes straight to their only organisation, or picks
+   * one of theirs. An address with no credential costs a real password check against a hash nobody
+   * knows and gets the same refusal as a wrong password.
+   */
+  private async signInWithoutOrganisation(request: LoginRequest): Promise<LoginResult> {
+    const identifier = request.identifier.trim();
+    const home = await this.security.homes.signInHome(identifier);
+    if (home === undefined) {
+      await defaultPasswordHasher.verify(
+        request.password,
+        await dummyPasswordHash(defaultPasswordHasher),
+      );
+      return { ok: false, failure: { kind: 'invalid-credentials' } };
+    }
+    let outcome;
+    try {
+      outcome = await this.security.login.authenticate(
+        identifier,
+        request.password,
+        this.loginContext(home.tenantId, request),
+      );
+    } catch (error) {
+      return { ok: false, failure: await this.failureOf(error) };
+    }
+    const proven = provenBy(outcome);
+    if (proven === 'password-change-required') {
+      return { ok: false, failure: { kind: 'password-change-required' } };
+    }
+    const memberships = (
+      await this.security.homes.memberships(home.tenantId, outcome.account.userId)
+    ).filter((membership) => membership.status === 'active');
+    const only = memberships.length === 1 ? memberships[0] : undefined;
+    if (only !== undefined) {
+      return this.continueAs(proven, { tenantId: only.tenantId, userId: only.accountId }, request);
+    }
+    if (memberships.length === 0) {
+      return { ok: false, failure: { kind: 'invalid-credentials' } };
+    }
+    const issued = await this.security.organisationChoices.issue({
+      homeTenantId: home.tenantId,
+      homeUserId: outcome.account.userId,
+      homeTokenVersion: outcome.account.tokenVersion,
+      mfaOwed: proven.mfaOwed,
+      authMethods: proven.authMethods,
+      userAgent: request.userAgent,
+    });
+    return {
+      ok: false,
+      failure: {
+        kind: 'choose-organisation',
+        token: issued.token,
+        ttlMs: issued.ttlMs,
+        organisations: memberships.map((membership) => ({
+          key: membership.organisationKey,
+          name: membership.organisationName,
+        })),
+      },
+    };
+  }
+
+  /** The organisations offered by a choice still pending in this browser (to draw the list). */
+  public async pendingChoice(
+    token: string | undefined,
+    userAgent: string | undefined,
+  ): Promise<readonly OrganisationChoice[] | undefined> {
+    const record = await this.security.organisationChoices.peek(token, userAgent);
+    if (record === undefined) return undefined;
+    return (await this.security.homes.memberships(record.homeTenantId, record.homeUserId))
+      .filter((membership) => membership.status === 'active')
+      .map((membership) => ({
+        key: membership.organisationKey,
+        name: membership.organisationName,
+      }));
+  }
+
+  /**
+   * The person picked an organisation after a sign-in that named none. The choice is spent first;
+   * the home credential must still be the one whose password was proven (same version, active), and
+   * the organisation one of the person's active memberships now.
+   */
+  public async chooseOrganisation(input: {
+    readonly token: string | undefined;
+    readonly organisation: string;
+    readonly ipAddress?: string | undefined;
+    readonly userAgent?: string | undefined;
+  }): Promise<LoginResult> {
+    try {
+      const record = await this.security.organisationChoices.take(input.token, input.userAgent);
+      if (record === undefined) return { ok: false, failure: { kind: 'choice-expired' } };
+      const home = await this.security.directory.findById(record.homeTenantId, record.homeUserId);
+      if (
+        home === undefined ||
+        home.status !== 'active' ||
+        home.tokenVersion !== record.homeTokenVersion
+      ) {
+        return { ok: false, failure: { kind: 'invalid-credentials' } };
+      }
+      const wanted = input.organisation.trim().toLowerCase();
+      const target = (
+        await this.security.homes.memberships(record.homeTenantId, record.homeUserId)
+      ).find(
+        (membership) =>
+          membership.status === 'active' && membership.organisationKey.toLowerCase() === wanted,
+      );
+      if (target === undefined) return { ok: false, failure: { kind: 'invalid-credentials' } };
+      return await this.continueAs(
+        { mfaOwed: record.mfaOwed, authMethods: record.authMethods },
+        { tenantId: target.tenantId, userId: target.accountId },
+        input,
+      );
+    } catch (error) {
+      return { ok: false, failure: await this.failureOf(error) };
+    }
+  }
+
+  /** The organisations the signed-in person belongs to, for the switcher. */
+  public async organisations(
+    accessToken: string | undefined,
+  ): Promise<OrganisationsView | undefined> {
+    const resolved = await resolvePrincipal(this.security, accessToken);
+    if (!resolved.ok) return undefined;
+    const { tenantId, userId } = resolved.principal;
+    const memberships = (await this.security.homes.memberships(tenantId, userId)).filter(
+      (membership) => membership.status === 'active',
+    );
+    const current = memberships.find((membership) => membership.tenantId === tenantId);
+    if (current === undefined) return undefined;
+    return {
+      current: current.organisationKey,
+      organisations: memberships.map((membership) => ({
+        key: membership.organisationKey,
+        name: membership.organisationName,
+        current: membership.tenantId === tenantId,
+      })),
+    };
+  }
+
+  /**
+   * Move this browser's session to another organisation the same person belongs to, without asking
+   * for the password again (ADR-0010) — the way Slack and Microsoft switch.
+   *
+   * What makes that safe:
+   *
+   * - The target is found among the memberships of **the session's own account's person**, never
+   *   from anything the request names but a key, and must be active.
+   * - The new session proves exactly what the old one did: the same methods, the same second-factor
+   *   flag, and the **same start and absolute end**. Switching back and forth can never make a session
+   *   newer, longer, or more trusted than the sign-in it came from.
+   * - When the target owes a second factor this session did not prove (its policy, or a factor the
+   *   person has enrolled since), nothing is switched: the person signs in there (`sign-in-required`).
+   * - The old session ends, so one browser holds one live session.
+   */
+  public async switchOrganisation(input: {
+    readonly accessToken: string | undefined;
+    readonly organisation: string;
+    readonly ipAddress?: string | undefined;
+    readonly userAgent?: string | undefined;
+  }): Promise<LoginResult> {
+    try {
+      const resolved = await resolvePrincipal(this.security, input.accessToken);
+      if (!resolved.ok) return { ok: false, failure: { kind: 'invalid-credentials' } };
+      return await this.switchPrincipal(resolved.principal, input.organisation, input);
+    } catch (error) {
+      return { ok: false, failure: await this.failureOf(error) };
+    }
+  }
+
+  /** `switchOrganisation` for a principal already resolved (the OIDC provider's authorize). */
+  public async switchPrincipal(
+    principal: Principal,
+    organisation: string,
+    request: { readonly ipAddress?: string | undefined; readonly userAgent?: string | undefined },
+  ): Promise<LoginResult> {
+    const wanted = organisation.trim().toLowerCase();
+    const target = (
+      await this.security.homes.memberships(principal.tenantId, principal.userId)
+    ).find(
+      (membership) =>
+        membership.status === 'active' && membership.organisationKey.toLowerCase() === wanted,
+    );
+    if (target === undefined) return { ok: false, failure: { kind: 'invalid-credentials' } };
+    if (target.tenantId === principal.tenantId) {
+      return { ok: false, failure: { kind: 'invalid-credentials' } };
+    }
+    const member = await this.security.directory.findById(target.tenantId, target.accountId);
+    if (member === undefined || member.status !== 'active') {
+      return { ok: false, failure: { kind: 'invalid-credentials' } };
+    }
+    const owed =
+      member.mfaEnrolled ||
+      (await this.security.mfaPolicy.requires(target.tenantId, target.accountId));
+    if (owed && !principal.session.mfaSatisfied) {
+      return {
+        ok: false,
+        failure: { kind: 'sign-in-required', organisation: target.organisationKey },
+      };
+    }
+
+    const session = await this.security.sessions.create({
+      tenantId: target.tenantId,
+      userId: target.accountId,
+      authMethods: principal.session.authMethods,
+      mfaSatisfied: principal.session.mfaSatisfied,
+      tokenVersion: member.tokenVersion,
+      ...(request.ipAddress === undefined ? {} : { ipAddress: request.ipAddress }),
+      ...(request.userAgent === undefined ? {} : { userAgent: request.userAgent }),
+    });
+    const absolute = Math.min(session.absoluteExpiresAt, principal.session.absoluteExpiresAt);
+    await this.prisma.withTenant(target.tenantId, (tx) =>
+      tx.identitySession.updateMany({
+        where: { tenantId: target.tenantId, id: session.id },
+        data: {
+          createdAt: new Date(principal.session.createdAt),
+          absoluteExpiresAt: new Date(absolute),
+          idleExpiresAt: new Date(Math.min(session.idleExpiresAt, absolute)),
+        },
+      }),
+    );
+    await this.security.revocation
+      .revokeSession(principal.tenantId, principal.userId, principal.sessionId, 'logout')
+      .catch(() => false);
+    return this.issue(
+      target.tenantId,
+      target.accountId,
+      member.tokenVersion,
+      session.id,
+      undefined,
+      {
+        authMethods: session.authMethods,
+        mfaSatisfied: session.mfaSatisfied,
+      },
+    );
   }
 
   /**

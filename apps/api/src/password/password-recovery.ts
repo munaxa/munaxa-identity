@@ -28,6 +28,7 @@ import {
 import { sendEmail, type EmailTransport } from '../delivery/email.js';
 import {
   invitationEmail,
+  joinInvitationEmail,
   passwordChangedEmail,
   passwordResetEmail,
   type EmailLocale,
@@ -36,6 +37,7 @@ import {
 } from '../delivery/messages.js';
 import type { PrismaService } from '../persistence/prisma.service.js';
 import { unusedInvitation } from '../account/account-invitations.js';
+import type { CredentialHomes } from '../account/credential-homes.js';
 
 /**
  * Password recovery: Platform's `PasswordResetService`, made safe to run on a real deployment.
@@ -74,6 +76,11 @@ export interface PasswordRecoveryOptions {
   readonly hasher: PasswordHasher;
   readonly policy: PasswordPolicyService;
   readonly tenants: { idForKey(key: string): Promise<TenantId | undefined> };
+  /**
+   * One account per person (ADR-0010): where a linked membership's password lives, and where an
+   * address's credential is when no organisation is named. Absent: every account is its own.
+   */
+  readonly homes?: Pick<CredentialHomes, 'home' | 'signInHome' | 'join'>;
   /** Revoke every session and refresh lineage of the user. Must only touch this database. */
   readonly revokeCredentials: (tenantId: TenantId, userId: UserId) => Promise<void>;
   readonly limiter: Pick<RateLimiter, 'check'>;
@@ -110,11 +117,35 @@ export type InviteOutcome = 'sent' | 'no-account' | 'unavailable' | 'delivery-fa
 export type CompleteOutcome =
   | { readonly kind: 'completed' }
   | { readonly kind: 'invalid-token' }
+  /**
+   * The link is an invitation and its address already has a Munaxa account: it joins that account
+   * (`join`) instead of setting a second password. Testing B-4: this used to answer as a dead link.
+   */
+  | { readonly kind: 'join-required' }
   | {
       readonly kind: 'password-rejected';
       readonly code: string;
       readonly violations: readonly string[];
     }
+  | { readonly kind: 'unavailable' }
+  | { readonly kind: 'disabled' };
+
+/** Thrown inside `complete`'s unit of work to roll it back when the link must join instead. */
+class JoinRequired extends Error {
+  public constructor() {
+    super('invitation joins an existing account');
+    this.name = 'JoinRequired';
+  }
+}
+
+/** What using an invitation link to join an existing account did (`join`). */
+export type JoinOutcome =
+  | { readonly kind: 'joined' }
+  | { readonly kind: 'invalid-token' }
+  /** The address has no account elsewhere any more: the link sets a password instead. */
+  | { readonly kind: 'no-account' }
+  /** The existing account cannot be joined here (disabled, company sign-in, or not yet merged). */
+  | { readonly kind: 'cannot-join' }
   | { readonly kind: 'unavailable' }
   | { readonly kind: 'disabled' };
 
@@ -232,8 +263,9 @@ export class PasswordRecovery {
     const organisation = input.organisation.trim();
     const identifier = input.identifier.trim();
     // Malformed input gets the same answer as well-formed input. It is simply not processed.
+    // No organisation (and no default): the address finds its own credential (ADR-0010).
     const processable =
-      ORGANISATION_SHAPE.test(organisation) &&
+      (organisation === '' || ORGANISATION_SHAPE.test(organisation)) &&
       identifier.length > 0 &&
       identifier.length <= MAX_IDENTIFIER;
 
@@ -277,7 +309,7 @@ export class PasswordRecovery {
   public async inspect(input: {
     readonly organisation: string;
     readonly token: string;
-  }): Promise<'valid' | 'invalid' | 'unavailable' | 'disabled'> {
+  }): Promise<'valid' | 'join' | 'invalid' | 'unavailable' | 'disabled'> {
     const availability = this.availability;
     if (availability !== 'available') return availability;
     if (!ORGANISATION_SHAPE.test(input.organisation) || !TOKEN_SHAPE.test(input.token)) {
@@ -285,7 +317,80 @@ export class PasswordRecovery {
     }
     const tenantId = await this.#options.tenants.idForKey(input.organisation);
     if (tenantId === undefined) return 'invalid';
-    return (await this.#reset.inspect(tenantId, input.token)) === undefined ? 'invalid' : 'valid';
+    const ticket = await this.#reset.inspect(tenantId, input.token);
+    if (ticket === undefined) return 'invalid';
+    // An invitation for an address that already signs in elsewhere joins that account (ADR-0010):
+    // the page offers "join" rather than a second password.
+    return (await this.#claimedElsewhere(tenantId, ticket.userId)) ? 'join' : 'valid';
+  }
+
+  /**
+   * Use an invitation link to join the account this address already has (ADR-0010).
+   *
+   * The link proves the address is the person's; using it is their consent to join this
+   * organisation. One transaction: the invitation row is locked, the link re-checked under the lock,
+   * the row becomes a linked membership of the existing account (no password, no factor of its own,
+   * address checked; `identity_join_organisation`, which finds that account from the row's own
+   * address only), and every link for the row is revoked, so this one cannot be used again. Nothing
+   * about the existing account changes: not its password, factor, sessions or other organisations.
+   */
+  public async join(input: {
+    readonly organisation: string;
+    readonly token: string;
+    readonly ipAddress?: string | undefined;
+    readonly correlationId: CorrelationId;
+  }): Promise<JoinOutcome> {
+    const availability = this.availability;
+    if (availability !== 'available') return { kind: availability };
+    const homes = this.#options.homes;
+    if (homes === undefined) return { kind: 'unavailable' };
+    if (!ORGANISATION_SHAPE.test(input.organisation) || !TOKEN_SHAPE.test(input.token)) {
+      return { kind: 'invalid-token' };
+    }
+    const tenantId = await this.#options.tenants.idForKey(input.organisation);
+    if (tenantId === undefined) return { kind: 'invalid-token' };
+    const ticket = await this.#reset.inspect(tenantId, input.token);
+    if (ticket === undefined) return { kind: 'invalid-token' };
+
+    let result: Awaited<ReturnType<NonNullable<PasswordRecoveryOptions['homes']>['join']>>;
+    try {
+      result = await this.#options.prisma.unitOfWork(tenantId, async () => {
+        await this.#lockAccount(tenantId, ticket.userId);
+        const again = await this.#reset.inspect(tenantId, input.token);
+        if (again === undefined || again.userId !== ticket.userId) return 'not-invitation';
+        const joined = await this.#options.prisma.withTenant(tenantId, (tx) =>
+          homes.join(tx, tenantId, ticket.userId, 'invitation-link'),
+        );
+        if (joined === 'joined') await this.#reset.revokeAll(tenantId, ticket.userId);
+        return joined;
+      });
+    } catch (error) {
+      this.#log('error', 'auth.invitation.join_failed', {
+        correlationId: input.correlationId,
+        error: (error as Error).name,
+      });
+      return { kind: 'unavailable' };
+    }
+
+    await this.#audit(
+      tenantId,
+      input.correlationId,
+      'auth.password.reset.completed',
+      result === 'joined' ? 'success' : 'failure',
+      ticket.userId,
+      { kind: 'invitation-join', result },
+    );
+    switch (result) {
+      case 'joined':
+        return { kind: 'joined' };
+      case 'no-account':
+        return { kind: 'no-account' };
+      case 'ambiguous':
+      case 'unavailable':
+        return { kind: 'cannot-join' };
+      default:
+        return { kind: 'invalid-token' };
+    }
   }
 
   /**
@@ -348,12 +453,10 @@ export class PasswordRecovery {
           });
         }
         // An invitation's first use while its address already signs in to another organisation:
-        // refused, so an address is in use in one organisation at a time even though an unused
-        // invitation no longer reserves it (Work security review 02, S2-1).
+        // no second password for one person. The link joins that account instead (`join`,
+        // ADR-0010), and says so, rather than reading as a dead link (Testing B-4).
         if (await this.#claimedElsewhere(tenantId, ticket.userId)) {
-          throw new PlatformError('Account cannot be recovered', {
-            code: 'AUTH_RESET_TOKEN_INVALID',
-          });
+          throw new JoinRequired();
         }
         await this.#reset.complete(tenantId, input.token, input.password);
         // The link reached this person's mailbox and came back: the address is theirs. Docs and
@@ -366,6 +469,7 @@ export class PasswordRecovery {
         );
       });
     } catch (error) {
+      if (error instanceof JoinRequired) return { kind: 'join-required' };
       if (isPlatformError(error) && error.code === 'AUTH_RESET_TOKEN_INVALID') {
         await this.#audit(
           tenantId,
@@ -437,6 +541,9 @@ export class PasswordRecovery {
     if (this.availability !== 'available') return 'unavailable';
     const options = this.#options;
     let recipient: UserId | undefined;
+    // An address that already signs in elsewhere is invited to join with that account (ADR-0010):
+    // the same link, different words. Asked once here, for every inviter.
+    const joining = await this.#inUseElsewhere(input.tenantId, input.identifier);
     const service = new PasswordResetService({
       store: options.store,
       directory: options.directory,
@@ -446,7 +553,7 @@ export class PasswordRecovery {
       pepper: options.pepper,
       deliver: async (delivery) => {
         recipient = delivery.userId;
-        await this.#deliverInvitation(input, delivery);
+        await this.#deliverInvitation({ ...input, joining }, delivery);
       },
       onReset: (tenantId, userId) => options.revokeCredentials(tenantId, userId),
     });
@@ -480,6 +587,13 @@ export class PasswordRecovery {
       { kind: 'invitation', invitedBy: input.invitedBy },
     );
     return 'sent';
+  }
+
+  /** Whether this address signs in to an organisation other than `tenantId`. One boolean. */
+  async #inUseElsewhere(tenantId: TenantId, identifier: string): Promise<boolean> {
+    const rows = await this.#options.prisma.$queryRaw<{ elsewhere: boolean }[]>`
+      select identity_identifier_elsewhere(${tenantId}, ${identifier.trim().toLowerCase()}) as elsewhere`;
+    return rows[0]?.elsewhere === true;
   }
 
   /** Whether this account is an unused invitation whose address is in use in another organisation. */
@@ -528,14 +642,40 @@ export class PasswordRecovery {
     correlationId: CorrelationId,
     language: EmailLocale | undefined,
   ): Promise<void> {
-    const tenantId = await this.#options.tenants.idForKey(organisation);
+    const homes = this.#options.homes;
+    let tenantId: TenantId | undefined;
+    if (organisation === '') {
+      // No organisation named: the address's own credential, wherever it is (ADR-0010).
+      tenantId = (await homes?.signInHome(identifier))?.tenantId;
+    } else {
+      tenantId = await this.#options.tenants.idForKey(organisation);
+    }
     if (tenantId === undefined) return;
+
+    let holder = await this.#options.directory.findByIdentifier(tenantId, identifier);
+    // A linked membership's password is its person's home's: the link resets that one.
+    const home =
+      holder === undefined || homes === undefined
+        ? undefined
+        : await homes.home(tenantId, holder.userId);
+    if (home?.linked === true) {
+      tenantId = home.tenantId;
+      holder = await this.#options.directory.findById(home.tenantId, home.userId);
+    }
+    if (tenantId !== undefined && (organisation === '' || home?.linked === true)) {
+      organisation =
+        (
+          await this.#options.prisma.identityTenant.findUnique({
+            where: { id: tenantId },
+            select: { key: true },
+          })
+        )?.key ?? organisation;
+    }
 
     // An account with no password signs in through its company's directory, and its password is
     // the company's to reset. Issuing a link would let a mailbox set a Munaxa password on it, which
     // is a way round the company's own controls (and the database refuses a federated row with a
     // password anyway). The answer to the caller was already the uniform "accepted"; nothing is sent.
-    const holder = await this.#options.directory.findByIdentifier(tenantId, identifier);
     if (holder !== undefined && holder.passwordHash === null) return;
 
     // A service per request, so the delivery callback knows which organisation the link is for and
@@ -627,6 +767,7 @@ export class PasswordRecovery {
       readonly organisation: string;
       readonly product?: InvitingProduct | undefined;
       readonly locale?: EmailLocale | undefined;
+      readonly joining?: boolean;
     },
     input: DeliverResetInput,
   ): Promise<void> {
@@ -642,7 +783,7 @@ export class PasswordRecovery {
       where: { id: input.tenantId },
       select: { name: true },
     });
-    const rendered = invitationEmail({
+    const rendered = (invitation.joining === true ? joinInvitationEmail : invitationEmail)({
       locale,
       link: this.#link(invitation.organisation, input.token, locale, invitation.product),
       days,

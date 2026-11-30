@@ -83,7 +83,6 @@ export class OidcAccountsService {
     private readonly oidc: OidcProviderService,
   ) {
     this.invitations = new AccountInvitations(security, prisma);
-    // Startup refused a listed client that shares its organisation (`oidcProviderIssues`).
     this.inviters = new Set(inviteClientIds(environment.IDENTITY_OIDC_INVITE_CLIENTS));
   }
 
@@ -120,15 +119,8 @@ export class OidcAccountsService {
         ? { ok: false, status: 403, error: 'organisation_not_served' }
         : { ok: false, status: 503, error: 'organisation_unavailable' };
     }
-    // Startup refused a configured inviter sharing its organisation; a served organisation is data,
-    // so the same rule is checked here, now (the review M-1 guard of identity#39).
-    const shared = servesManyOrganisations(client)
-      ? this.oidc.configuredClientsOf(served.key, client.clientId).length > 0
-      : await this.oidc.servedByAnotherClient(served.tenantId, client.clientId);
-    if (shared) {
-      this.log('warn', 'oidc.accounts.organisation_shared', context, { client: client.clientId });
-      return { ok: false, status: 403, error: 'organisation_shared' };
-    }
+    // An organisation may be shared by several products (ADR-0010, owner decision 30 Nov 2026): the
+    // identity#39 refusal is gone. Each product still gives access by its own roles.
     const tenantId = served.tenantId;
     const organisation = served.key;
     const correlationId = toCorrelationId(context.correlationId);

@@ -24,6 +24,8 @@ import { Reauthentication } from '../mfa/reauthentication.js';
 import { createStepUp } from '../mfa/step-up.js';
 import { buildIdentityMfa, type IdentityMfa } from '../mfa/mfa-runtime.js';
 import { AccountLockdown, CredentialRevocation } from '../account/credential-revocation.js';
+import { CredentialHomes } from '../account/credential-homes.js';
+import { OrganisationChoices } from '../auth/organisation-choice.js';
 import { revocationAuditor, type RevocationAuditor } from '../account/revocation-audit.js';
 import { PrismaAuditRepository } from '../persistence/audit-repository.adapter.js';
 import { PrismaRefreshTokenStore } from '../persistence/refresh-token-store.adapter.js';
@@ -113,6 +115,10 @@ export interface SecurityStack {
   readonly cache: CachePort;
   /** Changing a password while signed in. */
   readonly passwordChange: PasswordChange;
+  /** Whose credential an account signs in with, and which organisations a person belongs to. */
+  readonly homes: CredentialHomes;
+  /** Pending "which organisation?" choices after a sign-in that named none. */
+  readonly organisationChoices: OrganisationChoices;
   close(): Promise<void>;
 }
 
@@ -150,6 +156,7 @@ export const buildSecurityStack = async (
   const { cache } = handle;
 
   const directory = new PrismaUserDirectory(prisma);
+  const homes = new CredentialHomes(prisma);
   const sessionStore = new PrismaSessionStore(prisma);
   const refreshStore = new PrismaRefreshTokenStore(prisma);
   const roleRepository = new PrismaRoleRepository(prisma);
@@ -295,6 +302,7 @@ export const buildSecurityStack = async (
     hasher: defaultPasswordHasher,
     policy,
     tenants: new TenantDirectory(prisma),
+    homes,
     // Runs inside the completion's unit of work: `CredentialRevocation` writes through
     // `withTenant`, which joins it, so the revocation commits with the password change or not at all.
     revokeCredentials: async (tenantId, userId) => {
@@ -329,12 +337,14 @@ export const buildSecurityStack = async (
     // Outstanding reset links are bound to the old password already; revoking them as well means
     // the table says so, rather than leaving rows that only fail on use.
     revokeResetLinks: (tenantId, userId) => recovery.revokeOutstanding(tenantId, userId),
+    homes,
     limiter: createChangeLimiter(cache),
     stepUp: createStepUp({
       mfa,
       reauthentication,
       flaggedEnrolled: async (tenantId, userId) =>
         (await directory.findById(tenantId, userId))?.mfaEnrolled === true,
+      credentialOf: (tenantId, userId) => homes.home(tenantId, userId),
     }),
     audit,
     log: (level, event, fields) => {
@@ -396,6 +406,8 @@ export const buildSecurityStack = async (
     reauthentication,
     cache,
     passwordChange,
+    homes,
+    organisationChoices: new OrganisationChoices(cache),
     close: async () => {
       await recovery.idle();
       await handle.close();

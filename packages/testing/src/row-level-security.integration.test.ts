@@ -210,11 +210,39 @@ describe('what Identity deliberately does not copy from Munaxa Work', () => {
     // H-1, migrations 20261129210000 and 20261130120000), so the runtime role needs no INSERT on
     // `identity_tenant`, and one question answered with a single boolean: whether an address
     // already signs in to another organisation (C-1), which returns no row, id or organisation.
+    //
+    // ADR-0010 (one account per person) adds the only functions that answer across organisations,
+    // each about one person and only ever asked for the account that just proved its credential or
+    // holds a live session: where its credential lives, which organisations it belongs to, where an
+    // address signs in when no organisation is named, and joining by an invitation link. Plus a
+    // trigger that keeps a linked membership naming only its own person, and two operator commands.
     expect(rows.map((row: { proname: string }) => row.proname).sort()).toEqual([
+      'identity_account_linked_person_check',
       'identity_create_customer_organisation',
       'identity_create_organisation',
+      'identity_credential_home',
       'identity_identifier_elsewhere',
+      'identity_join_organisation',
+      'identity_person_duplicates',
+      'identity_person_memberships',
+      'identity_person_merge',
+      'identity_sign_in_home',
     ]);
+    // The merge and its listing belong to the operator, not to the runtime role.
+    for (const signature of [
+      'identity_person_duplicates()',
+      'identity_person_merge(text, text, text, text, text)',
+    ]) {
+      const { rows: allowed } = await app.client.query<{ allowed: boolean }>(
+        `select has_function_privilege(current_user, $1, 'execute') as allowed`,
+        [signature],
+      );
+      expect({ signature, allowed: allowed[0]?.allowed }).toEqual({ signature, allowed: false });
+    }
+    // And the runtime role cannot read the person table, even by setting the policy's switch.
+    await expect(app.client.query('select * from identity_person')).rejects.toThrow(
+      /permission denied/i,
+    );
     // The customer writer belongs to the operator, not to the runtime role (review 02, S2-11).
     const { rows: privilege } = await app.client.query<{ allowed: boolean }>(
       `select has_function_privilege(current_user,

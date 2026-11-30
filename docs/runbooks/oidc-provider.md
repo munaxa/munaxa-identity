@@ -139,11 +139,12 @@ Using the link sets the password and marks the address checked, so the person's 
 
 ## Failures
 
-| Symptom                                     | Cause                                                                       |
-| ------------------------------------------- | --------------------------------------------------------------------------- |
-| "This sign-in link is not valid" (Identity) | Unknown client id, or the redirect URI is not registered exactly.           |
-| Back at Docs with `access_denied`           | The person's Identity session is in another organisation than the client's. |
-| Docs: "That sign-in could not be completed" | Token exchange refused: wrong secret (`invalid_client`) or a spent code.    |
+| Symptom                                     | Cause                                                                                                                                                                |
+| ------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| "This sign-in link is not valid" (Identity) | Unknown client id, or the redirect URI is not registered exactly.                                                                                                    |
+| Back at Docs with `login_required`          | `prompt=none` while the session is in another organisation; a normal sign-in switches automatically when the person belongs to the client's organisation (ADR-0010). |
+| Back at Docs with `access_denied`           | The person's Identity session is in an organisation the client does not serve, and they are not a member of the client's.                                            |
+| Docs: "That sign-in could not be completed" | Token exchange refused: wrong secret (`invalid_client`) or a spent code.                                                                                             |
 
 Logs: `oidc.token.refused` (with a reason), `oidc.token.client_refused`,
 `oidc.authorize.organisation_mismatch`. Audit: `auth.token.issued` with `kind: oidc-id-token`.

@@ -12,7 +12,8 @@ import {
 import type { Request, Response } from 'express';
 import { randomUUID } from 'node:crypto';
 
-import { SESSION_COOKIE } from '../auth/cookies.js';
+import { SESSION_COOKIE, issueCookies, rememberOrganisation } from '../auth/cookies.js';
+import { AuthService } from '../auth/auth.service.js';
 import { withPageCsp } from '../ui/layout.js';
 import { oidcErrorPage } from '../ui/oidc-error.page.js';
 import { OidcAccountsService } from './oidc-accounts.service.js';
@@ -42,6 +43,7 @@ export class OidcProviderController {
     private readonly oidc: OidcProviderService,
     private readonly accounts: OidcAccountsService,
     private readonly organisations: OidcOrganisationsService,
+    private readonly auth: AuthService,
   ) {}
 
   @Get('.well-known/openid-configuration')
@@ -110,6 +112,28 @@ export class OidcProviderController {
             : `/api/auth/mfa/enroll?reason=required&returnTo=${encodeURIComponent(outcome.returnTo)}`,
         );
         return;
+      case 'switch': {
+        const switched = await this.auth.switchPrincipal(outcome.principal, outcome.organisation, {
+          ...(request.ip === undefined ? {} : { ipAddress: request.ip }),
+          ...(typeof request.headers['user-agent'] === 'string'
+            ? { userAgent: request.headers['user-agent'] }
+            : {}),
+        });
+        if (switched.ok) {
+          issueCookies(response, switched, this.auth.sessionCookieMaxAge);
+          rememberOrganisation(response, outcome.organisation);
+          response.redirect(303, outcome.returnTo);
+          return;
+        }
+        // A second factor this session did not prove, or anything else: sign in there.
+        response.redirect(
+          303,
+          `/api/auth/login?organisation=${encodeURIComponent(outcome.organisation)}${
+            switched.failure.kind === 'sign-in-required' ? '&reason=mfa' : ''
+          }&returnTo=${encodeURIComponent(outcome.returnTo)}`,
+        );
+        return;
+      }
       default:
         response.redirect(303, outcome.url);
     }

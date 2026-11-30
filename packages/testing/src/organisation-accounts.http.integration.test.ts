@@ -86,6 +86,9 @@ const asOwner = async <T extends pg.QueryResultRow>(
     const result = await owner.query<T>(sql, values);
     await owner.query('commit');
     return result.rows;
+  } catch (error) {
+    await owner.query('rollback');
+    throw error;
   } finally {
     owner.release();
   }
@@ -203,6 +206,19 @@ const choosePassword = async (link: URL): Promise<number> =>
     })
   ).status;
 
+/** Join with the account the address already has (ADR-0010), from an invitation link. */
+const joinWith = async (link: URL): Promise<number> =>
+  (
+    await fetch(`${base}/api/auth/password/join`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json', origin: ISSUER },
+      body: JSON.stringify({
+        organisation: link.searchParams.get('org'),
+        token: link.searchParams.get('token'),
+      }),
+    })
+  ).status;
+
 const rolesOf = async (userId: string, tenant = org.id): Promise<string[]> =>
   (await security.roles.listAssignments(tenant, userId as UserId)).map((r) => r.roleId).sort();
 
@@ -234,6 +250,8 @@ beforeAll(async () => {
     IDENTITY_PRODUCT_CREDENTIAL_WORK: CREDENTIAL,
     IDENTITY_PRODUCT_CREDENTIAL_WORK_NEXT: NEXT_CREDENTIAL,
     MFA_PRIVILEGED_ROLES: 'work-org-admin',
+    // Every link in this file is used from one address; the edge budget is not under test here.
+    EDGE_PASSWORD_RESET_PER_IP_LIMIT: '10000',
   };
   saved = { ...process.env };
   for (const key of Object.keys(process.env)) {
@@ -478,15 +496,14 @@ describe('adding a login for a new person (C-1)', () => {
 });
 
 describe('what an administrator cannot do through it', () => {
-  it('answers one neutral refusal for another organisation, a foreign company domain and a disabled account', async () => {
+  it('answers one neutral refusal for a foreign company domain and a disabled account', async () => {
     const admin = await holding('work-org-admin');
-    const elsewhere = await person(other.id);
     const disabled = await person();
     await asOwner(org.id, `update identity_account set status = 'disabled' where id = $1`, [
       disabled.id,
     ]);
     const answers: unknown[] = [];
-    for (const email of [elsewhere.email, `x-${run}@${FOREIGN_DOMAIN}`, disabled.email]) {
+    for (const email of [`x-${run}@${FOREIGN_DOMAIN}`, disabled.email]) {
       const answer = await call('POST', `${ROUTES}/accounts`, admin.token, {
         email,
         role: 'work-employee',
@@ -497,10 +514,32 @@ describe('what an administrator cannot do through it', () => {
     }
     expect(new Set(answers.map((a) => JSON.stringify(a))).size).toBe(1);
     expect(answers[0]).toMatchObject({ code: 'ACCOUNT_UNAVAILABLE' });
-    // Nothing was made, given or sent.
-    expect(await accountsIn(org.id, elsewhere.email)).toBe(0);
+  });
+
+  it('invites an address in use in another organisation to join with that account, touching nothing there (ADR-0010)', async () => {
+    const admin = await holding('work-org-admin');
+    const elsewhere = await person(other.id);
+    const added = await call('POST', `${ROUTES}/accounts`, admin.token, {
+      email: elsewhere.email,
+      role: 'work-employee',
+    });
+    expect(added.status).toBe(201);
+    const { accountId } = (await added.json()) as { accountId: string };
+    expect(accountId).not.toBe(elsewhere.id);
+    // The other organisation's account, roles and sessions are untouched.
     expect(await rolesOf(elsewhere.id, other.id)).toEqual([]);
-    expect(await invitationsTo(elsewhere.email)).toHaveLength(0);
+    const [mail] = await invitationsTo(elsewhere.email);
+    expect(mail?.subject).toMatch(/join/);
+    // The link offers to join; choosing a password through it is refused, and the link survives.
+    const link = linkIn(mail?.body ?? '');
+    expect(await choosePassword(link)).toBe(409);
+    expect(await joinWith(link)).toBe(200);
+    expect(await joinWith(link)).toBe(400);
+    // The person signs in here with the password they already had, and holds this role here.
+    const here = await signIn(elsewhere.email, PASSWORD);
+    expect(here.ok).toBe(true);
+    expect(await rolesOf(accountId)).toEqual(['work-employee']);
+    expect((await signIn(elsewhere.email, NEW_PASSWORD)).ok).toBe(false);
   });
 
   it('cannot see or touch accounts of another organisation', async () => {
@@ -578,7 +617,7 @@ describe('what an administrator cannot do through it', () => {
 
 /** Security review 02 (staff onboarding): the negative cases, one per finding. */
 describe('review 02: what adding a login can no longer be used for', () => {
-  it('S2-1: an unused invitation elsewhere reserves nothing; its link stops working once the address is used', async () => {
+  it('S2-1: an unused invitation elsewhere reserves nothing; once the address is used its link only joins', async () => {
     const foreign = await holding('work-org-admin', other.id, other.key);
     const admin = await holding('work-org-admin');
     const email = `squatted-${run}@example.test`;
@@ -593,12 +632,15 @@ describe('review 02: what adding a login can no longer be used for', () => {
     );
     expect(await choosePassword(linkIn(mine?.body ?? ''))).toBe(200);
 
-    // The other organisation's link is now refused, and it cannot send another.
-    expect(await choosePassword(linkIn(theirs?.body ?? ''))).toBe(400);
+    // The other organisation's link can no longer choose a password: it can only offer to join
+    // with the account the person now has (ADR-0010), which the person decides.
+    expect(await choosePassword(linkIn(theirs?.body ?? ''))).toBe(409);
     await windowPassed(email, other.id);
     const again = await call('POST', `${ROUTES}/accounts`, foreign.token, { email });
-    expect(again.status).toBe(409);
-    expect(await again.json()).toMatchObject({ code: 'ACCOUNT_UNAVAILABLE' });
+    expect(again.status).toBe(200);
+    const latest = (await invitationsTo(email)).at(-1);
+    expect(latest?.subject).toMatch(/join/);
+    expect(await joinWith(linkIn(latest?.body ?? ''))).toBe(200);
   });
 
   it("S2-1, S2-4: at most a day's allowance of new accounts per organisation, then 429 and nothing made", async () => {
@@ -708,15 +750,15 @@ describe('review 02 addendum 1', () => {
     } finally {
       await security.cache.delete(key);
     }
-    // And a refused address spends the allowance too: the elsewhere answer is never free.
+    // And an address in use elsewhere spends the allowance like any other (it is invited to join).
     const spent = (await security.cache.get<number>(key)) ?? 0;
     expect(
       (await call('POST', `${ROUTES}/accounts`, admin.token, { email: known.email })).status,
-    ).toBe(409);
+    ).toBe(201);
     expect(await security.cache.get<number>(key)).toBe(spent + 1);
   });
 
-  it('A1-2: two organisations’ invitations for one address used at once: exactly one wins', async () => {
+  it('A1-2: two organisations’ invitations for one address used at once: exactly one sets the password, the other can only join', async () => {
     const foreign = await holding('work-org-admin', other.id, other.key);
     const admin = await holding('work-org-admin');
     const email = `twice-${run}@example.test`;
@@ -725,7 +767,10 @@ describe('review 02 addendum 1', () => {
     const links = (await invitationsTo(email)).map((mail) => linkIn(mail.body));
     expect(links).toHaveLength(2);
     const outcomes = await Promise.all(links.map((link) => choosePassword(link)));
-    expect([...outcomes].sort()).toEqual([200, 400]);
+    expect([...outcomes].sort()).toEqual([200, 409]);
+    // The loser's link is intact and joins the winner's account (ADR-0010).
+    const joined = await Promise.all(links.map((link) => joinWith(link)));
+    expect([...joined].sort()).toEqual([200, 400]);
   });
 
   it('A1-3: an operator-made owner reserves the address; SQL and TS agree on what reserves', async () => {
@@ -775,13 +820,14 @@ describe('review 02 addendum 1', () => {
         elsewhere: reservesAddress({ ...row, id: 'x', displayName: null, locale: null } as never),
       });
     }
-    // The new customer's owner an operator invited: another organisation cannot add it.
+    // The new customer's owner an operator invited: another organisation invites them to join,
+    // with nothing changed in the owner's own organisation (ADR-0010).
     const owner = cases.find(
       (c) => c.row.createdBy === 'operator-invite:TKT-1' && c.row.status === 'active',
     );
     const answer = await call('POST', `${ROUTES}/accounts`, admin.token, { email: owner?.email });
-    expect(answer.status).toBe(409);
-    expect(await answer.json()).toMatchObject({ code: 'ACCOUNT_UNAVAILABLE' });
+    expect(answer.status).toBe(201);
+    expect(await accountsIn(other.id, owner?.email ?? '')).toBe(1);
   });
 
   it('A1-6: a resend whose email did not leave can be retried at once, and then one link lives', async () => {
@@ -846,35 +892,26 @@ describe('review 02 addendum 2', () => {
     expect(await tooSoon.json()).toMatchObject({ code: 'INVITED_RECENTLY' });
     expect(await spent()).toBe(before);
 
-    // Once an email would go out, the allowance is spent and the address is refused, role and all.
+    // Once an email would go out, the allowance is spent and the email invites the person to join
+    // with the account they now have (ADR-0010); the role is this organisation's to give.
     await windowPassed(email);
     const again = await call('POST', `${ROUTES}/accounts`, admin.token, {
       email,
       role: 'work-employee',
     });
-    expect(again.status).toBe(409);
-    expect(await again.json()).toMatchObject({ code: 'ACCOUNT_UNAVAILABLE' });
+    expect(again.status).toBe(200);
     expect(await spent()).toBe(before + 1);
-    expect(await rolesOf(accountId)).toEqual([]);
-    // The refusal keeps the window closed: asking again at once asks nothing more, and answers
-    // the same refusal, never `already-invited` with the role (Addendum 3, L-C).
+    expect(await rolesOf(accountId)).toEqual(['work-employee']);
+    expect((await invitationsTo(email)).at(-1)?.subject).toMatch(/join/);
+    // Asking again at once sends nothing more.
     const resend = await call('POST', `${ROUTES}/accounts/${accountId}/invitation`, admin.token);
-    expect(resend.status).toBe(409);
-    expect(await resend.json()).toMatchObject({ code: 'ACCOUNT_UNAVAILABLE' });
-    const readd = await call('POST', `${ROUTES}/accounts`, admin.token, {
-      email,
-      role: 'work-employee',
-    });
-    expect(readd.status).toBe(409);
-    expect(await readd.json()).toMatchObject({ code: 'ACCOUNT_UNAVAILABLE' });
-    expect(await rolesOf(accountId)).toEqual([]);
+    expect(resend.status).toBe(429);
     expect(await spent()).toBe(before + 1);
     await windowPassed(email);
     const resent = await call('POST', `${ROUTES}/accounts/${accountId}/invitation`, admin.token);
-    expect(resent.status).toBe(409);
-    expect(await resent.json()).toMatchObject({ code: 'ACCOUNT_UNAVAILABLE' });
+    expect(resent.status).toBe(200);
     expect(await spent()).toBe(before + 2);
-    expect(await invitationsTo(email)).toHaveLength(1);
+    expect(await invitationsTo(email)).toHaveLength(3);
   });
 
   it('L-1: the allowance spent, a re-add or resend sends nothing and asks nothing', async () => {
@@ -945,5 +982,192 @@ describe('review 02 addendum 2', () => {
     expect(retried.status).toBe(200);
     expect(await retried.json()).toMatchObject({ result: 'reinvited' });
     expect(await invitationsTo(email)).toHaveLength(2);
+  });
+});
+
+/** ADR-0010: one account per person, a member of several organisations with a role in each. */
+describe('one account, many organisations (ADR-0010)', () => {
+  /** A person whose home is `other`, invited into `org` with a role and joined by the link. */
+  const joined = async (role = 'work-employee') => {
+    const home = await person(other.id);
+    const admin = await holding('work-org-admin');
+    const added = await call('POST', `${ROUTES}/accounts`, admin.token, {
+      email: home.email,
+      role,
+    });
+    expect(added.status).toBe(201);
+    const { accountId } = (await added.json()) as { accountId: string };
+    const [mail] = await invitationsTo(home.email);
+    expect(await joinWith(linkIn(mail?.body ?? ''))).toBe(200);
+    return { home, memberId: accountId as UserId };
+  };
+
+  const claimsOf = (access: string) =>
+    JSON.parse(Buffer.from(access.split('.')[1] ?? '', 'base64url').toString('utf8')) as {
+      sub: string;
+      tid: string;
+      sid: string;
+    };
+
+  it('signs in to each organisation with one password; each session is that organisation’s own', async () => {
+    const { home, memberId } = await joined();
+    const here = await signIn(home.email, PASSWORD, org.key);
+    const there = await signIn(home.email, PASSWORD, other.key);
+    if (!here.ok || !there.ok) throw new Error('sign-in failed');
+    expect(claimsOf(here.access)).toMatchObject({ sub: memberId, tid: org.id });
+    expect(claimsOf(there.access)).toMatchObject({ sub: home.id, tid: other.id });
+    // Roles stay per organisation: the role given here is not held at home.
+    expect(await rolesOf(memberId)).toEqual(['work-employee']);
+    expect(await rolesOf(home.id, other.id)).toEqual([]);
+  });
+
+  it('asks which organisation after a sign-in that names none, and the choice is single use', async () => {
+    const { home, memberId } = await joined();
+    const first = await auth.login({
+      identifier: home.email,
+      password: PASSWORD,
+      organisation: '',
+      userAgent: 'test-agent',
+      correlationId: toCorrelationId(`corr-${randomUUID()}`),
+    });
+    expect(first.ok).toBe(false);
+    if (first.ok || first.failure.kind !== 'choose-organisation') throw new Error('no choice');
+    expect(first.failure.organisations.map((o) => o.key).sort()).toEqual(
+      [org.key, other.key].sort(),
+    );
+    // Another browser cannot use the ticket.
+    expect(await auth.pendingChoice(first.failure.token, 'another-agent')).toBeUndefined();
+    const chosen = await auth.chooseOrganisation({
+      token: first.failure.token,
+      organisation: org.key,
+      userAgent: 'test-agent',
+    });
+    if (!chosen.ok) throw new Error('choice refused');
+    expect(claimsOf(chosen.access)).toMatchObject({ sub: memberId, tid: org.id });
+    const again = await auth.chooseOrganisation({
+      token: first.failure.token,
+      organisation: org.key,
+      userAgent: 'test-agent',
+    });
+    expect(again).toEqual({ ok: false, failure: { kind: 'choice-expired' } });
+  });
+
+  it('never lets a choice name an organisation the person does not belong to', async () => {
+    const { home } = await joined();
+    const stranger = { key: `stranger-${run}`, id: randomUUID() as TenantId };
+    const owner = await ownerPool.connect();
+    await createOrganisation(owner, stranger.key, stranger.id);
+    owner.release();
+    const first = await auth.login({
+      identifier: home.email,
+      password: PASSWORD,
+      organisation: '',
+      userAgent: 'test-agent',
+      correlationId: toCorrelationId(`corr-${randomUUID()}`),
+    });
+    if (first.ok || first.failure.kind !== 'choose-organisation') throw new Error('no choice');
+    const chosen = await auth.chooseOrganisation({
+      token: first.failure.token,
+      organisation: stranger.key,
+      userAgent: 'test-agent',
+    });
+    expect(chosen.ok).toBe(false);
+  });
+
+  it('switches organisation from a live session, ending the old one; never into a stranger', async () => {
+    const { home, memberId } = await joined();
+    const there = await signIn(home.email, PASSWORD, other.key);
+    if (!there.ok) throw new Error('sign-in failed');
+    const view = await auth.organisations(there.access);
+    expect(view?.current).toBe(other.key);
+    expect(view?.organisations.map((o) => o.key).sort()).toEqual([org.key, other.key].sort());
+
+    const switched = await auth.switchOrganisation({
+      accessToken: there.access,
+      organisation: org.key,
+    });
+    if (!switched.ok) throw new Error('switch refused');
+    expect(claimsOf(switched.access)).toMatchObject({ sub: memberId, tid: org.id });
+    // The old session is over.
+    expect(await auth.organisations(there.access)).toBeUndefined();
+
+    const stranger = await auth.switchOrganisation({
+      accessToken: switched.access,
+      organisation: `nobody-${run}`,
+    });
+    expect(stranger.ok).toBe(false);
+  });
+
+  it('a membership disabled by its organisation stops there only', async () => {
+    const { home, memberId } = await joined();
+    await asOwner(org.id, `update identity_account set status = 'disabled' where id = $1`, [
+      memberId,
+    ]);
+    expect((await signIn(home.email, PASSWORD, org.key)).ok).toBe(false);
+    expect((await signIn(home.email, PASSWORD, other.key)).ok).toBe(true);
+    const there = await signIn(home.email, PASSWORD, other.key);
+    if (!there.ok) throw new Error('sign-in failed');
+    const switched = await auth.switchOrganisation({
+      accessToken: there.access,
+      organisation: org.key,
+    });
+    expect(switched.ok).toBe(false);
+  });
+
+  it('a change to the home credential ends the sessions of every membership', async () => {
+    const { home, memberId } = await joined();
+    const here = await signIn(home.email, PASSWORD, org.key);
+    if (!here.ok) throw new Error('sign-in failed');
+    const before = await security.directory.findById(org.id, memberId);
+    await security.directory.incrementTokenVersion(other.id, home.id);
+    const after = await security.directory.findById(org.id, memberId);
+    expect(after?.tokenVersion).toBe((before?.tokenVersion ?? 0) + 1);
+    expect(await auth.organisations(here.access)).toBeUndefined();
+  });
+
+  it('a linked membership has no password of its own, and names only its own person', async () => {
+    const { home, memberId } = await joined();
+    const [row] = await asOwner<{ password_hash: string | null; linked_person_id: string }>(
+      org.id,
+      'select password_hash, linked_person_id from identity_account where id = $1',
+      [memberId],
+    );
+    expect(row?.password_hash).toBeNull();
+    await expect(
+      asOwner(org.id, `update identity_account set password_hash = 'x' where id = $1`, [memberId]),
+    ).rejects.toThrow(/ck_identity_account_linked/);
+    // Another address's account in this organisation cannot be pointed at this person.
+    const stranger = await person(org.id);
+    await expect(
+      asOwner(
+        org.id,
+        `update identity_account set linked_person_id = $1, password_hash = null,
+           password_algorithm = null where id = $2`,
+        [row?.linked_person_id, stranger.id],
+      ),
+    ).rejects.toThrow();
+    // The person's own home cannot become a membership of itself.
+    await expect(
+      asOwner(
+        other.id,
+        `update identity_account set linked_person_id = $1, password_hash = null,
+           password_algorithm = null where id = $2`,
+        [row?.linked_person_id, home.id],
+      ),
+    ).rejects.toThrow();
+  });
+
+  it('the runtime role reads no person row and cannot merge accounts', async () => {
+    const appPool = new pg.Pool({ connectionString: APPLICATION_URL, max: 1 });
+    try {
+      await expect(appPool.query('select * from identity_person')).rejects.toThrow(
+        /permission denied/i,
+      );
+      await expect(
+        appPool.query("select identity_person_merge('a', 'b', 'c', 'd', 'e')"),
+      ).rejects.toThrow(/permission denied/i);
+    } finally {
+      await appPool.end();
+    }
   });
 });

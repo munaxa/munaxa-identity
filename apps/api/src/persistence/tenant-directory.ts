@@ -27,6 +27,15 @@ export class TenantDirectory {
     return row === null || row.status !== 'active' ? undefined : (row.id as TenantId);
   }
 
+  /** The organisation's name as Munaxa recorded it (an operator or product typed it, not a visitor). */
+  public async nameForKey(key: string): Promise<string | undefined> {
+    const row = await this.prisma.identityTenant.findUnique({
+      where: { key: key.trim().toLowerCase() },
+      select: { name: true, status: true },
+    });
+    return row === null || row.status !== 'active' ? undefined : row.name;
+  }
+
   public async exists(tenantId: TenantId): Promise<boolean> {
     const row = await this.prisma.identityTenant.findUnique({
       where: { id: tenantId },

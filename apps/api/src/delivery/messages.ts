@@ -194,6 +194,51 @@ export const invitationEmail = (input: {
       });
 };
 
+/**
+ * An invitation for an address that already has a Munaxa account (ADR-0010): join the inviting
+ * organisation with it. No password is chosen; using the link is the person's yes. Fixed wording,
+ * like every invitation: nothing the inviting administrator typed reaches the message.
+ */
+export const joinInvitationEmail = (input: {
+  readonly locale: EmailLocale;
+  readonly link: string;
+  readonly days: number;
+  readonly product?: InvitingProduct | undefined;
+  readonly organisationName?: string | null | undefined;
+}): RenderedEmail => {
+  const name = productName(input.product, input.locale);
+  const organisation = organisationNameOf(input.organisationName);
+  const whoAr = organisation === undefined ? 'مؤسسة' : `«${organisation}»`;
+  const whoEn = organisation ?? 'An organisation';
+  return input.locale === 'ar'
+    ? render({
+        locale: 'ar',
+        subject: `دعوة للانضمام إلى ${whoAr} في ${name}`,
+        paragraphs: [
+          `دعتك ${whoAr} للانضمام إليها في ${name}.`,
+          `لديك حساب في منكسا بهذا البريد الإلكتروني. استخدم هذا الرابط خلال ${daysIn('ar', input.days)} للانضمام به: تبقى كلمة مرورك والتحقق بخطوتين كما هما، وتسجّل بهما الدخول إلى كل مؤسساتك.`,
+        ],
+        link: { href: input.link, label: 'الانضمام' },
+        after: [
+          'لن يطلب منك أحد من مُناخة كلمة مرورك أبدًا. إذا لم تكن تتوقع هذه الرسالة، يمكنك تجاهلها: لن يتغيّر شيء.',
+        ],
+        other: `${whoEn} has invited you to join it on ${productName(input.product, 'en')}. Use the link above to join with your existing Munaxa account.`,
+      })
+    : render({
+        locale: 'en',
+        subject: `${whoEn} invited you to join it on ${name}`,
+        paragraphs: [
+          `${whoEn} has invited you to join it on ${name}.`,
+          `You already have a Munaxa account with this email address. Use this link within ${daysIn('en', input.days)} to join with it: your password and two-step verification stay as they are, and you use them for every organisation you belong to.`,
+        ],
+        link: { href: input.link, label: 'Join' },
+        after: [
+          'Nobody at Munaxa will ever ask you for your password. If you were not expecting this, you can ignore this message: nothing changes.',
+        ],
+        other: `دعتك ${whoAr} للانضمام إليها في ${productName(input.product, 'ar')}. استخدم الرابط أعلاه للانضمام بحسابك الحالي في منكسا.`,
+      });
+};
+
 export const passwordChangedEmail = (input: {
   readonly locale: EmailLocale;
   readonly when: Date;

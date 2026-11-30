@@ -147,6 +147,14 @@ export const mfaReset = async (
   const tenantId = await tenantOf(deps, input.organisation);
   const account = await accountOf(deps, tenantId, input);
   const userId = account.userId;
+  // A linked membership (ADR-0010) has no factor of its own: the person's factor lives with their
+  // home account, which is the one to reset.
+  const home = await deps.security.homes.home(tenantId, userId);
+  if (home?.linked === true) {
+    throw new OperatorError(
+      `Account ${userId} is a linked membership; its factor belongs to account ${home.userId} of another organisation. Reset that account.`,
+    );
+  }
   const mfa = deps.security.mfa;
   const enrolled =
     mfa === undefined

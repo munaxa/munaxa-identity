@@ -56,9 +56,11 @@ reference.
   `--reference` with `--apply`;
 - an organisation key that already exists, unless you add `--existing-organisation` because a
   previous run of this command made it (a rerun after a failure finishes the job);
-- an owner address that already signs in to another organisation (ask for another address);
 - an existing organisation where anybody other than this owner already administers Munaxa Work: it
   can never hand a live customer's administration to an address an operator typed.
+
+An owner address that already signs in to another organisation is not refused: the invitation
+asks the owner to join with that account (ADR-0010), and they sign in with the password they have.
 
 **Reruns.** A rerun with `--existing-organisation` changes nothing that is right. Within ten
 minutes of the last email it sends none (`already-sent`); once the owner has chosen a password it

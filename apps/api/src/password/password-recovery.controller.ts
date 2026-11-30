@@ -13,6 +13,9 @@ import {
   donePage,
   forgotPage,
   invalidLinkPage,
+  joinPage,
+  joinRefusedPage,
+  joinedPage,
   resetPage,
   unavailablePage,
   type ForgotNotice,
@@ -28,6 +31,8 @@ import { withPageCsp } from '../ui/layout.js';
  *     POST /api/auth/password/forgot   ask for a link            202, whatever the address
  *     GET  /api/auth/password/reset    inspect a link            never consumes it
  *     POST /api/auth/password/reset    set the new password      consumes it, atomically
+ *     POST /api/auth/password/join     join with an existing account (an invitation for an
+ *                                      address that already signs in elsewhere, ADR-0010)
  *
  * Every route answers 404 when recovery is disabled, so a disabled deployment does not advertise
  * a feature it does not have, and 503 when it is enabled but cannot deliver, so nothing is
@@ -161,11 +166,28 @@ export class PasswordRecoveryController {
       return;
     }
     if (json) {
-      response.status(200).json({ valid: state === 'valid' });
+      response
+        .status(200)
+        .json(state === 'join' ? { valid: true, join: true } : { valid: state === 'valid' });
       return;
     }
     if (state === 'invalid') {
       withPageCsp(response).status(200).type('html').send(invalidLinkPage(language));
+      return;
+    }
+    if (state === 'join') {
+      withPageCsp(response)
+        .status(200)
+        .type('html')
+        .send(
+          joinPage({
+            language,
+            organisation,
+            organisationName: await this.organisationName(organisation),
+            token: token ?? '',
+            product,
+          }),
+        );
       return;
     }
     withPageCsp(response)
@@ -230,6 +252,26 @@ export class PasswordRecoveryController {
         }
         response.status(400).json({ code: 'AUTH_RESET_TOKEN_INVALID' });
         return;
+      case 'join-required':
+        // The address already has a Munaxa account: offer to join with it (Testing B-4), the link
+        // is untouched.
+        if (form) {
+          withPageCsp(response)
+            .status(409)
+            .type('html')
+            .send(
+              joinPage({
+                language,
+                organisation,
+                organisationName: await this.organisationName(organisation),
+                token,
+                product,
+              }),
+            );
+          return;
+        }
+        response.status(409).json({ code: 'AUTH_JOIN_REQUIRED' });
+        return;
       case 'password-rejected':
         if (form) {
           withPageCsp(response)
@@ -262,7 +304,85 @@ export class PasswordRecoveryController {
         response.status(503).json({ code: 'AUTH_RESET_UNAVAILABLE' });
     }
   }
+
+  /**
+   * Join an organisation with the account this address already has, using the invitation link
+   * (ADR-0010). Spends the link; changes nothing about the existing account.
+   */
+  @Post('join')
+  @HttpCode(200)
+  public async join(
+    @Body() body: Record<string, unknown>,
+    @Req() request: Request,
+    @Res() response: Response,
+  ): Promise<void> {
+    const form = isForm(request);
+    const language = languageOf(text(body.lang));
+    const organisation = text(body.organisation).trim() || this.defaultOrganisation;
+    const product = signInProductOf(body.product);
+    const outcome = await this.recovery.join({
+      organisation,
+      token: text(body.token),
+      correlationId: toCorrelationId(correlation(request)),
+      ...(request.ip === undefined ? {} : { ipAddress: request.ip }),
+    });
+    if (outcome.kind === 'disabled') {
+      notFound(response);
+      return;
+    }
+    if (!form) {
+      response
+        .status(joinStatus(outcome.kind))
+        .json(
+          outcome.kind === 'joined'
+            ? { ok: true }
+            : { code: `AUTH_JOIN_${outcome.kind.replaceAll('-', '_').toUpperCase()}` },
+        );
+      return;
+    }
+    const page = withPageCsp(response).status(joinStatus(outcome.kind)).type('html');
+    switch (outcome.kind) {
+      case 'joined':
+        page.send(
+          joinedPage({
+            language,
+            organisation,
+            organisationName: await this.organisationName(organisation),
+            product,
+          }),
+        );
+        return;
+      case 'invalid-token':
+        page.send(invalidLinkPage(language));
+        return;
+      case 'no-account':
+      case 'cannot-join':
+        page.send(joinRefusedPage(language, outcome.kind));
+        return;
+      default:
+        response.setHeader('retry-after', '30');
+        page.send(unavailablePage(language));
+    }
+  }
+
+  /** The organisation's recorded name for a page, or its key when it has none. */
+  private async organisationName(organisation: string): Promise<string> {
+    return (
+      (await this.security.tenants.nameForKey(organisation).catch(() => undefined)) ?? organisation
+    );
+  }
 }
+
+const joinStatus = (kind: string): number =>
+  kind === 'joined'
+    ? 200
+    : kind === 'invalid-token'
+      ? 400
+      : kind === 'disabled'
+        ? 404
+        : kind === 'unavailable'
+          ? 503
+          : 409;
 
 const notFound = (response: Response): void => {
   response.status(404).json({ code: 'NOT_FOUND' });

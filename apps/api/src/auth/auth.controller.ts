@@ -13,11 +13,16 @@ import {
   clearSessionCookies,
   issueChallengeCookie,
   issueCookies,
+  ORGANISATION_CHOICE_COOKIE,
   ORGANISATION_HINT_COOKIE,
   ORGANISATION_KEY_SHAPE,
+  clearOrganisationChoiceCookie,
+  issueOrganisationChoiceCookie,
   rememberOrganisation,
   rememberedOrganisation,
 } from './cookies.js';
+import { chooseOrganisationPage, switchOrganisationPage } from '../ui/organisation.page.js';
+import type { LoginResult } from './auth.service.js';
 import { withPageCsp } from '../ui/layout.js';
 
 /**
@@ -130,6 +135,34 @@ export class AuthController {
 
     const form = wantsHtml(request, body);
 
+    if (!result.ok && result.failure.kind === 'choose-organisation') {
+      // The password was right and the person belongs to several organisations (ADR-0010). No
+      // session yet: a short-lived choice cookie, then the list of their own organisations.
+      issueOrganisationChoiceCookie(
+        response,
+        result.failure.token,
+        Math.ceil(result.failure.ttlMs / 1_000),
+      );
+      response.setHeader('cache-control', 'no-store');
+      if (form !== undefined) {
+        const language = typeof body.lang === 'string' && body.lang === 'ar' ? 'ar' : 'en';
+        const product = signInProductOf(body.product);
+        response.redirect(
+          303,
+          `/api/auth/login/organisation?lang=${language}&returnTo=${encodeURIComponent(form)}${
+            product === undefined ? '' : `&product=${product}`
+          }`,
+        );
+        return;
+      }
+      response.status(409).json({
+        code: 'AUTH_ORGANISATION_CHOICE',
+        organisations: result.failure.organisations,
+        expiresInSeconds: Math.ceil(result.failure.ttlMs / 1_000),
+      });
+      return;
+    }
+
     if (!result.ok) {
       this.noteUnavailable(request, result.failure);
       const challenge =
@@ -182,6 +215,178 @@ export class AuthController {
       return;
     }
     response.json({ ok: true });
+  }
+
+  /** The person's organisations, after a sign-in that named none (ADR-0010). */
+  @Get('login/organisation')
+  public async organisationChoice(
+    @Query('lang') language: string | undefined,
+    @Query('returnTo') returnTo: string | undefined,
+    @Query('product') product: string | undefined,
+    @Req() request: Request,
+    @Res() response: Response,
+  ): Promise<void> {
+    const lang = language === 'ar' ? 'ar' : 'en';
+    const organisations = await this.auth
+      .pendingChoice(cookie(request, ORGANISATION_CHOICE_COOKIE), userAgent(request))
+      .catch(() => undefined);
+    response.setHeader('cache-control', 'no-store');
+    if (organisations === undefined || organisations.length === 0) {
+      response.redirect(
+        303,
+        `/api/auth/login?lang=${lang}&error=choice&returnTo=${encodeURIComponent(safeReturnTo(returnTo))}`,
+      );
+      return;
+    }
+    withPageCsp(response)
+      .status(200)
+      .type('html')
+      .send(
+        chooseOrganisationPage({
+          language: lang,
+          returnTo: safeReturnTo(returnTo),
+          product: signInProductOf(product),
+          organisations,
+        }),
+      );
+  }
+
+  @Post('login/organisation')
+  @HttpCode(200)
+  public async chooseOrganisation(
+    @Body() body: Record<string, unknown>,
+    @Req() request: Request,
+    @Res() response: Response,
+  ): Promise<void> {
+    const organisation = text(body.organisation);
+    const result = await this.auth.chooseOrganisation({
+      token: cookie(request, ORGANISATION_CHOICE_COOKIE),
+      organisation,
+      ...(request.ip === undefined ? {} : { ipAddress: request.ip }),
+      ...(userAgent(request) === undefined ? {} : { userAgent: userAgent(request) }),
+    });
+    clearOrganisationChoiceCookie(response);
+    this.finishSignIn(request, response, body, result, organisation);
+  }
+
+  /** Which organisations the signed-in person belongs to: a page, or JSON for a product's menu. */
+  @Get('organisations')
+  public async organisations(
+    @Query('lang') language: string | undefined,
+    @Query('returnTo') returnTo: string | undefined,
+    @Req() request: Request,
+    @Res() response: Response,
+  ): Promise<void> {
+    const view = await this.auth
+      .organisations(cookie(request, SESSION_COOKIE))
+      .catch(() => undefined);
+    response.setHeader('cache-control', 'no-store');
+    if ((request.headers.accept ?? '').includes('application/json')) {
+      if (view === undefined) {
+        response.status(401).json({ code: 'AUTH_INVALID_CREDENTIALS' });
+        return;
+      }
+      response.status(200).json(view);
+      return;
+    }
+    withPageCsp(response)
+      .status(200)
+      .type('html')
+      .send(
+        switchOrganisationPage({
+          language: language === 'ar' ? 'ar' : 'en',
+          returnTo: safeReturnTo(returnTo),
+          organisations: view?.organisations,
+        }),
+      );
+  }
+
+  /**
+   * Move this browser's session to another of the person's organisations (ADR-0010). No password
+   * again, unless that organisation asks for a second factor this session did not prove: then the
+   * person signs in there.
+   */
+  @Post('organisations/switch')
+  @HttpCode(200)
+  public async switchOrganisation(
+    @Body() body: Record<string, unknown>,
+    @Req() request: Request,
+    @Res() response: Response,
+  ): Promise<void> {
+    const organisation = text(body.organisation);
+    const result = await this.auth.switchOrganisation({
+      accessToken: cookie(request, SESSION_COOKIE),
+      organisation,
+      ...(request.ip === undefined ? {} : { ipAddress: request.ip }),
+      ...(userAgent(request) === undefined ? {} : { userAgent: userAgent(request) }),
+    });
+    this.finishSignIn(request, response, body, result, organisation);
+  }
+
+  /**
+   * The end of every sign-in step after the password: cookies and the way on for a success, the
+   * second-factor page for a challenge, the sign-in page (with a coarse reason) for anything else.
+   */
+  private finishSignIn(
+    request: Request,
+    response: Response,
+    body: Record<string, unknown>,
+    result: LoginResult,
+    organisation: string,
+  ): void {
+    const form = wantsHtml(request, body);
+    const language = typeof body.lang === 'string' && body.lang === 'ar' ? 'ar' : 'en';
+    const product = signInProductOf(body.product);
+    response.setHeader('cache-control', 'no-store');
+    if (result.ok) {
+      issueCookies(response, result, this.auth.sessionCookieMaxAge);
+      rememberOrganisation(response, optional(organisation));
+      if (form !== undefined) {
+        response.redirect(303, form);
+        return;
+      }
+      response.json({ ok: true });
+      return;
+    }
+    this.noteUnavailable(request, result.failure);
+    const challenge = result.failure.kind === 'mfa-required' ? result.failure.challenge : undefined;
+    if (challenge !== undefined) {
+      issueChallengeCookie(response, challenge.token, Math.ceil(challenge.ttlMs / 1_000));
+      if (form !== undefined) {
+        const page = challenge.kind === 'verify' ? '/api/auth/mfa' : '/api/auth/mfa/enroll';
+        response.redirect(303, `${page}?lang=${language}&returnTo=${encodeURIComponent(form)}`);
+        return;
+      }
+      response.status(401).json({
+        code: challenge.kind === 'verify' ? 'AUTH_MFA_REQUIRED' : 'AUTH_MFA_ENROLLMENT_REQUIRED',
+        expiresInSeconds: Math.ceil(challenge.ttlMs / 1_000),
+      });
+      return;
+    }
+    if (result.failure.kind === 'sign-in-required') {
+      const key = result.failure.organisation;
+      if (form !== undefined) {
+        response.redirect(
+          303,
+          `/api/auth/login?lang=${language}&reason=mfa&organisation=${encodeURIComponent(key)}&returnTo=${encodeURIComponent(form)}${
+            product === undefined ? '' : `&product=${product}`
+          }`,
+        );
+        return;
+      }
+      response.status(403).json({ code: 'AUTH_SIGN_IN_REQUIRED', organisation: key });
+      return;
+    }
+    if (form !== undefined) {
+      response.redirect(
+        303,
+        `/api/auth/login?lang=${language}&error=${
+          result.failure.kind === 'choice-expired' ? 'choice' : reasonCode(result.failure)
+        }&returnTo=${encodeURIComponent(form)}${product === undefined ? '' : `&product=${product}`}`,
+      );
+      return;
+    }
+    refuse(response, result.failure);
   }
 
   @Post('refresh')
@@ -327,7 +532,8 @@ const knownError = (value: string | undefined): SignInPageOptions['error'] =>
   value === 'password-policy' ||
   value === 'unavailable' ||
   value === 'sso' ||
-  value === 'too-large'
+  value === 'too-large' ||
+  value === 'choice'
     ? value
     : undefined;
 

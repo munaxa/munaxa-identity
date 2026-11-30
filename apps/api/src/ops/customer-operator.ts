@@ -238,9 +238,8 @@ const ownerAccount = async (
     return existing;
   }
   if (await invitations.elsewhere(tenantId, plan.owner.email)) {
-    throw new OperatorError(
-      'That address already signs in to another organisation. Ask the owner for another address.',
-    );
+    // One account per person (ADR-0010): the owner's invitation link joins the account they have.
+    deps.out('owner: this address already has a Munaxa account; the invitation joins with it');
   }
   const id = await invitations.createLocal({
     tenantId,

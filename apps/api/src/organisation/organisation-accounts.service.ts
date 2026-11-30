@@ -47,9 +47,10 @@ import {
  * one in use is never sent a link. Two rules are added because the caller is a person, not a
  * configured client:
  *
- * - **No address that already signs in elsewhere.** An address with an account in another
- *   organisation is refused with the same `ACCOUNT_UNAVAILABLE` as a disabled account or a domain
- *   another organisation's company sign-in owns, so the refusal does not say which.
+ * - **An address that already signs in elsewhere joins with that account** (ADR-0010). It is invited
+ *   like any other address; its link offers to join this organisation with the existing account and
+ *   changes nothing about it. Only a disabled account here, or a domain another organisation's
+ *   company sign-in owns, answers `ACCOUNT_UNAVAILABLE`.
  * - **The default role is given in the same request, before any email**, through the role rules
  *   (`OrganisationRolesService.assign`: self-assignment, separation of duties, step-up for a
  *   privileged role, cookie size). A refused role sends nothing.
@@ -311,10 +312,9 @@ export class OrganisationAccountsService {
     // the answer, so once it is spent no address can tell "in use elsewhere" from "free"
     // (review 02 Addendum 1, A1-1). It also bounds how often the elsewhere check below runs.
     if (!(await this.withinDailyAllowance(admin))) return refuse('new-account-limit');
-    // Neither of these says which applies: both are "this address cannot be added here".
-    if (await this.invitations.elsewhere(tenantId, address.email)) {
-      return refuse('account-unavailable');
-    }
+    // An address already in use elsewhere is invited like any other: its link joins that account
+    // (ADR-0010), with the person's own yes, and changes nothing about it. Only a company sign-in
+    // domain another organisation owns is refused.
     const connection = await this.invitations.connectionFor(address.email);
     if (connection !== undefined && connection.tenantId !== tenantId) {
       return refuse('account-unavailable');
@@ -364,8 +364,8 @@ export class OrganisationAccountsService {
    * 1. the ten-minute window per address (`recent` when it is still closed: nothing else is asked);
    * 2. at most `REINVITES_PER_ADDRESS_PER_DAY` a day per address (`INVITED_RECENTLY`);
    * 3. one of the organisation's day's allowance (`NEW_ACCOUNT_LIMIT`), as for a new address;
-   * 4. only then whether the address is in use elsewhere (`ACCOUNT_UNAVAILABLE`), whose link
-   *    would be refused.
+   *
+   * (An address in use elsewhere is no longer refused here: its link joins, ADR-0010.)
    *
    * A refusal keeps the window closed, so asking again costs the same ten minutes, and is
    * remembered for that window: an add or resend inside it answers the same refusal (L-C).
@@ -389,7 +389,7 @@ export class OrganisationAccountsService {
     return refuse(refused);
   }
 
-  /** Steps 2 to 4 of `reinvite`, once the window is claimed: why no email may go out, if any. */
+  /** Steps 2 and 3 of `reinvite`, once the window is claimed: why no email may go out, if any. */
   private async gateRefusal(
     admin: Administrator,
     email: string,
@@ -402,7 +402,6 @@ export class OrganisationAccountsService {
     );
     if (sent > REINVITES_PER_ADDRESS_PER_DAY) return 'invited-recently';
     if (!(await this.withinDailyAllowance(admin))) return 'new-account-limit';
-    if (await this.invitations.elsewhere(admin.tenantId, email)) return 'account-unavailable';
     return undefined;
   }
 

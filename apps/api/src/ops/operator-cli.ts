@@ -22,6 +22,7 @@ import {
 } from './sso-operator.js';
 import { roleRemove } from './role-operator.js';
 import { workCustomerCreate } from './customer-operator.js';
+import { personDuplicates, personMerge } from './person-operator.js';
 
 /**
  * `node dist/ops/operator-cli.js <command> [--organisation key] [--account id] [--reference ref] [--apply]`
@@ -52,6 +53,13 @@ import { workCustomerCreate } from './customer-operator.js';
  *   sso-account-create      pre-create a company sign-in account [--role]   --connection-id --account
  *   sso-account-convert     move a password account to company sign-in      --connection-id --account-id
  *
+ * One account per person (ADR-0010, `person-operator.ts`, `docs/runbooks/organisation-roles.md`):
+ *
+ *   person-duplicates  list addresses with an account in more than one organisation (no --apply)
+ *   person-merge       make one of those accounts a linked membership of the other
+ *                      --organisation --account-id (home) --link-organisation --link-account-id
+ *                      --reference
+ *
  * `--account-id` is preferred to `--account`: an identifier is an email address, and a task
  * override is recorded in CloudTrail.
  *
@@ -61,7 +69,7 @@ import { workCustomerCreate } from './customer-operator.js';
 const USAGE =
   'usage: operator-cli <mfa-reset|account-disable|account-email-verified|sessions-revoke-unsatisfied|mfa-reencrypt|role-assign|role-remove|work-customer-create|' +
   'sso-connection-add|sso-connection-enable|sso-connection-disable|sso-connection-list|' +
-  'sso-account-create|sso-account-convert> ' +
+  'sso-account-create|sso-account-convert|person-duplicates|person-merge> ' +
   '--organisation <key> [--account-id <id> | --account <identifier>] [--reference <ticket>] [--apply]';
 
 /** Flags that take no value. Everything else is `--name value`. */
@@ -192,6 +200,19 @@ export const runCommand = async (deps: OperatorDeps, argv: readonly string[]): P
         connectionId: options['connection-id'],
         account: options.account,
         role: options.role,
+        reference: options.reference,
+        apply,
+      });
+      return;
+    case 'person-duplicates':
+      await personDuplicates(deps);
+      return;
+    case 'person-merge':
+      await personMerge(deps, {
+        organisation: options.organisation,
+        accountId: options['account-id'],
+        linkOrganisation: options['link-organisation'],
+        linkAccountId: options['link-account-id'],
         reference: options.reference,
         apply,
       });

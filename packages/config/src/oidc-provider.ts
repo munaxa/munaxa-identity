@@ -303,22 +303,10 @@ export const oidcProviderIssues = (resolved: OidcView): { key: string; problem: 
       });
       continue;
     }
-    // A multi-organisation client's organisations are data: each is checked when it invites.
-    if (servesManyOrganisations(client)) continue;
-    const sharing = clients.filter(
-      (other) =>
-        other.clientId !== id &&
-        // Organisation keys are looked up case-insensitively (`TenantDirectory.idForKey`).
-        other.organisation.toLowerCase() === client.organisation.toLowerCase(),
-    );
-    if (sharing.length > 0) {
-      issues.push({
-        key: 'IDENTITY_OIDC_INVITE_CLIENTS',
-        problem:
-          `${id} shares organisation ${client.organisation} with ` +
-          `${sharing.map((other) => other.clientId).join(', ')}: an inviting client must be the only client of its organisation.`,
-      });
-    }
+    // An inviting client may share its organisation with other products' clients (owner decision,
+    // 30 Nov 2026, ADR-0010): a customer with several products keeps one organisation. Each product
+    // still decides access by its own roles; a product that provisions every member of the
+    // organisation on first sign-in (Docs JIT) is configured to, by that customer.
   }
   for (const id of inviteClientIds(resolved.IDENTITY_OIDC_ORGANISATION_CLIENTS)) {
     const client = clients.find((candidate) => candidate.clientId === id);

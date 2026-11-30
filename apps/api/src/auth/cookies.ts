@@ -167,3 +167,34 @@ export const rememberOrganisation = (response: Response, key: string | undefined
 /** The remembered organisation, if the cookie holds a well-formed key. */
 export const rememberedOrganisation = (value: unknown): string | undefined =>
   typeof value === 'string' && ORGANISATION_KEY_SHAPE.test(value) ? value : undefined;
+
+/**
+ * The pending "which organisation?" choice after a sign-in that named none (ADR-0010,
+ * `OrganisationChoices`). Built like the MFA challenge cookie: `__Host-`, `HttpOnly`,
+ * `SameSite=Strict`, short-lived, an opaque random value nothing else accepts.
+ */
+export const ORGANISATION_CHOICE_COOKIE = '__Host-mx_orgchoice';
+
+export const issueOrganisationChoiceCookie = (
+  response: Response,
+  token: string,
+  ttlSeconds: number,
+): void => {
+  setCookies(response, [
+    {
+      name: ORGANISATION_CHOICE_COOKIE,
+      value: token,
+      options: {
+        path: '/',
+        maxAgeSeconds: ttlSeconds,
+        secure: true,
+        httpOnly: true,
+        sameSite: 'strict',
+      },
+    },
+  ]);
+};
+
+export const clearOrganisationChoiceCookie = (response: Response): void => {
+  setCookies(response, [clearCookie(ORGANISATION_CHOICE_COOKIE, '/')]);
+};

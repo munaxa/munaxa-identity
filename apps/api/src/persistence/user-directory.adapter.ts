@@ -1,7 +1,8 @@
 import type { AccountStatus, CredentialRecord, UserDirectoryPort } from '@munaxa/interfaces';
 import type { TenantId, UserId } from '@munaxa/types';
 
-import type { PrismaService } from './prisma.service.js';
+import { homeCredentialState } from '../account/credential-homes.js';
+import type { PrismaService, TenantClient } from './prisma.service.js';
 
 /**
  * Accounts, as Platform's `CredentialRecord` projection of them.
@@ -13,6 +14,21 @@ import type { PrismaService } from './prisma.service.js';
  * that defence back down. A single indexed lookup on `(tenant_id, identifier_normalized)` is the
  * same query shape either way, which is why the normalised column exists and why nothing here
  * branches before the query.
+ *
+ * **A linked membership** (ADR-0010) is projected with its person's home credential, so every check
+ * Platform and Identity make against this record holds the membership to the credential it signs in
+ * with:
+ *
+ * - `passwordHash` is **null**: nothing verifies a password against a membership. Sign-in checks the
+ *   home's (`AuthService`), so a Platform call that reached a membership directly fails closed.
+ * - `status` is the membership's own unless the home is not active, in which case it is the home's:
+ *   a person disabled at home is disabled everywhere; an organisation disabling its membership
+ *   affects that organisation only.
+ * - `tokenVersion` is the membership's **plus** the home's. Both only ever increase, so a password
+ *   change, reset, factor change or disablement at home moves the version of every membership, and
+ *   every token and session minted before it fails its next check; a bump of the membership alone
+ *   moves only that organisation's.
+ * - `mfaEnrolled` and `mustChangePassword` are the home's: the factor is the person's.
  */
 export class PrismaUserDirectory implements UserDirectoryPort {
   public constructor(private readonly prisma: PrismaService) {}
@@ -21,19 +37,19 @@ export class PrismaUserDirectory implements UserDirectoryPort {
     tenantId: TenantId,
     identifier: string,
   ): Promise<CredentialRecord | undefined> {
-    const row = await this.prisma.withTenant(tenantId, (tx) =>
-      tx.identityAccount.findFirst({
+    return this.prisma.withTenant(tenantId, async (tx) => {
+      const row = await tx.identityAccount.findFirst({
         where: { tenantId, identifierNormalized: identifier.trim().toLowerCase() },
-      }),
-    );
-    return row === null ? undefined : credentialOf(row);
+      });
+      return row === null ? undefined : projected(tx, row);
+    });
   }
 
   public async findById(tenantId: TenantId, userId: UserId): Promise<CredentialRecord | undefined> {
-    const row = await this.prisma.withTenant(tenantId, (tx) =>
-      tx.identityAccount.findFirst({ where: { tenantId, id: userId } }),
-    );
-    return row === null ? undefined : credentialOf(row);
+    return this.prisma.withTenant(tenantId, async (tx) => {
+      const row = await tx.identityAccount.findFirst({ where: { tenantId, id: userId } });
+      return row === null ? undefined : projected(tx, row);
+    });
   }
 
   public async updatePasswordHash(
@@ -41,9 +57,11 @@ export class PrismaUserDirectory implements UserDirectoryPort {
     userId: UserId,
     passwordHash: string,
   ): Promise<void> {
+    // Never on a linked membership (the constraint would refuse it too): its password is its home's,
+    // and changes there (`CredentialHomes.home`).
     await this.prisma.withTenant(tenantId, (tx) =>
       tx.identityAccount.updateMany({
-        where: { tenantId, id: userId },
+        where: { tenantId, id: userId, linkedPersonId: null },
         data: {
           passwordHash,
           passwordAlgorithm: algorithmOf(passwordHash),
@@ -65,9 +83,11 @@ export class PrismaUserDirectory implements UserDirectoryPort {
       const updated = await tx.identityAccount.update({
         where: { id: userId },
         data: { tokenVersion: { increment: 1 } },
-        select: { tokenVersion: true },
+        select: { tokenVersion: true, linkedPersonId: true },
       });
-      return updated.tokenVersion;
+      if (updated.linkedPersonId === null) return updated.tokenVersion;
+      const home = await homeCredentialState(tx, tenantId, userId);
+      return updated.tokenVersion + (home?.tokenVersion ?? 0);
     });
   }
 
@@ -98,6 +118,7 @@ const algorithmOf = (encoded: string): string => encoded.split('$')[1] ?? 'unkno
 
 interface AccountRow {
   id: string;
+  linkedPersonId: string | null;
   tenantId: string;
   identifier: string;
   passwordHash: string | null;
@@ -107,6 +128,27 @@ interface AccountRow {
   mustChangePassword: boolean;
   passwordUpdatedAt: Date | null;
 }
+
+/** The record Platform sees: the row itself, or for a linked membership its home's credential. */
+const projected = async (tx: TenantClient, row: AccountRow): Promise<CredentialRecord> => {
+  if (row.linkedPersonId === null) return credentialOf(row);
+  const home = await homeCredentialState(tx, row.tenantId, row.id);
+  if (home === undefined) {
+    // The home is gone: nothing can sign in as this membership.
+    return { ...credentialOf(row), passwordHash: null, status: 'disabled', mfaEnrolled: false };
+  }
+  return {
+    ...credentialOf(row),
+    passwordHash: null,
+    status: row.status !== 'active' ? platformStatus(row.status) : platformStatus(home.status),
+    tokenVersion: row.tokenVersion + home.tokenVersion,
+    mfaEnrolled: home.mfaEnrolled,
+    mustChangePassword: home.mustChangePassword,
+    ...(home.passwordUpdatedAt === null
+      ? {}
+      : { passwordUpdatedAt: home.passwordUpdatedAt.getTime() }),
+  };
+};
 
 const credentialOf = (row: AccountRow): CredentialRecord => ({
   userId: row.id as UserId,
