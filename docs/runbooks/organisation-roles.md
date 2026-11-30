@@ -147,14 +147,26 @@ organisation spends one, **before** anything is checked about other organisation
 answer is an account, `ACCOUNT_UNAVAILABLE` or another refusal. Once the day is spent every such
 add answers `429 NEW_ACCOUNT_LIMIT` and makes nothing, so the answer no longer says whether an
 address is in use elsewhere. The first refusal of the day logs `organisation.new_account_limit_reached`
-for alerting. Adding an address that already has an account here, resending and withdrawing do
-not count; they can only ask about addresses this organisation already spent an add on.
+for alerting. Withdrawing, and adding an address whose account here is in use, do not count.
+
+**Emailing an unused invitation again (Addendum 2, L-1).** A resend, or an add of an address that
+already has an unused invitation here, asks about other organisations only when an email is
+about to go out, through one gate, in this order:
+
+1. the ten-minute window per address: still closed, the add answers `already-invited` and the
+   resend `429 INVITED_RECENTLY`, and nothing else is asked or spent;
+2. at most 5 emails again per address per organisation per UTC day (`429 INVITED_RECENTLY`);
+3. one of the day's allowance above (`429 NEW_ACCOUNT_LIMIT`);
+4. whether the address is in use elsewhere (`409 ACCOUNT_UNAVAILABLE`).
+
+The gate runs before the role, so an address in use elsewhere is given no role here. A refusal
+keeps the window closed; a refused role or a failed send gives it back, so the retry can send.
 
 **Known cost (S2-12, follow-up).** The "elsewhere" check visits each other organisation in turn,
 under that organisation's row security, and stops at the first account in use; an add costs
-O(organisations). The allowance bounds how many distinct addresses an organisation can have it
-run for in a day (200, plus repeats for addresses that already have an account here, which the
-per-account and per-organisation rate limits bound). The planned replacement is one global index of
+O(organisations). The allowance bounds how many times an organisation can have it run in a day
+(200, new addresses and emails again together; a re-add or resend inside the window does not run
+it). The planned replacement is one global index of
 hashed sign-in addresses for accounts in use, maintained by a trigger, so the check becomes a single
 lookup without the runtime role reading any other organisation's rows.
 
@@ -180,7 +192,7 @@ Refusals added for these routes, besides those of the role routes:
 | 409    | `ACCOUNT_IN_USE`      | resend or withdraw for an account whose person has chosen a password, or that an operator made                                                                                                                                                                                       |
 | 403    | `SELF_ASSIGNMENT`     | the address is the administrator's own account                                                                                                                                                                                                                                       |
 | 429    | `NEW_ACCOUNT_LIMIT`   | this organisation has made its day's allowance of new accounts (200, UTC day); nothing was made                                                                                                                                                                                      |
-| 429    | `INVITED_RECENTLY`    | resend within 10 minutes of the last email to that address (`Retry-After: 600`)                                                                                                                                                                                                      |
+| 429    | `INVITED_RECENTLY`    | resend within 10 minutes of the last email to that address (`Retry-After: 600`), or that address has had 5 emails again today (add or resend)                                                                                                                                        |
 | 503    | `INVITATION_NOT_SENT` | email cannot be delivered on this deployment (password recovery off or no transport), or the transport failed; the earlier links are already dead, and the ten-minute window is given back so it can be retried at once (Addendum 1 A1-6)                                            |
 
 Every add, resend and withdraw is audited (`config.changed` with `change` `account.created` or
