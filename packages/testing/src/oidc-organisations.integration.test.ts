@@ -1,4 +1,4 @@
-import { generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
+import { generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdtemp } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -99,6 +99,38 @@ const post = (
 const create = (key: unknown, name: unknown = `School ${run}`, credentials?: [string, string]) =>
   post('organisations', { key, name }, credentials);
 
+/** Munaxa Control's licence key, as Identity is told it (ADR-0011). */
+const control = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+const CONTROL_PUBLIC_KEY = control.publicKey.export({ type: 'spki', format: 'pem' }).toString();
+
+/** An approval as Control signs it: a compact ES256 JWS. */
+const approval = (
+  claims: Record<string, unknown>,
+  key: Parameters<typeof sign>[2] = control.privateKey,
+): string => {
+  const now = Math.floor(Date.now() / 1_000);
+  const head = Buffer.from(JSON.stringify({ alg: 'ES256', kid: 'control-test' })).toString(
+    'base64url',
+  );
+  const body = Buffer.from(
+    JSON.stringify({
+      typ: 'munaxa-organisation-approval',
+      iss: 'munaxa-control',
+      aud: 'munaxa-identity',
+      product: 'school',
+      jti: randomUUID(),
+      iat: now,
+      exp: now + 7 * 24 * 3_600,
+      ...claims,
+    }),
+  ).toString('base64url');
+  const signature = sign('sha256', Buffer.from(`${head}.${body}`), {
+    key: key as never,
+    dsaEncoding: 'ieee-p1363',
+  }).toString('base64url');
+  return `${head}.${body}.${signature}`;
+};
+
 const tenantOf = async (key: string): Promise<string | undefined> =>
   (await ownerPool.query<{ id: string }>('select id from identity_tenant where key = $1', [key]))
     .rows[0]?.id;
@@ -185,6 +217,7 @@ beforeAll(async () => {
     ].join(';'),
     IDENTITY_OIDC_CLIENT_SECRETS: `${SCHOOL}=${SCHOOL_SECRET},${SIGN_IN_ONLY}=${SIGN_IN_ONLY_SECRET},${BUSY}=${BUSY_SECRET},${DOCS}=${DOCS_SECRET},${LATE}=${LATE_SECRET}`,
     IDENTITY_OIDC_ORGANISATION_CLIENTS: `${SCHOOL},${BUSY}`,
+    IDENTITY_CONTROL_APPROVAL_KEY: CONTROL_PUBLIC_KEY,
     IDENTITY_OIDC_ACCOUNT_INVITES: 'enabled',
     IDENTITY_OIDC_INVITE_CLIENTS: `${SCHOOL},${SIGN_IN_ONLY},${LATE}`,
     IDENTITY_EMAIL_TRANSPORT: 'outbox',
@@ -275,6 +308,61 @@ describe('a product creates a new customer organisation', () => {
     const theirs = await create(mine, 'x', [BUSY, BUSY_SECRET]);
     expect(theirs.status).toBe(409);
     expect(await servedBy((await tenantOf(mine))!)).toBe(SCHOOL);
+  });
+
+  it('serves an existing customer organisation only with an approval Control signed for it (ADR-0011)', async () => {
+    const customer = { key: `customer-${run}`, id: randomUUID() as TenantId };
+    const owner = await ownerPool.connect();
+    await createOrganisation(owner, customer.key, customer.id);
+    owner.release();
+    const withApproval = (token: unknown, credentials?: [string, string]) =>
+      post('organisations', { key: customer.key, name: 'Customer', approval: token }, credentials);
+
+    // Without one, or with one that is not Control's, for another organisation or product,
+    // expired, or tampered: nothing is handed over.
+    expect((await create(customer.key)).status).toBe(409);
+    const stranger = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+    const now = Math.floor(Date.now() / 1_000);
+    const good = approval({ org: customer.key });
+    const [h, b] = good.split('.');
+    const tampered = `${h ?? ''}.${Buffer.from(
+      JSON.stringify({ ...JSON.parse(Buffer.from(b ?? '', 'base64url').toString()), org: 'x' }),
+    ).toString('base64url')}.${good.split('.')[2] ?? ''}`;
+    for (const token of [
+      approval({ org: customer.key }, stranger.privateKey),
+      approval({ org: `other-${run}` }),
+      approval({ org: customer.key, product: 'docs' }),
+      approval({ org: customer.key, aud: 'someone-else' }),
+      approval({ org: customer.key, iat: now - 40 * 86_400, exp: now - 3_600 }),
+      approval({ org: customer.key, exp: now + 60 * 86_400 }),
+      tampered,
+      'not-a-token',
+      42,
+    ]) {
+      const refused = await withApproval(token);
+      expect(refused.status).toBe(403);
+      expect(await refused.json()).toEqual({ error: 'approval_refused' });
+    }
+    expect(await servedBy(customer.id)).toBeUndefined();
+
+    // With it, the client serves the customer's organisation; a retry changes nothing.
+    const granted = await withApproval(good);
+    expect(granted.status).toBe(200);
+    expect(await granted.json()).toEqual({ result: 'exists', organisation: customer.key });
+    expect(await servedBy(customer.id)).toBe(SCHOOL);
+    expect((await withApproval(good)).status).toBe(200);
+    // Another multi-organisation client cannot then take it, even approved.
+    // One multi-organisation client per organisation: the grant is already School's (`taken`).
+    const busy = await withApproval(good, [BUSY, BUSY_SECRET]);
+    expect(busy.status).toBe(409);
+    expect(await busy.json()).toEqual({ error: 'organisation_taken' });
+    // Munaxa's own organisations stay out of reach.
+    const ours = await post('organisations', {
+      key: 'munaxa-group',
+      name: 'x',
+      approval: approval({ org: 'munaxa-group' }),
+    });
+    expect(ours.status).toBe(403);
   });
 
   it('refuses a client not allowed to create, a wrong secret and a malformed request', async () => {

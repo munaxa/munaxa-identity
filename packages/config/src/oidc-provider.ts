@@ -66,6 +66,14 @@ export const OIDC_PROVIDER_FIELDS = {
    * own Identity organisation without an operator. Empty (the default): none may.
    */
   IDENTITY_OIDC_ORGANISATION_CLIENTS: string({ default: '', minLength: 0 }),
+  /**
+   * Munaxa Control's public signing key (SPKI PEM, the one Control publishes at
+   * `/api/v1/licensing/public-keys`; `\n` may stand for a line break). With it, a client in
+   * `IDENTITY_OIDC_ORGANISATION_CLIENTS` may also serve an organisation that already exists, but
+   * only with an approval Control signed for that organisation (an operator added a product to
+   * that customer). Empty (the default): only new organisations, as before.
+   */
+  IDENTITY_CONTROL_APPROVAL_KEY: string({ default: '', minLength: 0 }),
 };
 
 /** The organisation of a multi-organisation client: the ones it serves are data. */
@@ -197,11 +205,19 @@ interface OidcView {
   readonly IDENTITY_OIDC_INVITE_TTL: number;
   readonly IDENTITY_OIDC_INVITE_CLIENTS: string;
   readonly IDENTITY_OIDC_ORGANISATION_CLIENTS: string;
+  readonly IDENTITY_CONTROL_APPROVAL_KEY: string;
   readonly IDENTITY_PASSWORD_RESET: 'enabled' | 'disabled';
 }
 
 export const oidcProviderIssues = (resolved: OidcView): { key: string; problem: string }[] => {
   const issues: { key: string; problem: string }[] = [];
+  const approvalKey = resolved.IDENTITY_CONTROL_APPROVAL_KEY.trim();
+  if (approvalKey !== '' && !approvalKey.startsWith('-----BEGIN PUBLIC KEY-----')) {
+    issues.push({
+      key: 'IDENTITY_CONTROL_APPROVAL_KEY',
+      problem: "is not a PEM public key (Control's, from /api/v1/licensing/public-keys).",
+    });
+  }
   if (resolved.IDENTITY_OIDC_CODE_TTL < 10_000 || resolved.IDENTITY_OIDC_CODE_TTL > 600_000) {
     issues.push({ key: 'IDENTITY_OIDC_CODE_TTL', problem: 'must be between 10s and 10m.' });
   }

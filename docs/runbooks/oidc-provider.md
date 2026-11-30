@@ -67,6 +67,7 @@ Called by School when Munaxa Control's **New school** reaches it (`munaxa-contro
 | `201 {"result":"created","organisation":"al-noor"}` | A new, empty organisation (no members, roles or connections), served by this client.                        |
 | `200 {"result":"exists","organisation":"al-noor"}`  | This client already serves it (a retry). Nothing changed.                                                   |
 | `409 organisation_taken`                            | The key exists and this client does not serve it, or a configured client is bound to it. Never handed over. |
+| `403 approval_refused`                              | An `approval` was sent but is not a valid Control approval for this key and this client's product.          |
 | `403 organisation_reserved`                         | `munaxa…` and a few words (`root`, `admin`, `system`, `support`, `test`, …) are Munaxa's own.               |
 | `403 organisations_not_allowed`                     | Not a `*` client listed in `IDENTITY_OIDC_ORGANISATION_CLIENTS`.                                            |
 | `429 too_many_organisations`                        | 20 created by this client in the last hour.                                                                 |
@@ -76,6 +77,23 @@ The runtime role cannot write `identity_tenant` or the grants: the only way in i
 function `identity_create_organisation` (SECURITY DEFINER, migration `20261129210000`), which only
 ever adds. Logs `oidc.organisations.created` / `.taken` / `.reserved`; audit `config.changed` with
 `change: organisation.created`.
+
+### A customer that already has an organisation (ADR-0011)
+
+One customer is one organisation, whichever products it uses. When an operator adds School to a
+customer that already uses Docs or Work, Munaxa Control signs an approval for that organisation and
+School sends it along:
+
+    {"key": "acme", "name": "Acme School", "approval": "<compact JWS from Control>"}
+
+Identity checks it with `IDENTITY_CONTROL_APPROVAL_KEY` (Control's public licence key, SPKI PEM):
+ES256 or RS256, `iss` `munaxa-control`, `aud` `munaxa-identity`, `typ`
+`munaxa-organisation-approval`, `org` the key, `product` the client id's first word (`school`), at
+most 30 days long, 5 minutes of skew. With a valid approval the client is granted the existing
+organisation (`200 exists`, audit `organisation.granted`) through `identity_use_organisation`
+(SECURITY DEFINER, migration `20261203090000`). It still refuses Munaxa's own keys, and an
+organisation another multi-organisation client already serves (`409 organisation_taken`). Without
+the key configured every approval is refused and only new organisations are created.
 
 ## A product that needs two-step verification (School administrators)
 
