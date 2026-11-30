@@ -32,7 +32,9 @@ export interface OperatorDeps {
   readonly now?: () => Date;
   /**
    * The service's session cookie lifetime and grant transport, for the cookie-size check on
-   * `role-assign` (Work H-2). The service defaults when absent.
+   * `role-assign` (Work H-2). `role-assign` refuses to run without it (Work security review I-7):
+   * a guessed default under-measures an `embed` deployment and would admit a role its next
+   * sign-in cannot carry. The CLI always passes the environment it loaded.
    */
   readonly environment?: Pick<
     IdentityEnvironment,
@@ -487,6 +489,12 @@ export const roleAssign = async (
   readonly applied: boolean;
   readonly already: boolean;
 }> => {
+  const environment = deps.environment;
+  if (environment === undefined) {
+    throw new OperatorError(
+      'role-assign needs the service environment to measure the next session; nothing changed',
+    );
+  }
   const tenantId = await tenantOf(deps, input.organisation);
   const account = await accountOf(deps, tenantId, input);
   const userId = account.userId;
@@ -523,11 +531,7 @@ export const roleAssign = async (
   });
   // Work H-2: never leave an account holding roles its next sign-in cannot carry. Measured after
   // the write with the real resolver and signer, and undone when it does not fit.
-  const fits = await accountSessionFits(
-    deps.security,
-    deps.environment ?? { SESSION_COOKIE_MAX_AGE: 900_000, IDENTITY_TOKEN_PRODUCT_GRANTS: 'omit' },
-    { tenantId, userId },
-  );
+  const fits = await accountSessionFits(deps.security, environment, { tenantId, userId });
   if (!fits) {
     await deps.security.roles.revoke(tenantId, userId, role);
     throw new OperatorError(

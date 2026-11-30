@@ -435,7 +435,7 @@ export class AuthService {
     if (bytes > SESSION_COOKIE_LIMIT_BYTES) {
       if (sessionId !== undefined) {
         await this.security.revocation
-          .revokeSession(tenantId, userId, sessionId, 'admin-revoked')
+          .revokeSession(tenantId, userId, sessionId, 'session-too-large')
           .catch(() => false);
       }
       return { ok: false, failure: { kind: 'session-too-large', accountId: userId, bytes } };

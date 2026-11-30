@@ -91,7 +91,11 @@ const person = async (): Promise<{ id: UserId; identifier: string }> => {
   return { id, identifier };
 };
 
-const tokenFor = async (identifier: string): Promise<string> => {
+/**
+ * A signed-in token. `secondFactor` marks its session as an MFA sign-in leaves it: the routes refuse
+ * an administrator without one whatever `MFA_POLICY` says (Work security review H-1).
+ */
+const tokenFor = async (identifier: string, secondFactor = true): Promise<string> => {
   const result = await auth.login({
     identifier,
     password: PASSWORD,
@@ -99,6 +103,12 @@ const tokenFor = async (identifier: string): Promise<string> => {
     correlationId: toCorrelationId(`corr-${randomUUID()}`),
   });
   if (!result.ok) throw new Error('sign-in failed');
+  if (secondFactor) {
+    const { sid } = JSON.parse(
+      Buffer.from(result.access.split('.')[1] ?? '', 'base64url').toString('utf8'),
+    ) as { sid: string };
+    await asOwner('update identity_session set mfa_satisfied = true where id = $1', [sid]);
+  }
   return result.access;
 };
 
@@ -216,10 +226,18 @@ describe('the organisation role routes (ADR-0009)', () => {
     const token = await tokenFor(admin.identifier);
     const plain = await person();
     const plainToken = await tokenFor(plain.identifier);
+    const passwordOnly = await tokenFor(admin.identifier, false);
 
     const expectations: [Response, number, string][] = [
       [await call('GET', `${ROUTES}/roles`), 401, 'AUTH_UNAUTHENTICATED'],
       [await call('GET', `${ROUTES}/roles`, plainToken), 403, 'AUTH_FORBIDDEN'],
+      // MFA_POLICY is off in this deployment, and still: no second factor, no administration (H-1).
+      [await call('GET', `${ROUTES}/roles`, passwordOnly), 403, 'AUTH_MFA_REQUIRED'],
+      [
+        await call('PUT', `${ROUTES}/members/${admin.id}/roles/work-employee`, token),
+        403,
+        'SELF_ASSIGNMENT',
+      ],
       [
         await call('GET', '/api/auth/organisation/products/control/roles', token),
         404,
@@ -241,9 +259,9 @@ describe('the organisation role routes (ADR-0009)', () => {
         'INVALID_REQUEST',
       ],
       [
-        await call('DELETE', `${ROUTES}/members/${admin.id}/roles/work-org-admin`, token),
-        409,
-        'LAST_ADMINISTRATOR',
+        await call('GET', `${ROUTES}/roles`, token, { 'sec-fetch-site': 'same-origin' }),
+        403,
+        'BROWSER_REQUEST_REFUSED',
       ],
     ];
     for (const [response, status, code] of expectations) {
@@ -251,7 +269,30 @@ describe('the organisation role routes (ADR-0009)', () => {
     }
   });
 
-  it('never read the session cookie, so a browser cannot be ridden into them', async () => {
+  it('never leave the organisation without an administrator (L-2)', async () => {
+    await asOwner(
+      `delete from identity_role_assignment
+        where role_id = (select id from identity_role where key = 'work-org-admin')`,
+      [],
+    );
+    await security.resolver.invalidateTenant(org.id);
+    const admin = await person();
+    await security.roles.assign({
+      tenantId: org.id,
+      userId: admin.id,
+      roleId: 'work-org-admin',
+      assignedAt: Date.now(),
+    });
+    const token = await tokenFor(admin.identifier);
+    const removed = await call(
+      'DELETE',
+      `${ROUTES}/members/${admin.id}/roles/work-org-admin`,
+      token,
+    );
+    expect([removed.status, await removed.json()]).toEqual([409, { code: 'LAST_ADMINISTRATOR' }]);
+  });
+
+  it('refuse anything a browser sends, before reading the token (I-1)', async () => {
     const admin = await person();
     await security.roles.assign({
       tenantId: org.id,
@@ -270,7 +311,15 @@ describe('the organisation role routes (ADR-0009)', () => {
         origin: 'https://evil.example',
       },
     );
-    expect(ridden.status).toBe(401);
+    expect([ridden.status, await ridden.json()]).toEqual([
+      403,
+      { code: 'BROWSER_REQUEST_REFUSED' },
+    ]);
+    // Even with the administrator's own bearer token beside it.
+    const both = await call('PUT', `${ROUTES}/members/${member.id}/roles/work-employee`, token, {
+      cookie: `__Host-mx_session=${token}`,
+    });
+    expect(both.status).toBe(403);
     expect(await security.roles.listAssignments(org.id, member.id)).toEqual([]);
   });
 });

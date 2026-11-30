@@ -52,12 +52,28 @@ role at all.
 6. **Organisation administration API.** `/api/auth/organisation/products/:product/...` lets the
    holder of the product's administration grant (`work:identity:membership:manage`) list the
    product's roles and give or take them from accounts **in their own organisation**, only roles
-   with the product's key prefix (`work-`), bearer token only (the cookie is never read), MFA
-   required whenever `MFA_POLICY` is not `off`, audited, and an administrator cannot remove their
-   own last administration role. Contract: `docs/runbooks/organisation-roles.md`.
+   with the product's key prefix (`work-`), bearer token only (the cookie is never read, and a
+   request carrying it, an `Origin` or `Sec-Fetch-Site` is refused), and audited. Contract:
+   `docs/runbooks/organisation-roles.md`.
+   **Hardened after the independent security review of 29 Nov 2026:**
+   - a second factor is required **whatever `MFA_POLICY` says** (H-1): Work withholds its
+     sensitive permissions without one, so administering them on a password here was a bypass;
+   - no self-assignment, no account holding both a pay decision and its preparation, and a recent
+     step-up (`POST /api/auth/reauthenticate`, `MFA_REAUTH_WINDOW`) to give a privileged role (M-3);
+   - the product proves it is the caller with a credential (`IDENTITY_PRODUCT_CREDENTIAL_WORK`,
+     header `x-munaxa-product-credential`), required in production unless the API is disabled
+     (`IDENTITY_ORGANISATION_API=disabled`) (M-4);
+   - each change is one transaction under a per-organisation advisory lock: checks, write, cookie
+     measurement against the written state, and the audit record; any failure undoes all of it,
+     and refusals are audited as `authz.policy.denied` (M-5);
+   - no removal by anybody may leave the organisation without an administrator (L-2), and each
+     account is limited to 120 calls a minute, apart from the edge's per-address budget (L-1).
 7. **`operator-cli role-remove`** (L-2) takes a role away through `RoleAdministration`.
-8. **MFA (Work H-5).** `MFA_PRIVILEGED_ROLES` defaults to the Work roles that reach identifiers,
-   pay, payroll, documents or member administration (`WORK_PRIVILEGED_ROLES`).
+8. **MFA (Work H-5).** `MFA_PRIVILEGED_ROLES` defaults to `WORK_PRIVILEGED_ROLES`: exactly the Work
+   roles (production, staging and Testing) that hold a grant in
+   `artifacts/work-mfa-sensitive-permissions.json`, which Work emits from its own rule
+   (`emit-permission-catalogue.mjs --mfa-sensitive`) and `pnpm catalogue:refresh` keeps current.
+   The staging roles are seeded only on request and never in production (review M-2).
 
 ## Consequences
 
@@ -65,10 +81,13 @@ role at all.
   restart and no new sign-in. Control, which still reads its grants from the token, keeps the
   previous behaviour (next refresh, or a restart for a role _definition_ edited by script).
 - Every Work session check now costs Identity two more indexed reads (role list and assignments).
-- **Rollout order matters.** Deploy Work with ADR-0081 first (it asks for grants and, with its
-  rollout flag on, still accepts token `perms`), then this Identity. An older Work against this
-  Identity with `omit` sees no grants and answers 403 everywhere; set
-  `IDENTITY_TOKEN_PRODUCT_GRANTS=embed` if Identity must go first.
+- **Rollout order matters.** Platform's stack sets both sides explicitly for non-production
+  (Identity `IDENTITY_TOKEN_PRODUCT_GRANTS=embed`, Work `PLATFORM_AUTH_TOKEN_GRANTS=accept`), so
+  either image can land first; a follow-up sets `omit` and `refuse` once both are deployed. An
+  older Work against this Identity with `omit` sees no grants and answers 403 everywhere.
+- **Production needs MFA configured.** Work refuses its sensitive permissions without a second
+  factor in production, so production Identity runs `MFA_POLICY=privileged` (Platform's
+  `prod.tfvars`).
 - Introspection is now on the authorization path, not only the revocation path: Identity being
   unavailable refuses Work requests, as it already did.
 - With `embed`, people holding large roles cannot sign in at all (clearly, rather than silently);
@@ -83,7 +102,8 @@ role at all.
   for its own decision. Its risk today is low: Control and Work each decide with their own grants,
   and Work's grants are no longer in the token at all.
 - **A product credential for introspection** (for example a private route or mTLS), so the grant
-  answer is given only to the product's backend rather than to any bearer.
+  answer is given only to the product's backend rather than to any bearer. The organisation API
+  has one (above); introspection, which answers only about the token's own session, not yet.
 - The organisation API does not create accounts; the Work "add employee login" flow (C-1) builds on
   it with an invite route of its own.
 

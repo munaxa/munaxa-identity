@@ -33,7 +33,7 @@ IDENTITY_OWNER_EMAIL=you@example IDENTITY_OWNER_PASSWORD='…' \
   pnpm db:bootstrap-account --organisation acme --organisation-name Acme
 pnpm db:seed-work-roles --organisation acme
 IDENTITY_OWNER_EMAIL=you@example IDENTITY_OWNER_PASSWORD='…' \
-  pnpm db:bootstrap-account --organisation acme --role work-staging-operator
+  pnpm db:bootstrap-account --organisation acme --role work-org-admin
 
 pnpm --filter @identity/api dev
 ```
@@ -46,6 +46,10 @@ The last command prints the account's `sub`. That value is what Munaxa Work need
 `work-employee`; `node apps/api/scripts/work-roles.mjs --production` prints them). Give the first
 administrator `work-org-admin` with `db:bootstrap-account --role`; after that the organisation's
 administrator manages roles through Munaxa Work.
+
+The staging roles (`work-staging-operator`, `work-staging-recruiter`) are seeded only with
+`--staging-roles`, behind the same non-production guard as the personas below: staging tooling has
+no place in a customer's role catalogue (Work security review M-2).
 
 The eight Testing persona roles (`work-testing-*`: organization administrator, HR records officer,
 time and leave officer, payroll preparer, payroll approver, recruiter, approver and manager,

@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
@@ -302,38 +303,63 @@ describe('the production Work roles (C-3)', () => {
     expect(role('work-payroll-approver').grants).toEqual(expect.arrayContaining(decisions));
   });
 
-  it('are privileged for MFA exactly where they reach sensitive Work data (H-5)', () => {
-    // Work's rule (`mfa-sensitive-permissions.ts` there), in grant spelling: Work withholds these
-    // from a session without a second factor, so every role that holds one must be privileged here,
-    // or its holder signs in to a session Work will not honour. And no other role is.
-    const sensitive = (grant: string): boolean =>
-      /^work:(compensation|payroll|document):/.test(grant)
-        ? ![
-            'work:compensation:read-own',
-            'work:payroll:read-own',
-            'work:document:read-own',
-            'work:document:type:read',
-          ].includes(grant)
-        : /^work:people:(export|import|person:read-sensitive|identifier:.+)$/.test(grant) ||
-          /^work:identity:(membership|user|invitation|delegation|employment-link|portal):manage$/.test(
-            grant,
-          );
-    const personas = JSON.parse(
-      execFileSync(
-        process.execPath,
-        [
-          fileURLToPath(new URL('../../../apps/api/scripts/work-roles.mjs', import.meta.url)),
-          '--testing-personas',
-        ],
-        { encoding: 'utf8' },
-      ),
-    ) as readonly SeededRole[];
+  it('are privileged for MFA exactly where they reach sensitive Work data (H-5, review M-1, M-2)', () => {
+    // Work's own list, emitted by Work (`emit-permission-catalogue.mjs --mfa-sensitive`) and copied
+    // in: Work withholds these from a session without a second factor, so every role that holds one
+    // must be privileged here, or its holder signs in to a session Work will not honour. And no
+    // other role is. Every role the seed can write is checked: production, staging and personas.
+    const sensitive = new Set<string>(
+      JSON.parse(
+        readFileSync(
+          fileURLToPath(
+            new URL('../../../artifacts/work-mfa-sensitive-permissions.json', import.meta.url),
+          ),
+          'utf8',
+        ),
+      ) as string[],
+    );
+    expect(sensitive.size).toBeGreaterThan(0);
     const privileged = new Set<string>(WORK_PRIVILEGED_ROLES);
-    for (const { key, grants } of [...PRODUCTION.map(role), ...personas]) {
-      expect([key, privileged.has(key)]).toEqual([key, grants.some(sensitive)]);
+    for (const { key, grants } of ROLES) {
+      expect([key, privileged.has(key)]).toEqual([
+        key,
+        grants.some((grant) => sensitive.has(grant)),
+      ]);
     }
+    expect(ROLES.map((entry) => entry.key)).toEqual(
+      expect.arrayContaining(['work-staging-operator', ...PRODUCTION]),
+    );
     expect(privileged.has('work-manager')).toBe(false);
     expect(privileged.has('work-employee')).toBe(false);
+    for (const key of privileged) expect(ROLES.some((entry) => entry.key === key)).toBe(true);
+  });
+
+  it('cover every export, import and payroll grant Work declares, in its sensitive list', () => {
+    const sensitive = JSON.parse(
+      readFileSync(
+        fileURLToPath(
+          new URL('../../../artifacts/work-mfa-sensitive-permissions.json', import.meta.url),
+        ),
+        'utf8',
+      ),
+    ) as string[];
+    const catalogue = JSON.parse(
+      readFileSync(
+        fileURLToPath(new URL('../../../artifacts/work-permissions.json', import.meta.url)),
+        'utf8',
+      ),
+    ) as string[];
+    for (const grant of catalogue.filter((entry) => /:(export|import)$/.test(entry))) {
+      expect([grant, sensitive.includes(grant)]).toEqual([grant, true]);
+    }
+    expect(sensitive).toEqual(
+      expect.arrayContaining([
+        'work:letter:include-salary',
+        'work:leave:read',
+        'work:relations:investigation:read-findings',
+        'work:workflow:definition:manage',
+      ]),
+    );
   });
 });
 
@@ -540,15 +566,26 @@ describe('role-remove, the operator command (L-2)', () => {
   });
 });
 
+/** The session a token names, marked as having passed a second factor (as an MFA sign-in does). */
+const passedSecondFactor = async (token: string): Promise<void> => {
+  const payload = JSON.parse(
+    Buffer.from(token.split('.')[1] ?? '', 'base64url').toString('utf8'),
+  ) as { sid: string; tid: string };
+  await asOwner(payload.tid, 'update identity_session set mfa_satisfied = true where id = $1', [
+    payload.sid,
+  ]);
+};
+
 describe('the organisation administrator API, as a service (C-3)', () => {
   const service = (stack: SecurityStack, environment: IdentityEnvironment) =>
-    new OrganisationRolesService(stack, environment);
+    new OrganisationRolesService(stack, environment, prisma);
 
   const adminToken = async (): Promise<{ id: UserId; token: string }> => {
     const admin = await person();
     await give(omit.security, admin.id, 'work-org-admin');
     const result = await signIn(omit.auth, admin.email);
     if (!result.ok) throw new Error('refused');
+    await passedSecondFactor(result.access);
     return { id: admin.id, token: result.access };
   };
 
@@ -645,6 +682,13 @@ describe('the organisation administrator API, as a service (C-3)', () => {
 
   it('will not let an administrator remove their own last administration role', async () => {
     const roles = service(omit.security, omit.environment);
+    // Organisation-wide since review L-2: start from no administrator but this one.
+    await asOwner(
+      org.id,
+      `delete from identity_role_assignment
+        where role_id = (select id from identity_role where key = 'work-org-admin')`,
+    );
+    await omit.security.resolver.invalidateTenant(org.id);
     const admin = await adminToken();
     const who = await roles.administrator(admin.token, 'work', 'c');
     if (!who.ok) throw new Error(who.refusal);
@@ -652,9 +696,21 @@ describe('the organisation administrator API, as a service (C-3)', () => {
       ok: false,
       refusal: 'last-administrator',
     });
-    const second = await person();
-    await roles.assign(who.value, second.id, 'work-org-admin');
+    const second = await adminToken();
     expect(await roles.remove(who.value, second.id, 'work-org-admin')).toMatchObject({ ok: true });
+  });
+
+  it('refuses an administrator without a second factor even when MFA_POLICY is off (H-1)', async () => {
+    expect(omit.environment.MFA_POLICY).toBe('off');
+    const roles = service(omit.security, omit.environment);
+    const admin = await person();
+    await give(omit.security, admin.id, 'work-org-admin');
+    const signed = await signIn(omit.auth, admin.email);
+    if (!signed.ok) throw new Error('refused');
+    expect(await roles.administrator(signed.access, 'work', 'c')).toEqual({
+      ok: false,
+      refusal: 'mfa-required',
+    });
   });
 
   it('refuses an administrator who has not passed a second factor when MFA is enforced', async () => {
@@ -666,8 +722,11 @@ describe('the organisation administrator API, as a service (C-3)', () => {
     });
     const stack = await buildSecurityStack(enforcing, prisma);
     try {
-      const admin = await adminToken();
-      expect(await service(stack, enforcing).administrator(admin.token, 'work', 'c')).toEqual({
+      const admin = await person();
+      await give(omit.security, admin.id, 'work-org-admin');
+      const signed = await signIn(omit.auth, admin.email);
+      if (!signed.ok) throw new Error('refused');
+      expect(await service(stack, enforcing).administrator(signed.access, 'work', 'c')).toEqual({
         ok: false,
         refusal: 'mfa-required',
       });

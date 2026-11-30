@@ -73,6 +73,8 @@ export const DECISIONS = [...PAYROLL_DECISIONS, ...CAREER_DECISIONS, ...OTHER_DE
 
 /** The prefix that marks a role as provisioned for the Testing environment and nowhere else. */
 export const TESTING_PERSONA_PREFIX = 'work-testing-';
+/** The staging roles' keys; seeded only outside production, like the personas (review M-2). */
+export const STAGING_ROLE_PREFIX = 'work-staging-';
 
 /** The environments a Testing persona may be provisioned in, as `--environment` names them. */
 export const NON_PRODUCTION_ENVIRONMENTS = ['testing', 'staging', 'development', 'ci'];

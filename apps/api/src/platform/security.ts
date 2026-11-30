@@ -83,6 +83,8 @@ export interface SecurityStack {
   readonly rateLimiter: RateLimiter;
   /** The per-account limit on `GET /api/auth/introspect`; see `INTROSPECTION_RULES`. */
   readonly introspectionLimiter: RateLimiter;
+  /** The per-account limit on the organisation role API; see `ORGANISATION_RULES`. */
+  readonly organisationLimiter: RateLimiter;
   /** Sign-in, password-reset and MFA limits at the edge (`security/auth-edge-limits.ts`). */
   readonly authEdgeLimiter: AuthEdgeLimiter;
   readonly tenants: TenantDirectory;
@@ -367,6 +369,7 @@ export const buildSecurityStack = async (
     audit,
     rateLimiter: new RateLimiter({ cache, rules: edgeRules() }),
     introspectionLimiter: createIntrospectionLimiter(cache),
+    organisationLimiter: new RateLimiter({ cache, rules: [...ORGANISATION_RULES] }),
     authEdgeLimiter: new AuthEdgeLimiter(cache, authEdgePolicyOf(environment)),
     tenants: new TenantDirectory(prisma),
     signing,
@@ -404,6 +407,8 @@ export const buildSecurityStack = async (
  * task behind one NAT address shares the key, so about 25 live users would exhaust it and every
  * Work request would then be refused. Introspection is carved out of it and gets `introspect-per-ip`
  * instead, sized for a product's whole egress; one account is contained by `INTROSPECTION_RULES`.
+ * The organisation role API is carved out the same way (`organisation-per-ip`, with one account
+ * contained by `ORGANISATION_RULES`).
  *
  * Platform's baseline credential rules (`login-*`, `password-reset-per-ip`, `mfa-verify-per-session`)
  * are left out on purpose: in the published 2.4.1 they are adaptive, and an adaptive rule there
@@ -416,7 +421,20 @@ export const edgeRules = (): RateLimitRule[] =>
     if (rule.id !== 'api-per-ip') return [rule];
     const { match } = rule;
     return [
-      { ...rule, match: (target) => !isIntrospection(target.path) && (match?.(target) ?? true) },
+      {
+        ...rule,
+        match: (target) =>
+          !isIntrospection(target.path) &&
+          !isOrganisationApi(target.path) &&
+          (match?.(target) ?? true),
+      },
+      {
+        id: 'organisation-per-ip',
+        dimension: 'ip',
+        limit: 3_000,
+        window: 60 * 1_000,
+        match: (target) => isOrganisationApi(target.path),
+      },
       {
         id: 'introspect-per-ip',
         dimension: 'ip',
@@ -426,6 +444,23 @@ export const edgeRules = (): RateLimitRule[] =>
       },
     ];
   });
+
+/** The organisation role API (ADR-0009): called by product backends, so shared egress addresses. */
+const ORGANISATION_PREFIX = '/api/auth/organisation/';
+const isOrganisationApi = (path: string): boolean =>
+  path.toLowerCase().startsWith(ORGANISATION_PREFIX);
+
+/**
+ * Per-account limit on the organisation role API, applied once the token resolves (Work security
+ * review L-1). At the edge the routes are keyed by address, and every Work task's calls for every
+ * customer share Work's egress, so one customer's administrator scripting the API could push every
+ * customer into 429. The edge limit is therefore sized for a product's egress, and this one
+ * contains a single person: two calls a second sustained is far beyond a screen and well short of a
+ * script.
+ */
+export const ORGANISATION_RULES: readonly RateLimitRule[] = [
+  { id: 'organisation-per-user', dimension: 'user', limit: 120, window: 60 * 1_000 },
+];
 
 const GENERAL_RULES: ReadonlySet<string> = new Set(['api-per-user', 'api-per-ip']);
 

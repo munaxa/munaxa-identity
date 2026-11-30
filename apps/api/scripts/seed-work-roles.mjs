@@ -24,23 +24,27 @@
  *   DIRECT_DATABASE_URL=… node apps/api/scripts/seed-work-roles.mjs --organisation <slug>
  *
  * The production roles (`work-org-admin`, `work-hr-admin`, `work-hr-officer`, `work-payroll-admin`,
- * `work-payroll-approver`, `work-manager`, `work-employee`) are always provisioned, beside the
- * staging roles.
+ * `work-payroll-approver`, `work-manager`, `work-employee`) are always provisioned, and nothing
+ * else is unless asked for.
  *
- * The eight Testing persona roles (MW-003, keys `work-testing-*`) are provisioned only on request,
- * and only outside production:
+ * The staging roles (`work-staging-*`) and the eight Testing persona roles (MW-003, keys
+ * `work-testing-*`) are provisioned only on request, and only outside production (security review
+ * M-2: the staging operator administers members, and staging tooling has no place in a customer's
+ * role catalogue):
  *
  *   IDENTITY_BASE_URL=https://id.test.munaxa.com DIRECT_DATABASE_URL=… \
  *     node apps/api/scripts/seed-work-roles.mjs --organisation <slug> \
- *     --testing-personas --environment testing
+ *     --testing-personas --staging-roles --environment testing
  *
- * See `testingPersonasRefusal` for exactly what is refused and why.
+ * Either flag goes through the same guard; see `testingPersonasRefusal` for exactly what is
+ * refused and why.
  */
 import { randomUUID } from 'node:crypto';
 
 import pg from 'pg';
 
 import {
+  STAGING_ROLE_PREFIX,
   TESTING_PERSONA_PREFIX,
   testingPersonasRefusal,
   workCatalogue,
@@ -66,13 +70,14 @@ const fail = (message) => {
 
 const run = async () => {
   const withPersonas = flag('testing-personas');
+  const withStaging = flag('staging-roles');
   const connection =
     process.env.DIRECT_DATABASE_URL ??
     process.env.DATABASE_MIGRATION_URL ??
     process.env.TEST_DIRECT_DATABASE_URL;
 
   // Before anything connects: a refused run must not be able to write a single row.
-  if (withPersonas) {
+  if (withPersonas || withStaging) {
     const refusal =
       testingPersonasRefusal({
         environment: argument('environment'),
@@ -84,13 +89,13 @@ const run = async () => {
     if (refusal !== undefined) fail(`Refused: ${refusal}`);
   }
   // The production roles (C-3) are what a customer's people are given, so they are always seeded.
-  const roles = withPersonas
-    ? [...staging, ...production, ...testing]
-    : [...staging, ...production];
+  const roles = [...(withStaging ? staging : []), ...production, ...(withPersonas ? testing : [])];
 
   for (const role of roles) {
     if (role.key.startsWith(TESTING_PERSONA_PREFIX) !== testing.includes(role))
       fail(`Role ${role.key} is misfiled: only Testing personas carry ${TESTING_PERSONA_PREFIX}.`);
+    if (role.key.startsWith(STAGING_ROLE_PREFIX) !== staging.includes(role))
+      fail(`Role ${role.key} is misfiled: only staging roles carry ${STAGING_ROLE_PREFIX}.`);
   }
 
   const slug = (argument('organisation') ?? process.env.IDENTITY_DEFAULT_ORGANISATION ?? '').trim();

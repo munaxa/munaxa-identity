@@ -24,6 +24,7 @@ import { parseMfaKeys, reusesSecret } from './mfa-keys.js';
 import { redactRedisUrl, redisUrlIssues } from './redis-url.js';
 import { OIDC_PROVIDER_FIELDS, oidcProviderIssues } from './oidc-provider.js';
 import { SSO_FIELDS, ssoIssues } from './sso.js';
+import { ORGANISATION_API_FIELDS, organisationApiIssues } from './organisation-api.js';
 import { WORK_PRIVILEGED_ROLES } from './work-roles.js';
 
 /**
@@ -270,6 +271,8 @@ export const IDENTITY_SCHEMA = extendConfig(
     ...SSO_FIELDS,
     /** Identity as the OIDC provider for Docs and School; see `oidc-provider.ts`. */
     ...OIDC_PROVIDER_FIELDS,
+    /** The organisation role API and its product credential; see `organisation-api.ts`. */
+    ...ORGANISATION_API_FIELDS,
   },
   {
     refine: (resolved) => {
@@ -332,6 +335,7 @@ export const IDENTITY_SCHEMA = extendConfig(
       issues.push(...passwordRecoveryIssues(resolved));
       issues.push(...ssoIssues(resolved));
       issues.push(...oidcProviderIssues(resolved));
+      issues.push(...organisationApiIssues(resolved));
       return issues;
     },
   },
