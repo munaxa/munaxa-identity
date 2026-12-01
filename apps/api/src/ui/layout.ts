@@ -30,6 +30,7 @@ import { createHash } from 'node:crypto';
 
 import { LOCKUPS } from './lockups.js';
 import { PRODUCT_NAMES, type Product } from './product.js';
+import { PRODUCT_LOOK_DARK, PRODUCT_LOOK_LIGHT } from './product-look.generated.js';
 
 export type Language = 'en' | 'ar';
 
@@ -51,7 +52,10 @@ const FRAME_COPY = {
   ar: { dir: 'rtl', audited: 'يُسجَّل كل دخول في سجل التدقيق.', brand: 'Munaxa' },
 } as const;
 
-/** Group palette (light), base geometry, and the dark scheme. */
+/**
+ * Group palette (light), base geometry, and the dark scheme. School's colours come from
+ * `@munaxa/platform` through `product-look.generated.ts`; Work and Docs are still written here.
+ */
 const STYLES = `
   :root { color-scheme: light;
     --background: #f2f4f7; --foreground: #101828; --card: #ffffff;
@@ -68,16 +72,14 @@ const STYLES = `
       --ring: #7e93c9; --accent: #1d2939; --accent-foreground: #fafbfc;
       --destructive-strong: #ff5f5b; --shadow-tint: 0 0 0; --symbol-ground: #ffffff; --symbol-pad: 3px 4px; }
   }
-  :root[data-product="school"] { --primary: #00cfc1; --primary-hover: #00b7a8; --primary-foreground: #101828;
-    --link: #005f56; --ring: #009a8c; --accent: #ebfbf8; --accent-foreground: #005f56; --shadow-tint: 0 67 60; }
+  ${PRODUCT_LOOK_LIGHT}
   :root[data-product="work"] { --primary: #6e1e43; --primary-hover: #8c2c58; --primary-foreground: #ffffff;
     --link: #6e1e43; --ring: #6e1e43; --accent: #fff3f7; --accent-foreground: #6e1e43; --shadow-tint: 81 21 49; }
   :root[data-product="docs"] { --background: #f3f5f2; --primary: #6b8e62; --primary-hover: #56774d;
     --primary-foreground: #101828; --link: #43613c; --ring: #6b8e62; --accent: #f4f8f3; --accent-foreground: #334b2c;
     --shadow-tint: 36 54 31; }
   @media (prefers-color-scheme: dark) {
-    :root[data-product="school"] { --primary: #6fdace; --primary-hover: #a3e4db; --primary-foreground: #101828;
-      --link: #6fdace; --ring: #00cfc1; --accent: #1d2939; --accent-foreground: #fafbfc; --shadow-tint: 0 0 0; }
+    ${PRODUCT_LOOK_DARK}
     :root[data-product="work"] { --primary: #d27499; --primary-hover: #de95b0; --primary-foreground: #101828;
       --link: #de95b0; --ring: #d27499; --accent: #1d2939; --accent-foreground: #fafbfc; --shadow-tint: 0 0 0; }
     :root[data-product="docs"] { --background: #0a0f1a; --primary: #85a37e; --primary-hover: #a1b79b;

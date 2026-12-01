@@ -155,6 +155,10 @@ jobs:
       - name: Work permission catalogue drift
         run: pnpm check:catalogue-drift
 
+      # The School colours of the sign-in pages are generated from @munaxa/platform's palette.
+      - name: Product colours match the platform
+        run: pnpm check:product-look
+
       # A blunt search, deliberately: the source composes its PEM markers and the tests generate
       # their keys, so there is nothing to allow-list — and an allow-list is how the one real key
       # eventually gets past a check like this.
