@@ -267,3 +267,50 @@ export const passwordChangedEmail = (input: {
         other: 'تم تغيير كلمة مرور Munaxa الخاصة بك وسُجّل الخروج من جميع الأجهزة.',
       });
 };
+
+/**
+ * The notice to a person whose two-step sign-in their organisation's administrator just reset
+ * (lost device). Fixed wording, no name of the administrator: the person learns it happened, when,
+ * and what to do if they did not ask for it. The link is the forgot-password page, from
+ * configuration, so someone who did not ask can take the account back from whoever knows the
+ * password.
+ */
+export const twoStepResetEmail = (input: {
+  readonly locale: EmailLocale;
+  readonly when: Date;
+  readonly forgotUrl: string;
+}): RenderedEmail => {
+  const name = productName(undefined, input.locale);
+  const stamp = input.when
+    .toISOString()
+    .replace('T', ' ')
+    .replace(/\.\d+Z$/, ' UTC');
+  return input.locale === 'ar'
+    ? render({
+        locale: 'ar',
+        subject: `أُعيد ضبط التحقق بخطوتين في حسابك على ${name}`,
+        paragraphs: [
+          `أعاد مسؤول في مؤسستك ضبط التحقق بخطوتين لحسابك في ${stamp}، وسُجّل الخروج من جميع الأجهزة.`,
+          'عند تسجيل الدخول في المرة القادمة ستُعدّ التحقق بخطوتين من جديد بتطبيق المصادقة على هاتفك، وستحصل على رموز استرداد جديدة.',
+        ],
+        link: { href: input.forgotUrl, label: 'لم أطلب ذلك: غيّر كلمة المرور' },
+        after: [
+          'إذا لم تطلب ذلك، فغيّر كلمة المرور الآن وتواصل مع المسؤول فورًا. لن يطلب منك أحد في Munaxa كلمة مرورك أو رموزك.',
+        ],
+        other:
+          'An administrator reset two-step sign-in on your Munaxa account and every device was signed out.',
+      })
+    : render({
+        locale: 'en',
+        subject: `Two-step sign-in was reset on your ${name} account`,
+        paragraphs: [
+          `An administrator of your organisation reset two-step sign-in on your account on ${stamp}, and every device was signed out.`,
+          'Next time you sign in, you will set up two-step sign-in again with the authenticator app on your phone, and get new recovery codes.',
+        ],
+        link: { href: input.forgotUrl, label: 'I did not ask for this: change my password' },
+        after: [
+          'If you did not ask for this, change your password now and contact your administrator straight away. Nobody at Munaxa will ever ask you for your password or your codes.',
+        ],
+        other: 'أعاد مسؤول ضبط التحقق بخطوتين في حسابك على Munaxa وسُجّل الخروج من جميع الأجهزة.',
+      });
+};

@@ -101,7 +101,7 @@ const COPY = {
  * Android offer \`one-time-code\`) fills all six at once, a screen reader hears one labelled field,
  * and the page still needs no script. Digits run left to right on Arabic pages too.
  */
-const codeField = (label: string, required: boolean): string =>
+export const codeField = (label: string, required: boolean): string =>
   `<div class="field otp-field">
       <label for="code">${escape(label)}${required ? '<span class="req" aria-hidden="true">*</span>' : ''}</label>
       <div class="otp">

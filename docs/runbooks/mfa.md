@@ -29,17 +29,19 @@ plaintext secret cannot be written even by mistake.
 
 ## The flows
 
-| Route                                       | Who may call                                   | Effect                                                                                                                         |
-| ------------------------------------------- | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `POST /api/auth/login`                      | anyone                                         | Right password + factor needed → `401 AUTH_MFA_REQUIRED` or `AUTH_MFA_ENROLLMENT_REQUIRED`, `__Host-mx_mfa` cookie, no session |
-| `GET /api/auth/mfa`, `/api/auth/mfa/enroll` | anyone                                         | The HTML pages for the two challenges                                                                                          |
-| `POST /api/auth/mfa/verify`                 | `verify` challenge                             | TOTP or recovery code → session cookies, `amr`, `mfa: true`                                                                    |
-| `POST /api/auth/reauthenticate`             | session                                        | Password (+ code when enrolled) → reauth marker for this session                                                               |
-| `POST /api/auth/mfa/enrollment`             | session + recent reauth, or `enroll` challenge | Returns the secret and `otpauth://` URI, once                                                                                  |
-| `POST /api/auth/mfa/enrollment/confirm`     | same                                           | Returns 10 recovery codes, once; revokes other sessions; with a challenge, signs in                                            |
-| `POST /api/auth/mfa/recovery-codes`         | session + recent reauth                        | New set of 10; the old set stops working                                                                                       |
-| `DELETE /api/auth/mfa`                      | session + recent reauth                        | Removes the factor unless policy requires it; revokes other sessions                                                           |
-| `GET /api/auth/mfa/status`                  | session                                        | `enrolled`, `required`, `recoveryCodesRemaining`, `available`, `reauthenticated`                                               |
+| Route                                       | Who may call                                   | Effect                                                                                                                                                                                |
+| ------------------------------------------- | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /api/auth/login`                      | anyone                                         | Right password + factor needed → `401 AUTH_MFA_REQUIRED` or `AUTH_MFA_ENROLLMENT_REQUIRED`, `__Host-mx_mfa` cookie, no session                                                        |
+| `GET /api/auth/mfa`, `/api/auth/mfa/enroll` | anyone                                         | The HTML pages for the two challenges                                                                                                                                                 |
+| `POST /api/auth/mfa/verify`                 | `verify` challenge                             | TOTP or recovery code → session cookies, `amr`, `mfa: true`                                                                                                                           |
+| `POST /api/auth/reauthenticate`             | session                                        | Password (+ code when enrolled) → reauth marker for this session                                                                                                                      |
+| `POST /api/auth/mfa/enrollment`             | session + recent reauth, or `enroll` challenge | Returns the secret and `otpauth://` URI, once                                                                                                                                         |
+| `POST /api/auth/mfa/enrollment/confirm`     | same                                           | Returns 10 recovery codes, once; revokes other sessions; with a challenge, signs in                                                                                                   |
+| `POST /api/auth/mfa/recovery-codes`         | session + recent reauth                        | New set of 10; the old set stops working                                                                                                                                              |
+| `GET /api/auth/mfa/recovery-codes`          | session                                        | The "Recovery codes" page: how many are left; a form (password + code) that makes a new set and shows it once                                                                         |
+| `POST /api/auth/mfa/recovery-codes/new`     | session; password + TOTP or recovery code      | Confirms and makes a new set in one request (`reauthenticate`, then the regeneration above); a company sign-in account with no password only within `MFA_REAUTH_WINDOW` of signing in |
+| `DELETE /api/auth/mfa`                      | session + recent reauth                        | Removes the factor unless policy requires it; revokes other sessions                                                                                                                  |
+| `GET /api/auth/mfa/status`                  | session                                        | `enrolled`, `required`, `recoveryCodesRemaining`, `available`, `reauthenticated`                                                                                                      |
 
 Configuration: `MFA_POLICY` (`off`/`privileged`/`all`), `MFA_PRIVILEGED_ROLES`, `MFA_CHALLENGE_TTL`
 (default 5m, 1–10m), `MFA_ENROLLMENT_CHALLENGE_TTL` (10m, 1–15m), `MFA_CHALLENGE_MAX_ATTEMPTS` (5),
@@ -151,6 +153,20 @@ digits, `. _ : -`; never a name or an email) and is carried into the audit recor
 `--account <identifier>`: the arguments of a one-off task are recorded in CloudTrail, and an
 identifier is an email address. Look the id up from the ticket's account record, not by pasting
 the identifier into the task.
+
+## Lost device
+
+In order of preference:
+
+1. **A recovery code.** Each person gets 10 at setup; any one works once on the two-step page.
+   Signed in, they see how many are left and make a new set on the "Recovery codes" page
+   (`/api/auth/mfa/recovery-codes`, linked from the signed-in page and from the products).
+2. **Their organisation's administrator** resets it through the product (Munaxa Work: the member's
+   sign-in page), after checking it is really them. Rules in `docs/runbooks/organisation-roles.md`,
+   "Two-step reset": own organisation only, a fresh confirmation, never themselves, two
+   administrators for an administrator, the person emailed.
+3. **Munaxa staff**, for everything the administrator may not do (a person in several
+   organisations, the only administrator), with the procedure below.
 
 ## Lost device (operator recovery)
 

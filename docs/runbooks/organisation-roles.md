@@ -218,6 +218,61 @@ Nobody can make a second account in a colleague's name: the invitation joins the
 address has, only when its owner uses the link, and gives that person only the role this
 organisation chose, here.
 
+## Two-step reset (lost device, 1 Dec 2026)
+
+A member who lost their phone **and** their recovery codes asks their organisation's administrator,
+who resets the member's two-step sign-in through the product. Until this only Munaxa staff could
+(`operator-cli mfa-reset`, `docs/runbooks/mfa.md`), and that stays the path for everything below
+that is refused.
+
+| Method and path                             | Caller        | Success                                                                                                 |
+| ------------------------------------------- | ------------- | ------------------------------------------------------------------------------------------------------- |
+| `POST /accounts/{accountId}/two-step-reset` | administrator | `200`: `{ "accountId", "result": "reset", "notified", "sessionsEnded", "requestedBy"? }`                |
+|                                             |               | `202`: `{ "accountId", "result": "approval-needed", "expiresAt" }`: a second administrator must ask too |
+
+**Who may ask.** The administrator of the role routes (product credential, own bearer token, the
+administration grant now, a session that passed a second factor) **and a fresh confirmation**: a
+sign-in or `POST /api/auth/reauthenticate` within `MFA_REAUTH_WINDOW` (5 minutes by default) on
+that session, otherwise `403 REAUTHENTICATION_REQUIRED`. One confirmation authorises one reset;
+the reset spends it.
+
+**Whom.** Only an active account of the administrator's own organisation with a factor:
+
+| Refusal                          | When                                                                                                                                                                       |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `404 ACCOUNT_NOT_FOUND`          | No such account here (another organisation's id included)                                                                                                                  |
+| `409 ACCOUNT_DISABLED`           | The account is not active                                                                                                                                                  |
+| `409 MFA_NOT_ENROLLED`           | The person has not set up two-step; nothing to reset                                                                                                                       |
+| `403 SELF_RESET`                 | The administrator's own account: change your own factor yourself, or ask another administrator                                                                             |
+| `409 ACCOUNT_ELSEWHERE`          | A linked membership, or a person who also belongs to another organisation: their factor guards that one too. Their home organisation's administrator, or Munaxa, resets it |
+| `429 RESET_DAILY_LIMIT`          | 20 resets in this organisation today (UTC); logs `organisation.two_step_reset_limit_reached`                                                                               |
+| `503 TWO_STEP_RESET_UNAVAILABLE` | No second-factor key ring, or no email transport: the person must be told, so nothing is done                                                                              |
+
+**Administrators and privileged roles need two administrators.** When the person holds any
+product's administration grant, or a role in `MFA_PRIVILEGED_ROLES`, the first administrator's
+request is recorded (`config.changed`, `two-step-reset.requested`) and answers `202
+approval-needed`; the factor stays. A **different** administrator making the same request within 24
+hours carries it out, and the audit record names both (`requestedBy`, `approvedBy`). Asking again
+alone does not extend the 24 hours. A request whose first administrator no longer administers is
+void, and the next request is a new first one. So one administrator, or one stolen administrator
+session, cannot strip another administrator's second factor. An organisation with a single
+administrator whose own device is lost goes to Munaxa (`operator-cli mfa-reset`).
+
+**What a reset does**, in one transaction under the organisation's administration lock (shared
+with role changes): bumps the token version and revokes every session and refresh lineage of the
+account, removes the factor (active and pending) and every recovery code, and writes the chained
+`auth.mfa.removed` record (`reason: organisation-admin-recovery`, actor the administrator). If any
+of it fails, none of it happened. After the commit, the person's wrong-answer count is cleared and
+the person is emailed at their own address, in their language: what happened, when, and a link to
+change their password if they did not ask for it. `notified: false` means the email did not leave
+(logged `organisation.two_step_reset_notice_failed` for alerting); the reset stands. The password is
+never touched. At the next sign-in a person the policy covers is admitted only to setting two-step
+up again.
+
+**Before resetting, the administrator checks it is really the person** (in person, or a call to a
+number they already had). The product's screen says so. A reset hands the account to whoever knows
+the password, which is why the person is emailed and why administrators need a second one.
+
 ## Joining with an existing account (ADR-0010)
 
 A person has one account (their home: password, second factor) and a linked membership in each
