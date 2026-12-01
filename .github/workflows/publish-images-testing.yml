@@ -20,12 +20,10 @@
 #   Testing builds separately from the 20 release builds (lifecycle policy in the same file).
 # - **Nothing is deployed.** Publishing only puts an image in ECR. Testing changes when its pinned
 #   digest changes (munaxa-platform infra/aws, an owner-approved apply). Production keeps its
-#   own gates: the stack refuses product images in production while the D-SSL exception exists,
-#   and production pins only come through the owner-approved release path.
+#   own gates: production pins only come through the owner-approved release path.
 #
 # The same build, verification and scans as the release path: the image is built and loaded,
-# verified and scanned (HIGH or CRITICAL refuses it; only the Testing-only D-SSL exception, until it
-# expires, can accept a listed finding), pushed, pulled back by digest and verified again. No
+# verified and scanned (HIGH or CRITICAL refuses it), pushed, pulled back by digest and verified again. No
 # registry credential exists; the role is assumed through GitHub OIDC.
 
 name: Publish images to ECR for Testing
@@ -211,10 +209,7 @@ jobs:
           set -euo pipefail
           REF="$REGISTRY/$REPOSITORY:testing-sha-$SHA"
           .github/scripts/verify-image.sh "$REF" "$TARGET"
-          # Permanent gate first; only if it fails, the TEMPORARY Testing-only D-SSL exception (expires
-          # 2026-12-08T00:00:00Z). An image accepted this way is Testing-only: the platform stack refuses
-          # every product image in production while the exception exists (infra/aws/stack/dssl-exception.tf).
-          .github/scripts/scan-image-testing.sh "$REF" "identity-$TARGET" image-reports testing
+          .github/scripts/scan-image.sh "$REF" "identity-$TARGET" image-reports
 
       - name: Keep the SBOM and scan report
         if: always()
