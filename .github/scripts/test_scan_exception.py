@@ -79,7 +79,7 @@ class Base(unittest.TestCase):
 class RealExceptionFile(Base):
     def test_real_file_is_inside_the_hard_limits(self):
         exc, expires, allowed, _ = EXC.load_exception(REAL_EXCEPTION)
-        self.assertEqual(f"{expires:%Y-%m-%dT%H:%M:%SZ}", "2026-12-01T00:00:00Z")
+        self.assertEqual(f"{expires:%Y-%m-%dT%H:%M:%SZ}", "2026-12-08T00:00:00Z")
         self.assertEqual(exc["environment"], "testing")
         self.assertEqual(allowed, {(c, p, "3.5.9-r1", "apk") for c in CVES for p in ("libssl3", "libcrypto3")})
         for i in exc["images"]:
@@ -93,7 +93,7 @@ class Accepts(Base):
         r = self.run_eval()
         self.assertEqual(r["decision"], "accepted-temporary-testing-only")
         self.assertEqual(len(r["accepted_findings"]), 10)
-        self.assertEqual(r["expires_utc"], "2026-12-01T00:00:00Z")
+        self.assertEqual(r["expires_utc"], "2026-12-08T00:00:00Z")
 
     def test_every_listed_image_is_accepted(self):
         for image in REAL["images"]:
@@ -104,7 +104,7 @@ class Accepts(Base):
         self.assertTrue(all(f["severity"] == "High" for f in r["accepted_findings"]))
 
     def test_last_second_before_expiry(self):
-        self.run_eval(now="2026-11-30T23:59:59Z", rep=report(db="2026-11-30T06:00:00Z"))
+        self.run_eval(now="2026-12-07T23:59:59Z", rep=report(db="2026-12-07T06:00:00Z"))
 
 
 class Refuses(Base):
@@ -139,11 +139,11 @@ class Refuses(Base):
             self.refused("Testing only", environment=env)
 
     def test_after_expiry(self):
-        self.refused("expired", now="2026-12-01T00:00:00Z", rep=report(db="2026-11-30T20:00:00Z"))
-        self.refused("expired", now="2026-12-03T00:00:00Z", rep=report(db="2026-12-02T20:00:00Z"))
+        self.refused("expired", now="2026-12-08T00:00:00Z", rep=report(db="2026-12-07T20:00:00Z"))
+        self.refused("expired", now="2026-12-10T00:00:00Z", rep=report(db="2026-12-09T20:00:00Z"))
 
     def test_database_built_after_expiry(self):
-        self.refused("expired", now="2026-11-30T23:30:00Z", rep=report(db="2026-12-01T00:10:00Z"))
+        self.refused("expired", now="2026-12-07T23:30:00Z", rep=report(db="2026-12-08T00:10:00Z"))
 
     def test_clock_before_the_decision(self):
         self.refused("cannot be trusted", now="2026-11-01T00:00:00Z", rep=report(db="2026-11-01T00:00:00Z"))
@@ -176,7 +176,7 @@ class Refuses(Base):
 
     def test_exception_file_widened_past_the_hard_limits(self):
         for field, value, needle in (
-            ("expires_utc", "2026-12-15T00:00:00Z", "hard cutoff"),
+            ("expires_utc", "2026-12-22T00:00:00Z", "hard cutoff"),
             ("environment", "production", "environment must be"),
         ):
             bad = dict(REAL, **{field: value})

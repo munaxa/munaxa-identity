@@ -153,7 +153,7 @@ jobs:
           REF="$REGISTRY/$REPOSITORY:sha-$SHA"
           .github/scripts/verify-image.sh "$REF" "$TARGET"
           # Permanent gate first; only if it fails, the TEMPORARY Testing-only D-SSL exception (expires
-          # 2026-12-01T00:00:00Z). An image accepted this way is Testing-only: the platform stack refuses
+          # 2026-12-08T00:00:00Z). An image accepted this way is Testing-only: the platform stack refuses
           # every product image in production while the exception exists (infra/aws/stack/dssl-exception.tf).
           .github/scripts/scan-image-testing.sh "$REF" "identity-$TARGET" image-reports testing
 
