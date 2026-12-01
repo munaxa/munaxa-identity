@@ -238,7 +238,7 @@ describe('work-customer-create (H-1)', () => {
 
     const mails = await invitationsTo(plan.ownerEmail ?? '');
     expect(mails).toHaveLength(1);
-    expect(mails[0]?.subject).toBe('دعوة للانضمام إلى مُناخة للعمل');
+    expect(mails[0]?.subject).toBe('دعوة للانضمام إلى Munaxa Work');
     expect(mails[0]?.html).toContain('dir="rtl"');
 
     // Audit: the organisation and the role, each with the reference.

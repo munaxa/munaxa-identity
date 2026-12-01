@@ -5,9 +5,15 @@
  * card in the middle with the brand at its head, the controls a reader may need *before* signing
  * in at the top of the page, and a line under the card saying that access is audited. These pages
  * are the front door of every other product (Munaxa Control's operator console, Munaxa Work), so
- * they take the same layout. The colours are the Munaxa Group palette, not a product's: the front
- * door belongs to the company. Every value below is copied from `@munaxa/platform`
- * `themes/group/palette.css` and `themes/base/base.css`; change them there first.
+ * they take the same layout.
+ *
+ * **Whose colours.** A page a product sent the person to (`product.ts`: School, Work or Docs) is
+ * drawn in that product's palette with its lockup, so leaving the app for its sign-in does not
+ * look like arriving somewhere else (owner, 1 Dec 2026). Any other page is the Munaxa Group's: the
+ * front door belongs to the company. Every value below is copied from `@munaxa/platform`
+ * `themes/<group|school|work|docs>/palette.css` and `themes/base/base.css`; change them there
+ * first. All the palettes are in the one stylesheet, chosen by `data-product` on `<html>`, so the
+ * page's Content-Security-Policy still names exactly one stylesheet hash.
  *
  * **Why still no script and no external file.** The page is served by the service that owns the
  * credential and must work with no JavaScript and nothing else to load. The styles are inline,
@@ -21,6 +27,9 @@
  */
 
 import { createHash } from 'node:crypto';
+
+import { LOCKUPS } from './lockups.js';
+import { PRODUCT_NAMES, type Product } from './product.js';
 
 export type Language = 'en' | 'ar';
 
@@ -38,14 +47,15 @@ const SYMBOL =
 
 const FRAME_COPY = {
   en: { dir: 'ltr', audited: 'Access is logged to the audit trail.', brand: 'Munaxa' },
-  ar: { dir: 'rtl', audited: 'يُسجَّل كل دخول في سجل التدقيق.', brand: 'مُناخة' },
+  // "Munaxa" is never translated or transliterated (owner rule, 1 Dec 2026).
+  ar: { dir: 'rtl', audited: 'يُسجَّل كل دخول في سجل التدقيق.', brand: 'Munaxa' },
 } as const;
 
 /** Group palette (light), base geometry, and the dark scheme. */
 const STYLES = `
   :root { color-scheme: light;
     --background: #f2f4f7; --foreground: #101828; --card: #ffffff;
-    --primary: #2b3a67; --primary-hover: #3c4e85; --primary-foreground: #ffffff;
+    --primary: #2b3a67; --primary-hover: #3c4e85; --primary-foreground: #ffffff; --link: #2b3a67;
     --muted-foreground: #667085; --border: #e4e7ec; --input: #d0d5dd; --ring: #2b3a67;
     --accent: #f4f7fe; --accent-foreground: #2b3a67;
     --destructive: #ef4444; --destructive-strong: #c70f22; --info: #0ea5e9;
@@ -53,10 +63,26 @@ const STYLES = `
   @media (prefers-color-scheme: dark) {
     :root { color-scheme: dark;
       --background: #0a0f1a; --foreground: #fafbfc; --card: #101828;
-      --primary: #7e93c9; --primary-hover: #9babd5; --primary-foreground: #101828;
+      --primary: #7e93c9; --primary-hover: #9babd5; --primary-foreground: #101828; --link: #9babd5;
       --muted-foreground: #98a2b3; --border: rgb(255 255 255 / .12); --input: rgb(255 255 255 / .16);
       --ring: #7e93c9; --accent: #1d2939; --accent-foreground: #fafbfc;
       --destructive-strong: #ff5f5b; --shadow-tint: 0 0 0; --symbol-ground: #ffffff; --symbol-pad: 3px 4px; }
+  }
+  :root[data-product="school"] { --primary: #00cfc1; --primary-hover: #00b7a8; --primary-foreground: #101828;
+    --link: #005f56; --ring: #009a8c; --accent: #ebfbf8; --accent-foreground: #005f56; --shadow-tint: 0 67 60; }
+  :root[data-product="work"] { --primary: #6e1e43; --primary-hover: #8c2c58; --primary-foreground: #ffffff;
+    --link: #6e1e43; --ring: #6e1e43; --accent: #fff3f7; --accent-foreground: #6e1e43; --shadow-tint: 81 21 49; }
+  :root[data-product="docs"] { --background: #f3f5f2; --primary: #6b8e62; --primary-hover: #56774d;
+    --primary-foreground: #101828; --link: #43613c; --ring: #6b8e62; --accent: #f4f8f3; --accent-foreground: #334b2c;
+    --shadow-tint: 36 54 31; }
+  @media (prefers-color-scheme: dark) {
+    :root[data-product="school"] { --primary: #6fdace; --primary-hover: #a3e4db; --primary-foreground: #101828;
+      --link: #6fdace; --ring: #00cfc1; --accent: #1d2939; --accent-foreground: #fafbfc; --shadow-tint: 0 0 0; }
+    :root[data-product="work"] { --primary: #d27499; --primary-hover: #de95b0; --primary-foreground: #101828;
+      --link: #de95b0; --ring: #d27499; --accent: #1d2939; --accent-foreground: #fafbfc; --shadow-tint: 0 0 0; }
+    :root[data-product="docs"] { --background: #0a0f1a; --primary: #85a37e; --primary-hover: #a1b79b;
+      --primary-foreground: #101828; --link: #85a37e; --ring: #85a37e; --accent: #1d2939; --accent-foreground: #fafbfc;
+      --shadow-tint: 0 0 0; }
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; }
@@ -78,6 +104,10 @@ const STYLES = `
                background: var(--symbol-ground); }
   .brand span { font-size: 1.625rem; font-weight: 800; letter-spacing: -.03em; line-height: 1; direction: ltr; }
   .brand b { color: var(--primary); }
+  .lockup { display: flex; align-items: center; height: 32px; }
+  .lockup img { height: 32px; width: auto; display: block; }
+  .lockup .on-dark { display: none; }
+  @media (prefers-color-scheme: dark) { .lockup .on-light { display: none; } .lockup .on-dark { display: block; } }
   header { display: flex; flex-direction: column; gap: .25rem; }
   h1 { font-size: 1.5rem; line-height: 2rem; font-weight: 600; margin: 0; }
   p { margin: 0; }
@@ -104,7 +134,7 @@ const STYLES = `
   .alert { padding: 1rem; font-size: .875rem; border-radius: .5rem; border: 1px solid; }
   .alert.danger { border-color: rgb(239 68 68 / .3); background: rgb(239 68 68 / .1); }
   .alert.info { border-color: rgb(14 165 233 / .3); background: rgb(14 165 233 / .1); }
-  .link { font-size: .875rem; color: var(--primary); text-underline-offset: 3px; }
+  .link { font-size: .875rem; color: var(--link); text-underline-offset: 3px; }
   .links { display: flex; flex-direction: column; gap: .5rem; }
   .secret code, .codes code { font-size: 1.05rem; letter-spacing: .05em; word-break: break-all; direction: ltr; }
   .secret { padding: .75rem; border-radius: .5rem; background: var(--background); }
@@ -144,6 +174,8 @@ export interface FrameOptions {
   readonly body: string;
   /** The other language's version of this same page, when the page has one. */
   readonly languageSwitch?: { readonly href: string } | undefined;
+  /** The product that sent the person here (`product.ts`): its colours and lockup. */
+  readonly product?: Product | undefined;
 }
 
 /** One labelled field, the label above the control as in the platform's `Field`. */
@@ -161,6 +193,18 @@ export const alert = (
 ): string =>
   text === undefined ? '' : `<p class="alert ${tone}" role="${role}">${escapeHtml(text)}</p>`;
 
+/** The brand at the head of the card: the product's lockup, or the Munaxa Group mark. */
+const brandMark = (product: Product | undefined, label: string): string => {
+  if (product === undefined) {
+    return `<div class="brand" role="img" aria-label="${escapeHtml(label)}"><img src="${SYMBOL}" width="39" height="26" alt=""><span aria-hidden="true">munaxa<b>.</b></span></div>`;
+  }
+  const lockup = LOCKUPS[product];
+  const width = Math.round((lockup.width / lockup.height) * 32);
+  // Two images, one per colour scheme: the `munaxa.` wordmark is dark ink on light and white on
+  // dark, and no CSS filter recolours one part of the artwork only (platform `ProductLogo`).
+  return `<div class="lockup" role="img" aria-label="${escapeHtml(PRODUCT_NAMES[product])}"><img class="on-light" src="${lockup.light}" width="${String(width)}" height="32" alt=""><img class="on-dark" src="${lockup.dark}" width="${String(width)}" height="32" alt=""></div>`;
+};
+
 export const frame = (options: FrameOptions): string => {
   const copy = FRAME_COPY[options.language];
   const other = options.language === 'en' ? 'ar' : 'en';
@@ -172,7 +216,9 @@ export const frame = (options: FrameOptions): string => {
         }</a>`;
 
   return `<!doctype html>
-<html lang="${options.language}" dir="${copy.dir}">
+<html lang="${options.language}" dir="${copy.dir}"${
+    options.product === undefined ? '' : ` data-product="${options.product}"`
+  }>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -185,7 +231,7 @@ export const frame = (options: FrameOptions): string => {
 <div class="top">${switchLink}</div>
 <main>
   <div class="card">
-    <div class="brand" role="img" aria-label="${escapeHtml(copy.brand)}"><img src="${SYMBOL}" width="39" height="26" alt=""><span aria-hidden="true">munaxa<b>.</b></span></div>
+    ${brandMark(options.product, copy.brand)}
 ${options.body}
   </div>
 </main>

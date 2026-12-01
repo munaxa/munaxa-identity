@@ -25,10 +25,10 @@ export interface RenderedEmail {
 }
 
 const PRODUCT_NAMES: Readonly<Record<InvitingProduct | 'munaxa', Record<EmailLocale, string>>> = {
-  munaxa: { en: 'Munaxa', ar: 'مُناخة' },
-  work: { en: 'Munaxa Work', ar: 'مُناخة للعمل' },
-  school: { en: 'Munaxa School', ar: 'مُناخة للمدارس' },
-  docs: { en: 'Munaxa Docs', ar: 'مُناخة للمستندات' },
+  munaxa: { en: 'Munaxa', ar: 'Munaxa' },
+  work: { en: 'Munaxa Work', ar: 'Munaxa Work' },
+  school: { en: 'Munaxa School', ar: 'Munaxa School' },
+  docs: { en: 'Munaxa Docs', ar: 'Munaxa Docs' },
 };
 
 export const productName = (product: InvitingProduct | undefined, locale: EmailLocale): string =>
@@ -134,7 +134,7 @@ export const passwordResetEmail = (input: {
         after: [
           'If you did not ask for this, you can ignore this message: your password has not changed.',
         ],
-        other: 'تتيح لك هذه الرسالة اختيار كلمة مرور جديدة لمُناخة. إذا لم تطلبها فتجاهلها.',
+        other: 'تتيح لك هذه الرسالة اختيار كلمة مرور جديدة لـ Munaxa. إذا لم تطلبها فتجاهلها.',
       });
 };
 
@@ -175,7 +175,7 @@ export const invitationEmail = (input: {
         ],
         link: { href: input.link, label: 'اختيار كلمة المرور' },
         after: [
-          'لن يطلب منك أحد من مُناخة كلمة مرورك أبدًا. إذا لم تكن تتوقع هذه الرسالة، يمكنك تجاهلها.',
+          'لن يطلب منك أحد من Munaxa كلمة مرورك أبدًا. إذا لم تكن تتوقع هذه الرسالة، يمكنك تجاهلها.',
         ],
         other: `${whoEn} has made a ${productName(input.product, 'en')} account for you. Use the link above to choose your password.`,
       })
@@ -216,11 +216,11 @@ export const joinInvitationEmail = (input: {
         subject: `دعوة للانضمام إلى ${whoAr} في ${name}`,
         paragraphs: [
           `دعتك ${whoAr} للانضمام إليها في ${name}.`,
-          `لديك حساب في منكسا بهذا البريد الإلكتروني. استخدم هذا الرابط خلال ${daysIn('ar', input.days)} للانضمام به: تبقى كلمة مرورك والتحقق بخطوتين كما هما، وتسجّل بهما الدخول إلى كل مؤسساتك.`,
+          `لديك حساب في Munaxa بهذا البريد الإلكتروني. استخدم هذا الرابط خلال ${daysIn('ar', input.days)} للانضمام به: تبقى كلمة مرورك والتحقق بخطوتين كما هما، وتسجّل بهما الدخول إلى كل مؤسساتك.`,
         ],
         link: { href: input.link, label: 'الانضمام' },
         after: [
-          'لن يطلب منك أحد من مُناخة كلمة مرورك أبدًا. إذا لم تكن تتوقع هذه الرسالة، يمكنك تجاهلها: لن يتغيّر شيء.',
+          'لن يطلب منك أحد من Munaxa كلمة مرورك أبدًا. إذا لم تكن تتوقع هذه الرسالة، يمكنك تجاهلها: لن يتغيّر شيء.',
         ],
         other: `${whoEn} has invited you to join it on ${productName(input.product, 'en')}. Use the link above to join with your existing Munaxa account.`,
       })
@@ -235,7 +235,7 @@ export const joinInvitationEmail = (input: {
         after: [
           'Nobody at Munaxa will ever ask you for your password. If you were not expecting this, you can ignore this message: nothing changes.',
         ],
-        other: `دعتك ${whoAr} للانضمام إليها في ${productName(input.product, 'ar')}. استخدم الرابط أعلاه للانضمام بحسابك الحالي في منكسا.`,
+        other: `دعتك ${whoAr} للانضمام إليها في ${productName(input.product, 'ar')}. استخدم الرابط أعلاه للانضمام بحسابك الحالي في Munaxa.`,
       });
 };
 
@@ -264,6 +264,6 @@ export const passwordChangedEmail = (input: {
         paragraphs: [`Your password was changed on ${stamp}, and every device was signed out.`],
         link: { href: input.forgotUrl, label: 'This was not me: get a new link' },
         after: ['If this was not you, request a new link and contact your administrator.'],
-        other: 'تم تغيير كلمة مرور مُناخة الخاصة بك وسُجّل الخروج من جميع الأجهزة.',
+        other: 'تم تغيير كلمة مرور Munaxa الخاصة بك وسُجّل الخروج من جميع الأجهزة.',
       });
 };

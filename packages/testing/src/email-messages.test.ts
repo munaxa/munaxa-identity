@@ -19,7 +19,7 @@ describe('the invitation', () => {
     expect(mail.subject).toBe('You have been invited to Munaxa Work');
     expect(mail.text).toContain('within 3 days');
     expect(mail.text).toContain(`Choose your password: ${LINK}`);
-    expect(mail.text).toContain('أنشأت مؤسستك حسابًا لك في مُناخة للعمل');
+    expect(mail.text).toContain('أنشأت مؤسستك حسابًا لك في Munaxa Work');
     expect(mail.html).toContain('<html lang="en" dir="ltr">');
     expect(mail.html).toContain('lang="ar" dir="rtl"');
     expect(mail.html.match(/<a /g)).toHaveLength(1);
@@ -34,7 +34,7 @@ describe('the invitation', () => {
     expect(invitationEmail({ locale: 'ar', link: LINK, days: 7 }).text).toContain('خلال 7 أيام');
     expect(invitationEmail({ locale: 'ar', link: LINK, days: 14 }).text).toContain('خلال 14 يومًا');
     const mail = invitationEmail({ locale: 'ar', link: LINK, days: 3, product: 'school' });
-    expect(mail.subject).toBe('دعوة للانضمام إلى مُناخة للمدارس');
+    expect(mail.subject).toBe('دعوة للانضمام إلى Munaxa School');
     expect(mail.html).toContain('<html lang="ar" dir="rtl">');
     expect(mail.text).toContain('Munaxa School');
   });
@@ -101,7 +101,7 @@ describe('the reset and password-changed notices', () => {
       'within 1 minute ',
     );
     const ar = passwordResetEmail({ locale: 'ar', link: LINK, minutes: 30 });
-    expect(ar.subject).toBe('إعادة تعيين كلمة مرور مُناخة');
+    expect(ar.subject).toBe('إعادة تعيين كلمة مرور Munaxa');
     expect(ar.text).toContain('خلال 30 دقيقة');
   });
 
@@ -111,7 +111,7 @@ describe('the reset and password-changed notices', () => {
     expect(en.text).toContain('2026-11-30 08:15:42 UTC');
     expect(en.text).toContain(`This was not me: get a new link: ${LINK}`);
     const ar = passwordChangedEmail({ locale: 'ar', when, forgotUrl: LINK });
-    expect(ar.subject).toBe('تم تغيير كلمة مرور مُناخة');
+    expect(ar.subject).toBe('تم تغيير كلمة مرور Munaxa');
     expect(ar.html).toContain('dir="rtl"');
   });
 });

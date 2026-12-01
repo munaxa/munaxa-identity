@@ -9,6 +9,11 @@ On the Docs sign-in page they enter their work email; Docs sends them to Identit
 or Google** if their company has company sign-in (`sso.md`). With MFA if their role requires it.
 Then they are back in Docs, signed in.
 
+Identity's pages are drawn in the colours and with the logo of the product that sent the person
+(School, Work or Docs, from the client id's first word: `school-…`, `docs-…`), so the step to
+Identity looks like part of the app. Name a client `<product>-<anything>` to get its look; any other
+id gets the Munaxa Group look. The look decides nothing else.
+
 ## Configure a client (once per Docs organisation)
 
 1. Generate a client secret (32 random bytes, base64url), in the secret store, never on a laptop:
@@ -44,10 +49,17 @@ adding a school changes no configuration and restarts nothing.
 | `IDENTITY_OIDC_ORGANISATION_CLIENTS` | `school-nonprod`: it may create a new school's organisation                       |
 | `IDENTITY_OIDC_INVITE_CLIENTS`       | `school-nonprod`: it may invite staff into the organisations it serves            |
 
-- Every authorize request from it names the organisation (`organization=<key>`), and every
-  invitation (`"organisation": "<key>"`). Anything else, an organisation it does not serve, or one
-  another configured client is bound to is refused (`invalid_request`, `403
-organisation_not_served` / `organisation_shared`). The id token's `org` is that key.
+- An authorize request from it may name the organisation (`organization=<key>`); every invitation
+  does (`"organisation": "<key>"`). An organisation it does not serve, or one another configured
+  client is bound to, is refused (`invalid_request`, `403 organisation_not_served` /
+  `organisation_shared`). The id token's `org` is that key.
+- **No organisation named** (School without a school code, owner 1 Dec 2026): the person signs in
+  with their address alone, and the request uses the organisation they are signed in to when this
+  client serves it. Signed in to another one but a member of one this client serves: the
+  organisation switcher, and a click (ADR-0010 review R-5). A member of none: `access_denied`.
+  Under `prompt=none`, `login_required` wherever a page would be needed. The id token's `org` says
+  which organisation was used; the product must look it up among its own (School:
+  `Tenant.identityOrganisation`) and refuse one it does not know.
 - An organisation is served by at most one such client (unique index), so a school's organisation
   is never also another product's through here. One Identity organisation per customer; Munaxa
   Group's own `munaxa-group` is never a customer's.

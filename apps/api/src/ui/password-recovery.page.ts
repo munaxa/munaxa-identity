@@ -17,6 +17,7 @@
 
 import { SIGNED_IN_PATH } from './signed-in.page.js';
 import { type Language, alert, escapeHtml as escape, field, frame } from './layout.js';
+import type { Product } from './product.js';
 
 export type { Language };
 
@@ -82,25 +83,25 @@ const COPY = {
     done: 'تم تغيير كلمة المرور وتسجيل الخروج من جميع الأجهزة. سجّل الدخول بكلمة المرور الجديدة.',
     signInNow: 'تسجيل الدخول',
     organisationOptional: 'المؤسسة (فقط إن طُلبت منك)',
-    joinTitle: 'الانضمام بحسابك في منكسا',
+    joinTitle: 'الانضمام بحسابك في Munaxa',
     joinLead: (organisation: string) =>
-      `لديك حساب في منكسا بهذا البريد الإلكتروني. انضم به إلى ${organisation}: تحتفظ بكلمة مرور واحدة وتحقق بخطوتين واحد، وتسجّل بهما الدخول إلى كل مؤسسة تنتمي إليها.`,
+      `لديك حساب في Munaxa بهذا البريد الإلكتروني. انضم به إلى ${organisation}: تحتفظ بكلمة مرور واحدة وتحقق بخطوتين واحد، وتسجّل بهما الدخول إلى كل مؤسسة تنتمي إليها.`,
     joinButton: (organisation: string) => `الانضمام إلى ${organisation}`,
     joinedTitle: 'تم الانضمام',
     joined: (organisation: string) =>
-      `أصبحت ${organisation} إحدى مؤسساتك. سجّل الدخول بكلمة مرورك الحالية في منكسا.`,
+      `أصبحت ${organisation} إحدى مؤسساتك. سجّل الدخول بكلمة مرورك الحالية في Munaxa.`,
     cannotJoin:
-      'لهذا البريد الإلكتروني حساب في منكسا لا يمكن الانضمام به من رابط. تواصل مع من دعاك أو مع دعم منكسا.',
+      'لهذا البريد الإلكتروني حساب في Munaxa لا يمكن الانضمام به من رابط. تواصل مع من دعاك أو مع دعم Munaxa.',
     noAccount:
-      'لم يعد لهذا البريد الإلكتروني حساب آخر في منكسا. افتح رابط الدعوة مجددًا لاختيار كلمة مرور.',
+      'لم يعد لهذا البريد الإلكتروني حساب آخر في Munaxa. افتح رابط الدعوة مجددًا لاختيار كلمة مرور.',
   },
 } as const;
 
 type Copy = (typeof COPY)[Language];
 
 /** The page's card, inside the shared frame; the body brings its own heading. */
-const shell = (language: Language, title: string, body: string): string =>
-  frame({ language, title, body });
+const shell = (language: Language, title: string, body: string, product?: Product): string =>
+  frame({ language, title, body, product });
 
 const note = (text: string | undefined): string => alert('info', 'status', text);
 
@@ -155,7 +156,7 @@ export const resetPage = (options: {
   readonly token: string;
   readonly error?: ResetError;
   /** The product an invitation was for (`work`), carried to the sign-in page afterwards (M-7). */
-  readonly product?: 'work' | undefined;
+  readonly product?: Product | undefined;
 }): string => {
   const copy: Copy = COPY[options.language];
   const text =
@@ -186,6 +187,7 @@ export const resetPage = (options: {
     ${field('confirm', copy.confirm, '<input id="confirm" name="confirm" type="password" autocomplete="new-password" required>', true)}
     <button type="submit">${escape(copy.save)}</button>
   </form>`,
+    options.product,
   );
 };
 
@@ -218,7 +220,7 @@ export const unavailablePage = (language: Language): string => {
  */
 export const donePage = (
   language: Language,
-  carry: { readonly organisation?: string; readonly product?: 'work' | undefined } = {},
+  carry: { readonly organisation?: string; readonly product?: Product | undefined } = {},
 ): string => {
   const copy: Copy = COPY[language];
   const signIn = `/api/auth/login?lang=${language}&amp;returnTo=${encodeURIComponent(SIGNED_IN_PATH)}${
@@ -232,6 +234,7 @@ export const donePage = (
     `  <h1>${escape(copy.doneTitle)}</h1>
   ${note(copy.done)}
   <a class="link" href="${signIn}">${escape(copy.signInNow)}</a>`,
+    carry.product,
   );
 };
 
@@ -245,7 +248,7 @@ export const joinPage = (options: {
   readonly organisation: string;
   readonly organisationName: string;
   readonly token: string;
-  readonly product?: 'work' | undefined;
+  readonly product?: Product | undefined;
 }): string => {
   const copy: Copy = COPY[options.language];
   return shell(
@@ -266,6 +269,7 @@ export const joinPage = (options: {
     }
     <button type="submit">${escape(copy.joinButton(options.organisationName))}</button>
   </form>`,
+    options.product,
   );
 };
 
@@ -274,7 +278,7 @@ export const joinedPage = (options: {
   readonly language: Language;
   readonly organisation: string;
   readonly organisationName: string;
-  readonly product?: 'work' | undefined;
+  readonly product?: Product | undefined;
 }): string => {
   const copy: Copy = COPY[options.language];
   const signIn = `/api/auth/login?lang=${options.language}&amp;returnTo=${encodeURIComponent(
@@ -288,6 +292,7 @@ export const joinedPage = (options: {
     `  <h1>${escape(copy.joinedTitle)}</h1>
   ${note(copy.joined(options.organisationName))}
   <a class="link" href="${signIn}">${escape(copy.signInNow)}</a>`,
+    options.product,
   );
 };
 

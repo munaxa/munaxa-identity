@@ -516,8 +516,56 @@ describe('signing in and inviting in a served organisation', () => {
     expect(location).toMatch(new RegExp(`^/api/auth/login\\?organisation=${key}&`));
   });
 
-  it('refuses an authorize request without an organisation, or for one it does not serve', async () => {
-    for (const organization of [undefined, existing.key, docsOrg.key, 'munaxa-group', 'nope']) {
+  it("uses the person's own organisation when the request names none (School without a code)", async () => {
+    // Not signed in: sign in with the address alone, then back to this same request.
+    const anonymous = await authorize({});
+    expect(anonymous.status).toBe(303);
+    const login = anonymous.headers.get('location')!;
+    expect(login).toMatch(/^\/api\/auth\/login\?returnTo=%2Fapi%2Fauth%2Foidc%2Fauthorize%3F/);
+    expect(login).not.toContain('organisation=');
+    // Under prompt=none there is no page to show.
+    const silent = await authorize({ prompt: 'none' });
+    expect(new URL(silent.headers.get('location')!).searchParams.get('error')).toBe(
+      'login_required',
+    );
+
+    // Signed in to an organisation this client serves: a code for it, and the id token says which.
+    const session = await sessionIn(member, key);
+    const nonce = `nonce-${randomUUID()}`;
+    const response = await authorize({ nonce }, session);
+    expect(response.status).toBe(303);
+    const code = new URL(response.headers.get('location')!).searchParams.get('code');
+    expect(code).not.toBeNull();
+    const token = await fetch(`${base}/api/auth/oidc/token`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
+      body: new URLSearchParams({
+        grant_type: 'authorization_code',
+        code: code!,
+        redirect_uri: REDIRECT,
+        client_id: SCHOOL,
+        client_secret: SCHOOL_SECRET,
+      }).toString(),
+    });
+    expect(token.status).toBe(200);
+    const claims = idTokenClaims(((await token.json()) as { id_token: string }).id_token);
+    expect(claims).toMatchObject({ aud: SCHOOL, org: key, tid: tenantId, nonce });
+  });
+
+  it('refuses a request naming no organisation from somebody in none this client serves', async () => {
+    const stranger = `stranger-${run}@example.test`;
+    await addMember(docsOrg.id, stranger);
+    const session = await sessionIn(stranger, docsOrg.key);
+    const response = await authorize({}, session);
+    expect(response.status).toBe(303);
+    const location = new URL(response.headers.get('location')!);
+    expect(location.origin + location.pathname).toBe(REDIRECT);
+    expect(location.searchParams.get('error')).toBe('access_denied');
+    expect(location.searchParams.get('code')).toBeNull();
+  });
+
+  it('refuses an authorize request for an organisation it does not serve', async () => {
+    for (const organization of [existing.key, docsOrg.key, 'munaxa-group', 'nope']) {
       const response = await authorize({ organization });
       expect(response.status, String(organization)).toBe(303);
       const location = new URL(response.headers.get('location')!);
