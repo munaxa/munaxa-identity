@@ -41,6 +41,8 @@ export const ROLES_STATUS: Record<RolesRefusal, readonly [number, string]> = {
   'account-elsewhere': [409, 'ACCOUNT_ELSEWHERE'],
   'reset-limit': [429, 'RESET_DAILY_LIMIT'],
   'reset-unavailable': [503, 'TWO_STEP_RESET_UNAVAILABLE'],
+  // The approving administrator was made one by the administrator who asked, or after the request.
+  'second-administrator-required': [403, 'SECOND_ADMINISTRATOR_REQUIRED'],
 };
 
 export const refuse = (response: Response, refusal: RolesRefusal): void => {

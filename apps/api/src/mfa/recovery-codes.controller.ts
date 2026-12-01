@@ -93,6 +93,9 @@ export class RecoveryCodesController {
         this.toSignIn(response, view);
         return;
       }
+      // A confirmation given on this form serves this form only: if the new set is not made, it is
+      // spent anyway, so it cannot be used for something else afterwards (security review L5).
+      let confirmedHere = false;
       if (await this.flow.hasPassword(principal)) {
         const confirmed = await this.flow.reauthenticate(
           principal,
@@ -107,9 +110,16 @@ export class RecoveryCodesController {
           this.back(response, view, confirmed.refusal);
           return;
         }
+        confirmedHere = true;
       }
-      const outcome = await this.flow.regenerateRecoveryCodes(principal, context);
+      const outcome = await this.flow
+        .regenerateRecoveryCodes(principal, context)
+        .catch(async (error: unknown) => {
+          if (confirmedHere) await this.flow.forgetReauthentication(principal).catch(() => {});
+          throw error;
+        });
       if (!outcome.ok) {
+        if (confirmedHere) await this.flow.forgetReauthentication(principal).catch(() => {});
         this.back(response, view, outcome.refusal);
         return;
       }

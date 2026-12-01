@@ -106,6 +106,20 @@ describe('the two-step reset email', () => {
     expect(mail.html.match(/<a /g)).toHaveLength(1);
   });
 
+  it('tells the person when one administrator asked, before anything changed', () => {
+    const mail = twoStepResetEmail({
+      locale: 'en',
+      when: new Date(),
+      forgotUrl,
+      stage: 'requested',
+    });
+    expect(mail.subject).toBe('Reset of two-step sign-in requested on your Munaxa account');
+    expect(mail.text).toContain('second administrator');
+    expect(mail.text).toContain(forgotUrl);
+    const ar = twoStepResetEmail({ locale: 'ar', when: new Date(), forgotUrl, stage: 'requested' });
+    expect(ar.subject).toContain('Munaxa');
+  });
+
   it('is written in Arabic, right to left, with "Munaxa" in Latin letters', () => {
     const mail = twoStepResetEmail({ locale: 'ar', when: new Date(), forgotUrl });
     expect(mail.html).toContain('<html lang="ar" dir="rtl">');

@@ -163,8 +163,9 @@ In order of preference:
    (`/api/auth/mfa/recovery-codes`, linked from the signed-in page and from the products).
 2. **Their organisation's administrator** resets it through the product (Munaxa Work: the member's
    sign-in page), after checking it is really them. Rules in `docs/runbooks/organisation-roles.md`,
-   "Two-step reset": own organisation only, a fresh confirmation, never themselves, two
-   administrators for an administrator, the person emailed.
+   "Two-step reset": own organisation only, one fresh confirmation per request, never themselves,
+   two independent administrators of at least 7 days for an administrator (or anyone demoted in
+   the last 30 days), the person emailed.
 3. **Munaxa staff**, for everything the administrator may not do (a person in several
    organisations, the only administrator), with the procedure below.
 

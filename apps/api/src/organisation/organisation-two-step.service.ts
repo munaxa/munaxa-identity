@@ -1,5 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { anonymousAuditEvent } from '@munaxa/audit';
+import type { RoleAssignment } from '@munaxa/interfaces';
 import { cacheKey, toCorrelationId, type TenantId, type UserId } from '@munaxa/types';
 
 import { SECURITY_STACK } from '../tokens.js';
@@ -35,7 +36,8 @@ import {
  * product's credential, the administrator's own token, the product's administration grant held now,
  * a session that passed a second factor, and on top of that **a fresh confirmation**: a sign-in or
  * `POST /api/auth/reauthenticate` within `MFA_REAUTH_WINDOW` on this session. One confirmation
- * authorises one reset; the marker is spent by it.
+ * authorises one request, reset or first request alike: it is claimed under the lock, so two
+ * requests racing on the same confirmation cannot both pass (security review M1).
  *
  * **Whom they may reset:**
  *
@@ -43,15 +45,20 @@ import {
  *   "no such account"), active, with a factor to reset;
  * - never their own (`SELF_RESET`): a person who still has their phone or a code changes their own
  *   factor themselves; one who lost both asks another administrator;
- * - never a person who also belongs to another organisation (`ACCOUNT_ELSEWHERE`), or a linked
+ * - never a person who also belongs to another organisation, in any state (`ACCOUNT_ELSEWHERE`), or a linked
  *   membership whose credential lives in another organisation (ADR-0010): the factor guards the
  *   other organisation too, so it is that organisation's administrator's, or Munaxa's, to reset;
  * - **an administrator or a holder of a privileged role only with a second administrator**: the
  *   first request is recorded and answers `approval-needed` (202); a *different* administrator
  *   making the same request within 24 hours carries it out. Neither may be the person reset. A
  *   request whose first administrator no longer administers is void, and the second becomes a new
- *   first request. So no single administrator, or a single stolen administrator session, can strip
- *   another administrator's second factor.
+ *   first request. The person is emailed when a first request is recorded. "Privileged" includes
+ *   anyone who lost a role in the last `DEMOTION_MEMORY_MS`, so an administrator cannot demote
+ *   another one and then reset them alone; and both administrators must have administered for
+ *   `ADMIN_SEASONING_MS` before the request, neither through a role the other gave them
+ *   (`SECOND_ADMINISTRATOR_REQUIRED`), so one administrator cannot make a second one to ask or
+ *   agree with them (security review H1, re-review N1). So no single administrator, or a single stolen administrator
+ *   session, can strip another administrator's second factor.
  *
  * **Limits:** at most `RESETS_PER_DAY` resets per organisation per UTC day, and an email transport
  * must be configured (the person must be told), or the request is refused before anything changes.
@@ -64,6 +71,12 @@ export const RESETS_PER_DAY = 20;
 
 /** How long a first administrator's request waits for a second administrator. */
 export const APPROVAL_WINDOW_MS = 24 * 60 * 60 * 1_000;
+
+/** Both administrators of a two-person reset must have administered at least this long. */
+export const ADMIN_SEASONING_MS = 7 * 24 * 60 * 60 * 1_000;
+
+/** A person who lost a role this recently still needs two administrators to reset. */
+export const DEMOTION_MEMORY_MS = 30 * 24 * 60 * 60 * 1_000;
 
 const ACCOUNT_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
@@ -101,7 +114,7 @@ class Refused extends Error {
 
 type Decision =
   | { readonly kind: 'reset'; readonly sessions: number; readonly requestedBy?: string }
-  | { readonly kind: 'pending'; readonly expiresAt: number };
+  | { readonly kind: 'pending'; readonly at: number; readonly first: boolean };
 
 @Injectable()
 export class OrganisationTwoStepService {
@@ -121,17 +134,17 @@ export class OrganisationTwoStepService {
       return this.refused(admin, 'reset-unavailable', accountId);
     }
     if (accountId === admin.userId) return this.refused(admin, 'self-reset', accountId);
-    if (
-      !(await this.security.reauthentication.isRecent(
-        admin.tenantId,
-        admin.sessionId,
-        admin.sessionCreatedAt,
-      ))
-    ) {
-      return this.refused(admin, 'reauthentication-required', accountId);
-    }
+    const reauthentication = this.security.reauthentication;
+    const confirmed = await reauthentication.confirmedAt(
+      admin.tenantId,
+      admin.sessionId,
+      admin.sessionCreatedAt,
+    );
+    if (confirmed === undefined) return this.refused(admin, 'reauthentication-required', accountId);
 
     let decision: Decision;
+    /** The day's counter this reset was counted on, once it was (L3, N4). */
+    let counted: string | undefined;
     try {
       decision = await this.prisma.unitOfWork(admin.tenantId, async () => {
         await this.lock(admin.tenantId);
@@ -151,25 +164,42 @@ export class OrganisationTwoStepService {
           .isEnrolled(admin.tenantId, userId);
         if (!enrolled) throw new Refused('not-enrolled');
 
+        // The confirmation is spent here, once every check that does not change anything passed:
+        // one confirmation, one request, however many arrive at once (M1).
+        // Spent even if the request is refused further on (a second administrator not
+        // independent, the day's limit): the administrator confirms again (re-review N3).
+        const claimed = await this.security.cache.setIfAbsent(
+          cacheKey(
+            'organisation',
+            'two-step-step-up',
+            admin.tenantId,
+            admin.sessionId,
+            String(confirmed),
+          ),
+          1,
+          { ttl: reauthentication.windowMs },
+        );
+        if (!claimed) throw new Refused('reauthentication-required');
+
         let requestedBy: string | undefined;
         if (await this.privileged(admin.tenantId, userId)) {
           const pending = await this.pending(admin, userId);
           if (pending === undefined || pending.by === admin.userId) {
-            // Asking again does not extend the window. Recorded first: a request nobody can find
-            // in the audit trail must not be approvable.
-            const at = pending?.at ?? Date.now();
+            // Asking again does not extend the window. The audit record is in this transaction;
+            // the request itself is stored only after it commits (M2), so a request nobody can
+            // find in the audit trail is never approvable.
             await this.record(admin, userId, 'two-step-reset.requested', {});
-            await this.security.cache.set(
-              this.pendingKey(admin.tenantId, userId),
-              { by: admin.userId, at } satisfies PendingRequest,
-              { ttl: Math.max(1_000, at + APPROVAL_WINDOW_MS - Date.now()) },
-            );
-            return { kind: 'pending', expiresAt: at + APPROVAL_WINDOW_MS };
+            return { kind: 'pending', at: pending?.at ?? Date.now(), first: pending === undefined };
+          }
+          if (!(await this.independentApprover(admin, pending))) {
+            throw new Refused('second-administrator-required');
           }
           requestedBy = pending.by;
         }
 
-        if (!(await this.withinDailyAllowance(admin))) throw new Refused('reset-limit');
+        const allowance = await this.withinDailyAllowance(admin);
+        counted = allowance.key;
+        if (!allowance.ok) throw new Refused('reset-limit');
 
         // The operator command's order and effect (`ops/operator.ts` `mfaReset`), here in one
         // transaction: nothing the account was signed in with survives, then the factor goes.
@@ -201,22 +231,39 @@ export class OrganisationTwoStepService {
         };
       });
     } catch (error) {
+      // A reset counted against the day and then rolled back did not happen (L3).
+      if (counted !== undefined) await this.uncount(counted).catch(() => undefined);
       if (!(error instanceof Refused)) throw error;
       return this.refused(admin, error.refusal, accountId);
     }
 
+    const userId = accountId as UserId;
+    await reauthentication.clear(admin.tenantId, admin.sessionId).catch(() => {});
     if (decision.kind === 'pending') {
+      const expiresAt = decision.at + APPROVAL_WINDOW_MS;
+      await this.security.cache.set(
+        this.pendingKey(admin.tenantId, userId),
+        { by: admin.userId, at: decision.at } satisfies PendingRequest,
+        { ttl: Math.max(1_000, expiresAt - Date.now()) },
+      );
+      // The person hears of a first request at once, not only when it is carried out (L4).
+      if (decision.first) {
+        await this.security.recovery.notifyTwoStepReset(
+          admin.tenantId,
+          userId,
+          toCorrelationId(admin.correlationId),
+          'requested',
+        );
+      }
       return ok({
         accountId,
         result: 'approval-needed',
-        expiresAt: new Date(decision.expiresAt).toISOString(),
+        expiresAt: new Date(expiresAt).toISOString(),
       });
     }
 
     // After the commit: none of this is the database, and none of it may undo the reset.
-    const userId = accountId as UserId;
     await this.security.cache.delete(this.pendingKey(admin.tenantId, userId)).catch(() => false);
-    await this.security.reauthentication.clear(admin.tenantId, admin.sessionId).catch(() => {});
     await this.security.mfaFailures.clear(admin.tenantId, userId).catch(() => {});
     const notified = await this.security.recovery.notifyTwoStepReset(
       admin.tenantId,
@@ -255,8 +302,10 @@ export class OrganisationTwoStepService {
   }
 
   /**
-   * Whether this account is an administrator of any product, or holds a role the second-factor
-   * policy calls privileged: then one administrator alone may not reset it.
+   * Whether this account is an administrator of any product, holds a role the second-factor
+   * policy calls privileged, or lost any role in the last `DEMOTION_MEMORY_MS`: then one
+   * administrator alone may not reset it. The last is what stops "demote, then reset" (H1); it
+   * counts every revocation, by an administrator or by Munaxa staff, whatever the role was.
    */
   private async privileged(tenantId: TenantId, userId: UserId): Promise<boolean> {
     const grants = await this.security.productGrants.current(tenantId, userId);
@@ -264,20 +313,68 @@ export class OrganisationTwoStepService {
       return true;
     }
     const held = await this.security.roles.listAssignments(tenantId, userId);
-    return held.some((assignment) => this.security.mfaPolicy.isPrivilegedRole(assignment.roleId));
+    if (held.some((assignment) => this.security.mfaPolicy.isPrivilegedRole(assignment.roleId))) {
+      return true;
+    }
+    const revoked = await this.prisma.withTenant(tenantId, (tx) =>
+      tx.identityAuditEvent.findFirst({
+        where: {
+          tenantId,
+          eventName: 'authz.role.revoked',
+          occurredAt: { gte: new Date(Date.now() - DEMOTION_MEMORY_MS) },
+          event: { path: ['target', 'id'], equals: userId },
+        },
+        select: { sequence: true },
+      }),
+    );
+    return revoked !== null;
+  }
+
+  /**
+   * Whether the two administrators are two independent people (H1, and the re-review's N1): each
+   * has administered for at least `ADMIN_SEASONING_MS` before the request, and neither got that
+   * role from the other. So an administrator cannot make an accomplice account and have it ask, or
+   * agree, in either order: a fresh account fails the first test, and one they made fails the
+   * second. A role given by Munaxa staff or at set-up counts. Matched on a role's own permissions,
+   * as `lastAdministrator` is; a role that only inherits the grant does not qualify (a refusal,
+   * never a bypass).
+   */
+  private async independentApprover(
+    admin: Administrator,
+    pending: PendingRequest,
+  ): Promise<boolean> {
+    const grant = admin.product.administrationGrant;
+    const [definitions, approver, requester] = await Promise.all([
+      this.security.roles.listRoles(admin.tenantId),
+      this.security.roles.listAssignments(admin.tenantId, admin.userId),
+      this.security.roles.listAssignments(admin.tenantId, pending.by as UserId),
+    ]);
+    const administering = new Set(
+      definitions.filter((role) => role.permissions.includes(grant)).map((role) => role.id),
+    );
+    const now = Date.now();
+    const seasoned = (held: readonly RoleAssignment[], notFrom: string): boolean =>
+      held.some(
+        (assignment) =>
+          administering.has(assignment.roleId) &&
+          (assignment.scope ?? '') === '' &&
+          (assignment.expiresAt === undefined || assignment.expiresAt > now) &&
+          assignment.assignedAt <= pending.at - ADMIN_SEASONING_MS &&
+          assignment.assignedBy !== notFrom,
+      );
+    return seasoned(approver, pending.by) && seasoned(requester, admin.userId);
   }
 
   /**
    * Whether the person's credential is used anywhere but this organisation: a linked membership
-   * (its home is elsewhere), or a home with an active membership elsewhere.
+   * (its home is elsewhere), or a home with a membership elsewhere.
    */
   private async belongsElsewhere(tenantId: TenantId, userId: UserId): Promise<boolean> {
     const home = await this.security.homes.home(tenantId, userId);
     if (home === undefined || home.linked || home.tenantId !== tenantId) return true;
     const memberships = await this.security.homes.memberships(tenantId, userId);
-    return memberships.some(
-      (membership) => membership.tenantId !== tenantId && membership.status === 'active',
-    );
+    // In any state: a suspended or invited membership elsewhere may be active again tomorrow (L1).
+    return memberships.some((membership) => membership.tenantId !== tenantId);
   }
 
   /**
@@ -307,13 +404,12 @@ export class OrganisationTwoStepService {
   }
 
   /** Counts this reset against the organisation's day; false once spent. */
-  private async withinDailyAllowance(admin: Administrator): Promise<boolean> {
+  private async withinDailyAllowance(
+    admin: Administrator,
+  ): Promise<{ readonly ok: boolean; readonly key: string }> {
     const day = new Date().toISOString().slice(0, 10);
-    const used = await this.security.cache.increment(
-      cacheKey('organisation', 'two-step-resets', `${admin.tenantId}:${day}`),
-      1,
-      { ttl: 26 * 60 * 60 * 1_000 },
-    );
+    const key = cacheKey('organisation', 'two-step-resets', `${admin.tenantId}:${day}`);
+    const used = await this.security.cache.increment(key, 1, { ttl: 26 * 60 * 60 * 1_000 });
     if (used === RESETS_PER_DAY + 1) {
       process.stderr.write(
         `${JSON.stringify({
@@ -326,7 +422,12 @@ export class OrganisationTwoStepService {
         })}\n`,
       );
     }
-    return used <= RESETS_PER_DAY;
+    return { ok: used <= RESETS_PER_DAY, key };
+  }
+
+  /** Gives back a reset counted by `withinDailyAllowance` whose transaction rolled back. */
+  private async uncount(key: string): Promise<void> {
+    await this.security.cache.increment(key, -1, { ttl: 26 * 60 * 60 * 1_000 });
   }
 
   /** Two-step reset in one organisation is serialised with role changes: the checks see what they guard. */

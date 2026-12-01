@@ -857,6 +857,7 @@ export class PasswordRecovery {
     tenantId: TenantId,
     userId: UserId,
     correlationId: CorrelationId,
+    stage: 'done' | 'requested' = 'done',
   ): Promise<boolean> {
     const transport = this.#options.transport;
     if (transport === undefined) return false;
@@ -869,8 +870,8 @@ export class PasswordRecovery {
       await this.#send(
         transport,
         { tenantId, userId, identifier: account.identifier },
-        twoStepResetEmail({ locale, when: new Date(), forgotUrl: forgot.toString() }),
-        'security.two-step-reset',
+        twoStepResetEmail({ locale, when: new Date(), forgotUrl: forgot.toString(), stage }),
+        stage === 'done' ? 'security.two-step-reset' : 'security.two-step-reset-requested',
       );
       return true;
     } catch (error) {

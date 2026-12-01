@@ -105,7 +105,8 @@ export type RolesRefusal =
   | 'self-reset'
   | 'account-elsewhere'
   | 'reset-limit'
-  | 'reset-unavailable';
+  | 'reset-unavailable'
+  | 'second-administrator-required';
 
 export type RolesOutcome<T> =
   { readonly ok: true; readonly value: T } | { readonly ok: false; readonly refusal: RolesRefusal };

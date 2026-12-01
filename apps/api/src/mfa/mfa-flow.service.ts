@@ -394,6 +394,11 @@ export class MfaFlowService {
   // Recovery codes, removal, status
   // -----------------------------------------------------------------------------------------------
 
+  /** Spends this session's confirmation without using it (the recovery-codes page, L5). */
+  public async forgetReauthentication(principal: Principal): Promise<void> {
+    await this.security.reauthentication.clear(principal.tenantId, principal.sessionId);
+  }
+
   public async regenerateRecoveryCodes(
     principal: Principal,
     context: RequestContext,

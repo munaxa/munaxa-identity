@@ -209,6 +209,19 @@ const reset = (
     },
   });
 
+/** The administrator confirms it is them again on this session (`POST /api/auth/reauthenticate`). */
+const reconfirm = async (token: string, tenant = org.id): Promise<void> => {
+  // A new confirmation is a new instant: let the clock move past the previous one.
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  await security.reauthentication.record(tenant, sidOf(token) as never);
+};
+
+const roleChange = (method: 'PUT' | 'DELETE', accountId: string, role: string, token: string) =>
+  fetch(`${base}${ROUTES}/members/${encodeURIComponent(accountId)}/roles/${role}`, {
+    method,
+    headers: { authorization: `Bearer ${token}`, 'x-munaxa-product-credential': CREDENTIAL },
+  });
+
 const accountRow = async (id: UserId, tenant = org.id) =>
   (
     await asOwner<{ mfa_enrolled: boolean; token_version: number }>(
@@ -460,9 +473,14 @@ describe("an administrator resets a member's two-step sign-in", () => {
     expect(await asked.json()).toMatchObject({ accountId: target.id, result: 'approval-needed' });
     expect((await accountRow(target.id))?.mfa_enrolled).toBe(true);
 
-    // Asking again alone changes nothing.
+    // The person hears of it at once.
+    expect(await mailTo(target.email, /Reset of two-step sign-in requested/)).toHaveLength(1);
+
+    // Asking again alone changes nothing, and does not email the person again.
+    await reconfirm(first.token);
     expect((await reset(target.id, first.token)).status).toBe(202);
     expect((await accountRow(target.id))?.mfa_enrolled).toBe(true);
+    expect(await mailTo(target.email, /Reset of two-step sign-in requested/)).toHaveLength(1);
 
     const approved = await reset(target.id, second.token);
     expect(approved.status).toBe(200);
@@ -491,6 +509,66 @@ describe("an administrator resets a member's two-step sign-in", () => {
     await security.roles.revoke(org.id, first.id, 'work-org-admin');
     // The second administrator's request is now a first request of its own.
     expect((await reset(target.id, second.token)).status).toBe(202);
+    expect((await accountRow(target.id))?.mfa_enrolled).toBe(true);
+  });
+
+  it('spends one confirmation on one request, even when two arrive at once', async () => {
+    const admin = await holding('work-org-admin');
+    const [one, two] = [await enrolled(), await enrolled()];
+    const answers = await Promise.all([reset(one.id, admin.token), reset(two.id, admin.token)]);
+    expect(answers.map((answer) => answer.status).sort()).toEqual([200, 403]);
+    const refused = answers.find((answer) => answer.status === 403);
+    expect(await refused?.json()).toEqual({ code: 'REAUTHENTICATION_REQUIRED' });
+
+    const left = (await accountRow(one.id))?.mfa_enrolled === true ? one : two;
+    expect((await reset(left.id, admin.token)).status).toBe(403);
+    await reconfirm(admin.token);
+    expect((await reset(left.id, admin.token)).status).toBe(200);
+  });
+
+  it('still needs a second administrator for a person demoted in the last 30 days', async () => {
+    const admin = await holding('work-org-admin');
+    await holding('work-org-admin'); // so the target is not the last administrator
+    const target = await enrolled('work-org-admin');
+    await security.roles.assign({
+      tenantId: org.id,
+      userId: target.id,
+      roleId: 'work-employee',
+      assignedAt: 0,
+    });
+    expect((await roleChange('DELETE', target.id, 'work-org-admin', admin.token)).status).toBe(200);
+
+    const answer = await reset(target.id, admin.token);
+    expect(answer.status).toBe(202);
+    expect(await answer.json()).toMatchObject({ result: 'approval-needed' });
+    expect((await accountRow(target.id))?.mfa_enrolled).toBe(true);
+  });
+
+  it('does not take the approval of an administrator the first one made', async () => {
+    const first = await holding('work-org-admin');
+    const target = await enrolled('work-org-admin');
+    const alias = await person();
+    expect((await roleChange('PUT', alias.id, 'work-org-admin', first.token)).status).toBe(200);
+    const aliasToken = await tokenFor(alias.email);
+
+    expect((await reset(target.id, first.token)).status).toBe(202);
+    const approved = await reset(target.id, aliasToken);
+    expect(approved.status).toBe(403);
+    expect(await approved.json()).toEqual({ code: 'SECOND_ADMINISTRATOR_REQUIRED' });
+    expect((await accountRow(target.id))?.mfa_enrolled).toBe(true);
+  });
+
+  it('does not let an administrator approve a request made by an account they made', async () => {
+    const real = await holding('work-org-admin');
+    const target = await enrolled('work-org-admin');
+    const alias = await person();
+    expect((await roleChange('PUT', alias.id, 'work-org-admin', real.token)).status).toBe(200);
+    const aliasToken = await tokenFor(alias.email);
+
+    expect((await reset(target.id, aliasToken)).status).toBe(202);
+    const approved = await reset(target.id, real.token);
+    expect(approved.status).toBe(403);
+    expect(await approved.json()).toEqual({ code: 'SECOND_ADMINISTRATOR_REQUIRED' });
     expect((await accountRow(target.id))?.mfa_enrolled).toBe(true);
   });
 });
