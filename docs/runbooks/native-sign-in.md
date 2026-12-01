@@ -89,6 +89,27 @@ Errors from the token endpoint: `401 invalid_client` (unknown client, or a `clie
 sent), `400 unsupported_grant_type`, `400 invalid_grant` (everything about a code or a refresh
 token, one answer), `503 temporarily_unavailable`. Every answer is `Cache-Control: no-store`.
 
+## The in-app sign-in form (ADR-0012)
+
+For an app that shows its own sign-in screen. JSON bodies, no cookie, `cache-control: no-store`.
+
+1. `POST /api/auth/native/password` `{ client_id, identifier, password, organization? }`
+   - `200` tokens, as `/native/token` answers them, or
+   - `200 { next: "two_step", challenge, expires_in }`, or
+   - `200 { next: "choose_organization", choice, organizations: [{ key, name }], expires_in }`.
+   - `400 { error: "invalid_credentials" }` for any wrong address, password or organisation;
+     `400 two_step_setup_required` and `400 password_change_required` (the app opens the browser
+     flow above); `429 slow_down` with `retry-after`; `503 temporarily_unavailable`.
+2. `POST /api/auth/native/organization` `{ client_id, choice, organization }`: tokens or `two_step`.
+3. `POST /api/auth/native/two-step` `{ client_id, challenge, code }` (six digits) or
+   `{ client_id, challenge, recovery_code }`: tokens; `400 invalid_code`, `400 expired`,
+   `429 locked`.
+
+Send `content-type: application/json`; anything else is `415 invalid_request`. A challenge or
+choice is finished only by the client that received it and with the same `user-agent` (as on the
+web). That keeps apps and devices apart; it is not secret, so the real protection is that each
+step is single use, short lived and inside the attempt budgets. Refresh and revoke are unchanged.
+
 ## What the app must do
 
 - Keep the refresh token in the platform keystore (Android Keystore-backed storage, iOS Keychain

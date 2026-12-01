@@ -53,6 +53,43 @@ export interface AuthEdgePolicy {
 const MINUTE = 60 * 1_000;
 
 export const LOGIN_ROUTE = '/api/auth/login';
+/** The native apps' own sign-in form (ADR-0012): the same budget as the web form's. */
+export const NATIVE_LOGIN_ROUTE = '/api/auth/native/password';
+
+/**
+ * The native apps' sign-in form (ADR-0012). They skip the origin check (no cookie to ride), so they
+ * take JSON only: a cross-site page can send a simple form POST without a preflight, but not a
+ * JSON one, so no visitor's browser can be made to guess passwords or spend someone's sign-in
+ * budget from its own address. A browser that says the request is cross-site is refused outright.
+ */
+const NATIVE_FORM_ROUTES: ReadonlySet<string> = new Set([
+  NATIVE_LOGIN_ROUTE,
+  '/api/auth/native/organization',
+  '/api/auth/native/two-step',
+]);
+
+/** Whether this request to the native sign-in form is one the form refuses before anything else. */
+export const isRefusedNativeForm = (
+  method: string,
+  route: string,
+  contentType: string | undefined,
+  fetchSite: string | undefined,
+): boolean => {
+  if (method.toUpperCase() !== 'POST' || !NATIVE_FORM_ROUTES.has(route)) return false;
+  const mediaType = (contentType ?? '').split(';')[0]?.trim().toLowerCase();
+  return mediaType !== 'application/json' || fetchSite?.toLowerCase() === 'cross-site';
+};
+
+/**
+ * The organisation a sign-in names, read as the route itself reads it: the native form takes
+ * `organization` (OAuth's spelling), the web form `organisation`. Each limit counts only the field
+ * its route reads, so a field the route ignores cannot mint a fresh per-identifier budget.
+ */
+export const typedOrganisation = (
+  route: string,
+  body: Record<string, unknown> | undefined,
+): unknown => (route === NATIVE_LOGIN_ROUTE ? body?.organization : body?.organisation);
+
 export const PASSWORD_ROUTES: ReadonlySet<string> = new Set([
   '/api/auth/password/forgot',
   '/api/auth/password/reset',
@@ -79,6 +116,7 @@ export const SSO_ROUTES: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ['/api/auth/native/authorize', new Set(['GET'])],
   ['/api/auth/native/token', new Set(['POST'])],
   ['/api/auth/native/revoke', new Set(['POST'])],
+  ['/api/auth/native/organization', new Set(['POST'])],
   // Picking an organisation after a sign-in that named none, and switching organisation from a
   // session (ADR-0010): steps of a sign-in, on the sign-in budget.
   ['/api/auth/login/organisation', new Set(['POST'])],
@@ -88,6 +126,7 @@ export const SSO_ROUTES: ReadonlyMap<string, ReadonlySet<string>> = new Map([
 /** Routes that check a second factor or a password inside a session, each with its method. */
 export const MFA_ROUTES: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ['/api/auth/mfa/verify', new Set(['POST'])],
+  ['/api/auth/native/two-step', new Set(['POST'])],
   ['/api/auth/reauthenticate', new Set(['POST'])],
   ['/api/auth/mfa/enrollment', new Set(['POST'])],
   ['/api/auth/mfa/enrollment/confirm', new Set(['POST'])],
@@ -116,7 +155,7 @@ export const canonicalRoute = (target: string): string => {
 const isMethod = (method: string, expected: string): boolean => method.toUpperCase() === expected;
 
 export const isLogin = (method: string, route: string): boolean =>
-  isMethod(method, 'POST') && route === LOGIN_ROUTE;
+  isMethod(method, 'POST') && (route === LOGIN_ROUTE || route === NATIVE_LOGIN_ROUTE);
 export const isPasswordReset = (method: string, route: string): boolean =>
   isMethod(method, 'POST') && PASSWORD_ROUTES.has(route);
 export const isMfa = (method: string, route: string): boolean =>
