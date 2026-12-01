@@ -10,7 +10,7 @@
  */
 
 import { alert, escapeHtml as escape, field, frame } from './layout.js';
-import { pageProduct } from './product.js';
+import { pageProduct, type Product } from './product.js';
 import { qrSvg } from './qr-code.js';
 
 export type MfaPageState =
@@ -26,6 +26,12 @@ export interface MfaPageOptions {
   readonly error?: 'invalid' | 'expired' | 'locked' | 'unavailable' | undefined;
   /** `required`: a product sent the person here because their role needs a second factor. */
   readonly reason?: 'required' | undefined;
+  /**
+   * The product that sent the person here (`product=work`), so this page keeps its colours. A
+   * product that signs people in with Identity's own session (Work) has no OIDC request in
+   * `returnTo` to read it from. Cosmetic only, like everything in `product.ts`.
+   */
+  readonly product?: Product | undefined;
 }
 
 const COPY = {
@@ -88,11 +94,19 @@ const COPY = {
 
 export const mfaPage = (options: MfaPageOptions): string => {
   const copy = COPY[options.language];
+  const product = pageProduct(options.product, options.returnTo);
+  // Only a named product from the fixed list is carried on, never request text.
+  const productField =
+    options.product === undefined
+      ? ''
+      : `
+    <input type="hidden" name="product" value="${options.product}">`;
+  const productQuery = options.product === undefined ? '' : `&amp;product=${options.product}`;
   const hidden = `<input type="hidden" name="returnTo" value="${escape(options.returnTo)}">
-    <input type="hidden" name="lang" value="${options.language}">`;
+    <input type="hidden" name="lang" value="${options.language}">${productField}`;
   const message = options.error === undefined ? undefined : copy[options.error];
   const terminal = options.error === 'expired' || options.error === 'locked';
-  const signInLink = `<p><a class="link" href="/api/auth/login?lang=${options.language}&amp;returnTo=${encodeURIComponent(options.returnTo)}">${escape(copy.signIn)}</a></p>`;
+  const signInLink = `<p><a class="link" href="/api/auth/login?lang=${options.language}${productQuery}&amp;returnTo=${encodeURIComponent(options.returnTo)}">${escape(copy.signIn)}</a></p>`;
 
   let title: string;
   let body: string;
@@ -156,7 +170,7 @@ export const mfaPage = (options: MfaPageOptions): string => {
 
   return frame({
     language: options.language,
-    product: pageProduct(undefined, options.returnTo),
+    product,
     title,
     body: `    <header>
       <h1>${escape(title)}</h1>
