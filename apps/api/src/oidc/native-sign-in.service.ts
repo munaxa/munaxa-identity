@@ -20,6 +20,7 @@ import { resolvePrincipal } from '../auth/principal.js';
 import { PrismaService } from '../persistence/prisma.service.js';
 import type { SecurityStack } from '../platform/security.js';
 import { ENVIRONMENT, LOGGER, SECURITY_STACK } from '../tokens.js';
+import { productOfClient } from '../ui/product.js';
 import type { OidcRequestContext } from './oidc-provider.service.js';
 
 /**
@@ -113,6 +114,13 @@ interface NativeCode {
   readonly expiresAt: number;
 }
 
+/**
+ * Where the cache records which native client a device session belongs to (S2-10). Shared with
+ * the sign-in exchange (ADR-0013), which consumes the record so a sign-in is exchanged once.
+ */
+export const nativeSessionKey = (sessionId: string | undefined): string =>
+  cacheKey('oidc', 'native-session', sha256Hex(sessionId ?? ''));
+
 const s256 = (verifier: string): string =>
   createHash('sha256').update(verifier, 'ascii').digest().toString('base64url');
 
@@ -177,7 +185,7 @@ export class NativeSignInService {
     const signIn = (): NativeAuthorizeOutcome => ({
       kind: 'login',
       location:
-        `/api/auth/login?product=work${named === undefined ? '' : `&organisation=${encodeURIComponent(named)}`}` +
+        `/api/auth/login?product=${productOfClient(client.clientId) ?? 'work'}${named === undefined ? '' : `&organisation=${encodeURIComponent(named)}`}` +
         `&returnTo=${encodeURIComponent(requestPath)}`,
     });
     const resolved = await resolvePrincipal(this.security, sessionToken);
@@ -575,7 +583,7 @@ export class NativeSignInService {
   }
 
   private bindingKey(sessionId: string | undefined): string {
-    return cacheKey('oidc', 'native-session', sha256Hex(sessionId ?? ''));
+    return nativeSessionKey(sessionId);
   }
 
   private async bind(sessionId: string | undefined, client: NativeClient): Promise<void> {

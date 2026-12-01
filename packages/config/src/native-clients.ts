@@ -14,6 +14,9 @@ import { oneOf, string } from '@munaxa/config';
  *     IDENTITY_NATIVE_SIGN_IN   enabled | disabled (default; every route answers 404)
  *     IDENTITY_NATIVE_CLIENTS   work-mobile|https://work.example.com/app/signed-in com.munaxa.work:/signed-in
  *                               (`;` between clients, spaces between redirect URIs)
+ *                               school-mobile|https://school.example.com/app/signed-in|school-x
+ *                               (an optional third part: the `IDENTITY_OIDC_CLIENTS` ids that may
+ *                               exchange this app's sign-in for an id token, ADR-0013)
  *
  * A redirect URI is one of:
  *
@@ -36,6 +39,12 @@ export const NATIVE_CLIENT_FIELDS = {
 export interface NativeClient {
   readonly clientId: string;
   readonly redirectUris: readonly string[];
+  /**
+   * The confidential OIDC clients (`IDENTITY_OIDC_CLIENTS` ids) that may exchange a sign-in of this
+   * app for an id token, once (ADR-0013): a product whose API keeps its own session, such as
+   * School. Empty for an app whose product accepts Identity's access token itself (Work).
+   */
+  readonly exchangeClients: readonly string[];
 }
 
 const CLIENT_ID = /^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$/;
@@ -71,10 +80,19 @@ export const parseNativeClients = (
     .split(';')
     .map((part) => part.trim())
     .filter((part) => part !== '')) {
-    const [id = '', uris = '', ...extra] = entry.split('|').map((part) => part.trim());
+    const [id = '', uris = '', exchange = '', ...extra] = entry
+      .split('|')
+      .map((part) => part.trim());
     if (!CLIENT_ID.test(id) || extra.length > 0) {
       problems.push(
-        'IDENTITY_NATIVE_CLIENTS: each client is <id>|<redirect URIs>, the id 3-64 characters of a-z, 0-9 and -.',
+        'IDENTITY_NATIVE_CLIENTS: each client is <id>|<redirect URIs>[|<exchange clients>], the id 3-64 characters of a-z, 0-9 and -.',
+      );
+      continue;
+    }
+    const exchangeClients = exchange.split(/\s+/).filter((client) => client !== '');
+    if (exchangeClients.some((client) => !CLIENT_ID.test(client))) {
+      problems.push(
+        `IDENTITY_NATIVE_CLIENTS: ${id} names an exchange client that is not 3-64 characters of a-z, 0-9 and -.`,
       );
       continue;
     }
@@ -96,7 +114,7 @@ export const parseNativeClients = (
       problems.push(`IDENTITY_NATIVE_CLIENTS: ${id} is listed twice.`);
       continue;
     }
-    clients.push({ clientId: id, redirectUris });
+    clients.push({ clientId: id, redirectUris, exchangeClients });
   }
   return { clients, problems };
 };
@@ -133,6 +151,16 @@ export const nativeClientIssues = (resolved: {
         key: 'IDENTITY_NATIVE_CLIENTS',
         problem: `${client.clientId} is also an IDENTITY_OIDC_CLIENTS client; use another id.`,
       });
+    }
+    // An exchange client is a confidential client with a secret, never a guess: a name that is no
+    // configured client would let nobody exchange today and somebody unexpected tomorrow.
+    for (const exchange of client.exchangeClients) {
+      if (!confidential.has(exchange)) {
+        issues.push({
+          key: 'IDENTITY_NATIVE_CLIENTS',
+          problem: `${client.clientId} names ${exchange} as an exchange client, which is no IDENTITY_OIDC_CLIENTS client.`,
+        });
+      }
     }
   }
   return issues;

@@ -26,6 +26,7 @@ import { RequestLogMiddleware } from './observability/request-log.middleware.js'
 import { EdgeMiddleware } from './security/edge.middleware.js';
 import { OidcProviderController } from './oidc/oidc-provider.controller.js';
 import { NativeSignInController } from './oidc/native-sign-in.controller.js';
+import { NativeExchangeService } from './oidc/native-exchange.service.js';
 import { NativeSignInService } from './oidc/native-sign-in.service.js';
 import { OidcAccountsService } from './oidc/oidc-accounts.service.js';
 import { OidcOrganisationsService } from './oidc/oidc-organisations.service.js';
@@ -72,6 +73,7 @@ import { ENVIRONMENT, LOGGER, SECURITY_STACK } from './tokens.js';
     SsoService,
     OidcProviderService,
     NativeSignInService,
+    NativeExchangeService,
     OidcAccountsService,
     OidcOrganisationsService,
     OrganisationRolesService,

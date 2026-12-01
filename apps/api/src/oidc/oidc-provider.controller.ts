@@ -15,6 +15,7 @@ import { randomUUID } from 'node:crypto';
 import { SESSION_COOKIE } from '../auth/cookies.js';
 import { withPageCsp } from '../ui/layout.js';
 import { oidcErrorPage } from '../ui/oidc-error.page.js';
+import { NativeExchangeService, TOKEN_EXCHANGE_GRANT } from './native-exchange.service.js';
 import { OidcAccountsService } from './oidc-accounts.service.js';
 import { OidcOrganisationsService } from './oidc-organisations.service.js';
 import {
@@ -29,7 +30,8 @@ import {
  *     GET  /api/auth/oidc/.well-known/openid-configuration   discovery
  *     GET  /api/auth/oidc/jwks                               the public signing key
  *     GET  /api/auth/oidc/authorize                          browser: sign in, then back with a code
- *     POST /api/auth/oidc/token                              client: the code for an id token
+ *     POST /api/auth/oidc/token                              client: the code for an id token, or
+ *                                                            a native app's sign-in for one (ADR-0013)
  *     POST /api/auth/oidc/accounts                           client: invite a member of its organisation
  *     POST /api/auth/oidc/organisations                      client: a new customer's own organisation
  *
@@ -42,6 +44,7 @@ export class OidcProviderController {
     private readonly oidc: OidcProviderService,
     private readonly accounts: OidcAccountsService,
     private readonly organisations: OidcOrganisationsService,
+    private readonly exchange: NativeExchangeService,
   ) {}
 
   @Get('.well-known/openid-configuration')
@@ -138,7 +141,11 @@ export class OidcProviderController {
     @Res() response: Response,
   ): Promise<void> {
     this.requireEnabled();
-    const outcome = await this.oidc.token(body ?? {}, authorization, contextOf(request));
+    const context = contextOf(request);
+    const outcome =
+      body?.grant_type === TOKEN_EXCHANGE_GRANT
+        ? await this.exchange.exchange(body, authorization, context)
+        : await this.oidc.token(body ?? {}, authorization, context);
     response.setHeader('cache-control', 'no-store').setHeader('pragma', 'no-cache');
     if (outcome.ok) {
       response.status(200).json(outcome.body);
