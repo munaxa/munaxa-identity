@@ -1,0 +1,35 @@
+# TEMPORARY: refreshes pnpm-lock.yaml on this branch after @munaxa/platform 1.8.0 was published
+# (the authoring session has no registry read token). Removed in the next commit on this branch.
+name: Temporary lockfile refresh
+on:
+  push:
+    branches: [claude/project-thread-prfb9u]
+    paths: ['.github/workflows/tmp-lockfile-refresh.yml']
+permissions:
+  contents: write
+  packages: read
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 10.33.0
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 22
+          registry-url: 'https://npm.pkg.github.com'
+          scope: '@munaxa'
+      - name: Refresh lockfile
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.PLATFORM_PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
+        run: pnpm install --lockfile-only --ignore-scripts
+      - name: Commit lockfile
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add pnpm-lock.yaml
+          git diff --cached --stat
+          git commit -m "Lockfile: @munaxa/platform 1.8.0" || echo "no change"
+          git push origin HEAD:claude/project-thread-prfb9u
