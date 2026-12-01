@@ -78,6 +78,9 @@ export const ADMIN_SEASONING_MS = 7 * 24 * 60 * 60 * 1_000;
 /** How many appointments back an administrator's chain is followed before it is untraceable. */
 const MAX_LINEAGE = 16;
 
+/** At most this many people are looked up to trace two administrators' appointments. */
+const MAX_LOOKUPS = 64;
+
 /** A person who lost a role this recently still needs two administrators to reset. */
 export const DEMOTION_MEMORY_MS = 30 * 24 * 60 * 60 * 1_000;
 
@@ -357,13 +360,30 @@ export class OrganisationTwoStepService {
       definitions.filter((role) => role.permissions.includes(grant)).map((role) => role.id),
     );
     const now = Date.now();
-    const rolesOf = async (userId: string): Promise<readonly RoleAssignment[]> =>
-      (await this.security.roles.listAssignments(admin.tenantId, userId as UserId)).filter(
-        (assignment) =>
-          administering.has(assignment.roleId) &&
-          (assignment.scope ?? '') === '' &&
-          (assignment.expiresAt === undefined || assignment.expiresAt > now),
-      );
+    // Each person is looked up once, and at most `MAX_LOOKUPS` people in all: a web of
+    // appointments built to be expensive becomes untraceable, never slow (re-review, cost).
+    const looked = new Map<string, Promise<readonly RoleAssignment[]>>();
+    const rolesOf = (userId: string): Promise<readonly RoleAssignment[]> => {
+      const known = looked.get(userId);
+      if (known !== undefined) return known;
+      const found =
+        looked.size >= MAX_LOOKUPS
+          ? Promise.resolve([])
+          : this.security.roles
+              .listAssignments(admin.tenantId, userId as UserId)
+              .then((held) =>
+                held.filter(
+                  (assignment) =>
+                    administering.has(assignment.roleId) &&
+                    (assignment.scope ?? '') === '' &&
+                    (assignment.expiresAt === undefined || assignment.expiresAt > now),
+                ),
+              );
+      looked.set(userId, found);
+      return found;
+    };
+    /** People already found untraceable for this `other`; not walked again. */
+    const dead = new Set<string>();
     /** Whether `userId`'s administration reaches a root without `other`, `seen` or a dead end. */
     const traced = async (
       userId: string,
@@ -374,8 +394,9 @@ export class OrganisationTwoStepService {
       for (const assignment of await rolesOf(userId)) {
         const from = assignment.assignedBy as string | undefined;
         if (from === undefined || from.startsWith('operator:')) return true;
-        if (from === other || seen.has(from)) continue;
+        if (from === other || seen.has(from) || dead.has(`${other}:${from}`)) continue;
         if (await traced(from, other, new Set([...seen, from]))) return true;
+        dead.add(`${other}:${from}`);
       }
       return false;
     };
