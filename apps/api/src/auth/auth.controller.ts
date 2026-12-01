@@ -129,6 +129,7 @@ export class AuthController {
       identifier: text(body.identifier),
       password: text(body.password),
       organisation: optional(body.organisation),
+      withoutDefaultOrganisation: productRequestWithoutOrganisation(request, body),
       correlationId: toCorrelationId(correlation(request)),
       ...(request.ip === undefined ? {} : { ipAddress: request.ip }),
       ...(userAgent(request) === undefined ? {} : { userAgent: userAgent(request) }),
@@ -272,12 +273,18 @@ export class AuthController {
 
   /** Where a sign-in no product asked for lands (Testing B-1), instead of "Cannot GET /". */
   @Get('signed-in')
-  public signedIn(@Query('lang') language: string | undefined, @Res() response: Response): void {
+  public async signedIn(
+    @Query('lang') language: string | undefined,
+    @Req() request: Request,
+    @Res() response: Response,
+  ): Promise<void> {
+    // Says "signed in" only to a live session (review L-4 of identity#53).
+    const session = await this.auth.session(cookie(request, SESSION_COOKIE));
     response.setHeader('cache-control', 'no-store');
     withPageCsp(response)
       .status(200)
       .type('html')
-      .send(signedInPage(language === 'ar' ? 'ar' : 'en'));
+      .send(signedInPage(language === 'ar' ? 'ar' : 'en', session.signedIn));
   }
 
   /** Which organisations the signed-in person belongs to: a page, or JSON for a product's menu. */
@@ -509,6 +516,17 @@ const userAgent = (request: Request): string | undefined => {
   const value = request.headers['user-agent'];
   return Array.isArray(value) ? value[0] : value;
 };
+
+/**
+ * A form sign-in that names no organisation on its way back to a product's OIDC request: the
+ * product serves many organisations and left the choice to the person's own account.
+ */
+const productRequestWithoutOrganisation = (
+  request: Request,
+  body: Record<string, unknown>,
+): boolean =>
+  optional(body.organisation) === undefined &&
+  (wantsHtml(request, body) ?? '').startsWith('/api/auth/oidc/authorize?');
 
 /** The reasons the sign-in page can render. Everything credential-shaped is `invalid`. */
 const fixedOrganisation = (body: Record<string, unknown>): string | undefined => {

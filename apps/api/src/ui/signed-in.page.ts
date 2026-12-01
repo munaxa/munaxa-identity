@@ -16,16 +16,33 @@ const COPY = {
     title: 'You are signed in',
     lead: 'You are signed in to Munaxa. Go back to the Munaxa app you were using and continue there.',
     organisations: 'Your organisations',
+    notSignedIn: 'You are not signed in',
+    notSignedInLead: 'Go back to the Munaxa app you were using and sign in there.',
+    signIn: 'Sign in',
   },
   ar: {
     title: 'لقد سجّلت الدخول',
     lead: 'لقد سجّلت الدخول إلى Munaxa. ارجع إلى تطبيق Munaxa الذي كنت تستخدمه وتابع من هناك.',
     organisations: 'مؤسساتك',
+    notSignedIn: 'لم تسجّل الدخول',
+    notSignedInLead: 'ارجع إلى تطبيق Munaxa الذي كنت تستخدمه وسجّل الدخول من هناك.',
+    signIn: 'تسجيل الدخول',
   },
 } as const;
 
-export const signedInPage = (language: Language): string => {
+export const signedInPage = (language: Language, signedIn = true): string => {
   const copy = COPY[language];
+  if (!signedIn) {
+    return frame({
+      language,
+      title: copy.notSignedIn,
+      body: `  <h1>${escape(copy.notSignedIn)}</h1>
+  ${alert('info', 'status', copy.notSignedInLead)}
+  <a class="link" href="/api/auth/login?lang=${language}&amp;returnTo=${encodeURIComponent(
+    SIGNED_IN_PATH,
+  )}">${escape(copy.signIn)}</a>`,
+    });
+  }
   return frame({
     language,
     title: copy.title,

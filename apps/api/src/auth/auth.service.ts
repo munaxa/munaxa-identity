@@ -132,6 +132,12 @@ export interface LoginRequest {
   readonly identifier: string;
   readonly password: string;
   readonly organisation?: string | undefined;
+  /**
+   * A product that serves many organisations sent the person without naming one (School with no
+   * school code): sign in by the address alone, never in `IDENTITY_DEFAULT_ORGANISATION` (review
+   * L-1 of identity#53), so the person reaches their own organisation.
+   */
+  readonly withoutDefaultOrganisation?: boolean | undefined;
   readonly ipAddress?: string | undefined;
   readonly userAgent?: string | undefined;
   readonly correlationId: CorrelationId;
@@ -215,7 +221,12 @@ export class AuthService {
   }
 
   private async attemptLogin(request: LoginRequest): Promise<LoginResult> {
-    const named = (request.organisation ?? this.environment.IDENTITY_DEFAULT_ORGANISATION).trim();
+    const named = (
+      request.organisation ??
+      (request.withoutDefaultOrganisation === true
+        ? ''
+        : this.environment.IDENTITY_DEFAULT_ORGANISATION)
+    ).trim();
     if (named === '') {
       return this.answeredInScope(NO_ORGANISATION_SCOPE, request, () =>
         this.signInWithoutOrganisation(request),

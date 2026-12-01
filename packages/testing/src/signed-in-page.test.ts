@@ -36,4 +36,12 @@ describe('sign-in with no product waiting (Testing B-1)', () => {
     expect(en).not.toContain('<script');
     expect(signedInPage('ar')).toContain('dir="rtl"');
   });
+
+  it('says "signed in" only to a live session, and offers sign-in otherwise (review L-4)', () => {
+    const out = signedInPage('en', false);
+    expect(out).toContain('You are not signed in');
+    expect(out).not.toContain('You are signed in');
+    expect(out).toContain(`/api/auth/login?lang=en&amp;${target}`);
+    expect(signedInPage('ar', false)).not.toMatch(/منكسا|مُناخة/);
+  });
 });
