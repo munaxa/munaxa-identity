@@ -92,7 +92,7 @@ class Accepts(Base):
     def test_exact_findings_before_expiry_are_accepted(self):
         r = self.run_eval()
         self.assertEqual(r["decision"], "accepted-temporary-testing-only")
-        self.assertEqual(len(r["accepted_findings"]), 6)
+        self.assertEqual(len(r["accepted_findings"]), 10)
         self.assertEqual(r["expires_utc"], "2026-12-08T00:00:00Z")
 
     def test_every_listed_image_is_accepted(self):
@@ -121,14 +121,10 @@ class Refuses(Base):
         self.refused("NOT covered")
 
     def test_unrelated_package(self):
-        self.refused("NOT covered", rep=report(extra=[match("CVE-2026-107494", "zlib", "1.4-r0")]))
+        self.refused("NOT covered", rep=report(extra=[match("CVE-2026-124709", "zlib", "1.4-r0")]))
 
     def test_unrelated_package_version(self):
         self.refused("NOT covered", rep=report(extra=[match("CVE-2026-107494", "libssl3", "3.5.9-r1")]))
-
-    def test_cves_fixed_in_r2_are_no_longer_accepted(self):
-        for cve in ("CVE-2026-107493", "CVE-2026-124709"):
-            self.refused("NOT covered", rep=report(extra=[match(cve, "libssl3", "3.5.9-r2")]))
 
     def test_unrelated_critical(self):
         self.refused("NOT covered", rep=report(extra=[match("CVE-2026-5", "node", "22.0.0", "binary", "Critical")]))

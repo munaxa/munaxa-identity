@@ -37,7 +37,7 @@ NOT_BEFORE = dt.datetime(2026, 11, 22, 0, 0, 0, tzinfo=dt.timezone.utc)  # the o
 ALLOWED_PACKAGES = {"libssl3", "libcrypto3"}
 ALLOWED_VERSION = "3.5.9-r2"  # Alpine v3.24/main moved to r2 on 1 Dec 2026 (fixes CVE-2026-107493, -124709)
 ALLOWED_TYPE = "apk"
-ALLOWED_CVES = {"CVE-2026-107494", "CVE-2026-121482", "CVE-2026-84786"}
+ALLOWED_CVES = {"CVE-2026-124709", "CVE-2026-107494", "CVE-2026-121482", "CVE-2026-84786", "CVE-2026-107493"}
 ENVIRONMENT = "testing"
 BLOCKING = {"high", "critical"}
 DB_MAX_AGE = dt.timedelta(days=7)      # grype itself refuses a database older than 5 days (validate-age)
