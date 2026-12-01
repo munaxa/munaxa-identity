@@ -58,6 +58,12 @@ const SERVER_TO_SERVER_ROUTES: ReadonlySet<string> = new Set([
   // (`NativeSignInService`): neither reads a cookie, so a browser has nothing to ride into them.
   '/api/auth/native/token',
   '/api/auth/native/revoke',
+  // The native apps' own sign-in form (ADR-0012): JSON from the app, no cookie read and none set,
+  // so there is no session for a cross-site request to ride or plant. The sign-in limits below
+  // (per identifier, per address, lockout, two-step attempts) apply to them as to the web form.
+  '/api/auth/native/password',
+  '/api/auth/native/organization',
+  '/api/auth/native/two-step',
 ]);
 
 /**
@@ -198,7 +204,8 @@ export class EdgeMiddleware implements NestMiddleware {
     const body = request.body as Record<string, unknown> | undefined;
     // The organisation the sign-in resolves to, as `AuthService` resolves it: a missing or blank
     // field means the default, so naming the default explicitly is not a second budget.
-    const typed = body?.organisation;
+    // The native form spells it `organization` (OAuth's spelling): the same budget either way.
+    const typed = body?.organisation ?? body?.organization;
     const organisation =
       typeof typed === 'string' && typed.trim() !== ''
         ? typed
@@ -218,6 +225,14 @@ export class EdgeMiddleware implements NestMiddleware {
     const jar = (request as Request & { cookies?: Record<string, string> }).cookies ?? {};
     // The sign-in challenge is redeemed only with the challenge cookie; the enrolment routes accept
     // a session first, then a challenge (as the controller does); the rest take only a session.
+    // The native apps send the challenge in the body, never a cookie (ADR-0012).
+    if (route === '/api/auth/native/two-step') {
+      const body = request.body as Record<string, unknown> | undefined;
+      const challenge = body?.challenge;
+      return typeof challenge === 'string' && challenge !== ''
+        ? credentialSubject('challenge', challenge)
+        : undefined;
+    }
     const challengeOnly = route === '/api/auth/mfa/verify';
     const challengeAllowed = challengeOnly || route.startsWith('/api/auth/mfa/enrollment');
     if (!challengeOnly) {

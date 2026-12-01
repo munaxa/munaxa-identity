@@ -6,7 +6,11 @@ import { SESSION_COOKIE } from '../auth/cookies.js';
 import { withPageCsp } from '../ui/layout.js';
 import { oidcErrorPage } from '../ui/oidc-error.page.js';
 import type { OidcRequestContext } from './oidc-provider.service.js';
-import { NativeSignInService, type NativeAuthorizeQuery } from './native-sign-in.service.js';
+import {
+  NativeSignInService,
+  type NativeAuthorizeQuery,
+  type NativeFormOutcome,
+} from './native-sign-in.service.js';
 
 /**
  * Sign-in for Munaxa's own native apps (RFC 8252 with PKCE; `NativeSignInService`). Every route
@@ -15,6 +19,9 @@ import { NativeSignInService, type NativeAuthorizeQuery } from './native-sign-in
  *     GET  /api/auth/native/authorize   in the system browser; reads the Identity session cookie
  *     POST /api/auth/native/token       from the app; never reads a cookie
  *     POST /api/auth/native/revoke      from the app; never reads a cookie
+ *     POST /api/auth/native/password    from the app's own sign-in form (ADR-0012); no cookie
+ *     POST /api/auth/native/organization  the organisation picked after the password; no cookie
+ *     POST /api/auth/native/two-step    the two-step code; no cookie
  */
 @Controller('auth/native')
 export class NativeSignInController {
@@ -88,10 +95,48 @@ export class NativeSignInController {
     response.setHeader('cache-control', 'no-store').status(200).json({});
   }
 
+  @Post('password')
+  public async password(
+    @Body() body: Record<string, unknown>,
+    @Req() request: Request,
+    @Res() response: Response,
+  ): Promise<void> {
+    this.requireEnabled();
+    send(response, await this.native.password(body ?? {}, contextOf(request)));
+  }
+
+  @Post('organization')
+  public async organization(
+    @Body() body: Record<string, unknown>,
+    @Req() request: Request,
+    @Res() response: Response,
+  ): Promise<void> {
+    this.requireEnabled();
+    send(response, await this.native.organization(body ?? {}, contextOf(request)));
+  }
+
+  @Post('two-step')
+  public async twoStep(
+    @Body() body: Record<string, unknown>,
+    @Req() request: Request,
+    @Res() response: Response,
+  ): Promise<void> {
+    this.requireEnabled();
+    send(response, await this.native.twoStep(body ?? {}, contextOf(request)));
+  }
+
   private requireEnabled(): void {
     if (!this.native.enabled) throw new NotFoundException();
   }
 }
+
+const send = (response: Response, outcome: NativeFormOutcome): void => {
+  response.setHeader('cache-control', 'no-store').setHeader('pragma', 'no-cache');
+  if (outcome.retryAfterSeconds !== undefined) {
+    response.setHeader('retry-after', String(outcome.retryAfterSeconds));
+  }
+  response.status(outcome.status).json(outcome.body);
+};
 
 const contextOf = (request: Request): OidcRequestContext => {
   const userAgent = request.headers['user-agent'];

@@ -53,6 +53,8 @@ export interface AuthEdgePolicy {
 const MINUTE = 60 * 1_000;
 
 export const LOGIN_ROUTE = '/api/auth/login';
+/** The native apps' own sign-in form (ADR-0012): the same budget as the web form's. */
+export const NATIVE_LOGIN_ROUTE = '/api/auth/native/password';
 export const PASSWORD_ROUTES: ReadonlySet<string> = new Set([
   '/api/auth/password/forgot',
   '/api/auth/password/reset',
@@ -79,6 +81,7 @@ export const SSO_ROUTES: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ['/api/auth/native/authorize', new Set(['GET'])],
   ['/api/auth/native/token', new Set(['POST'])],
   ['/api/auth/native/revoke', new Set(['POST'])],
+  ['/api/auth/native/organization', new Set(['POST'])],
   // Picking an organisation after a sign-in that named none, and switching organisation from a
   // session (ADR-0010): steps of a sign-in, on the sign-in budget.
   ['/api/auth/login/organisation', new Set(['POST'])],
@@ -88,6 +91,7 @@ export const SSO_ROUTES: ReadonlyMap<string, ReadonlySet<string>> = new Map([
 /** Routes that check a second factor or a password inside a session, each with its method. */
 export const MFA_ROUTES: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ['/api/auth/mfa/verify', new Set(['POST'])],
+  ['/api/auth/native/two-step', new Set(['POST'])],
   ['/api/auth/reauthenticate', new Set(['POST'])],
   ['/api/auth/mfa/enrollment', new Set(['POST'])],
   ['/api/auth/mfa/enrollment/confirm', new Set(['POST'])],
@@ -116,7 +120,7 @@ export const canonicalRoute = (target: string): string => {
 const isMethod = (method: string, expected: string): boolean => method.toUpperCase() === expected;
 
 export const isLogin = (method: string, route: string): boolean =>
-  isMethod(method, 'POST') && route === LOGIN_ROUTE;
+  isMethod(method, 'POST') && (route === LOGIN_ROUTE || route === NATIVE_LOGIN_ROUTE);
 export const isPasswordReset = (method: string, route: string): boolean =>
   isMethod(method, 'POST') && PASSWORD_ROUTES.has(route);
 export const isMfa = (method: string, route: string): boolean =>

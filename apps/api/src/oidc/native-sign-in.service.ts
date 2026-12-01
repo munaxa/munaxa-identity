@@ -15,6 +15,7 @@ import {
 import type { Logger } from 'pino';
 
 import { AuthService, type LoginResult } from '../auth/auth.service.js';
+import { MfaFlowService } from '../mfa/mfa-flow.service.js';
 import { resolvePrincipal } from '../auth/principal.js';
 import { PrismaService } from '../persistence/prisma.service.js';
 import type { SecurityStack } from '../platform/security.js';
@@ -28,6 +29,19 @@ import type { OidcRequestContext } from './oidc-provider.service.js';
  *     GET  /api/auth/native/authorize   system browser: sign in at Identity, back to the app with a code
  *     POST /api/auth/native/token       app: code + verifier for tokens; refresh token for new tokens
  *     POST /api/auth/native/revoke      app: sign this device out
+ *
+ * And the in-app sign-in form (ADR-0012), for an app that asks for the address and password on its
+ * own screen instead of opening the browser:
+ *
+ *     POST /api/auth/native/password      app: address and password; tokens, or the next step
+ *     POST /api/auth/native/organization  app: the organisation picked after the password
+ *     POST /api/auth/native/two-step      app: the two-step code (or a recovery code)
+ *
+ * These call the very sign-in the web form uses (`AuthService.login`, `MfaFlowService`): the same
+ * password check, lockout, per-identifier and per-address limits, the same two-step challenge and
+ * attempt budget. What they add is only that each intermediate step (a two-step challenge, an
+ * organisation choice) is bound to the client that started it, and that the device's session is
+ * bound to that client too, as after the browser flow.
  *
  * What it guarantees:
  *
@@ -52,6 +66,12 @@ const PKCE_VERIFIER = /^[A-Za-z0-9._~-]{43,128}$/;
 const CODE = /^[A-Za-z0-9_-]{20,128}$/;
 const ORGANISATION = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const REFRESH = /^[\x21-\x7e]{16,1024}$/;
+/** What the in-app form may send: bounded before anything reaches the password hasher. */
+const IDENTIFIER_MAX = 320;
+const PASSWORD_MAX = 1024;
+const STEP_TOKEN = /^[A-Za-z0-9_-]{20,128}$/;
+const TOTP = /^\d{6}$/;
+const RECOVERY = /^[A-Za-z0-9 -]{8,40}$/;
 
 export interface NativeAuthorizeQuery {
   readonly response_type?: string | undefined;
@@ -67,6 +87,13 @@ export type NativeAuthorizeOutcome =
   | { readonly kind: 'invalid'; readonly reason: string }
   | { readonly kind: 'login'; readonly location: string }
   | { readonly kind: 'redirect'; readonly url: string };
+
+/** The in-app form's answer: an HTTP status and a JSON body. */
+export interface NativeFormOutcome {
+  readonly status: 200 | 400 | 401 | 429 | 503;
+  readonly body: Readonly<Record<string, unknown>>;
+  readonly retryAfterSeconds?: number;
+}
 
 export type NativeTokenOutcome =
   | { readonly ok: true; readonly body: Readonly<Record<string, unknown>> }
@@ -99,6 +126,7 @@ export class NativeSignInService {
     @Inject(LOGGER) private readonly logger: Logger,
     private readonly prisma: PrismaService,
     private readonly auth: AuthService,
+    private readonly mfa: MfaFlowService,
   ) {
     // Startup has already refused a configuration with problems (`nativeClientIssues`).
     this.clients = parseNativeClients(
@@ -208,6 +236,248 @@ export class NativeSignInService {
       default:
         return { ok: false, status: 400, error: 'unsupported_grant_type' };
     }
+  }
+
+  // -----------------------------------------------------------------------------------------------
+  // The in-app sign-in form (ADR-0012)
+  // -----------------------------------------------------------------------------------------------
+
+  /** Address and password, typed in the app. Tokens, or the step that comes next. */
+  public async password(
+    body: Readonly<Record<string, unknown>>,
+    context: OidcRequestContext,
+  ): Promise<NativeFormOutcome> {
+    const client = this.formClient(body, context);
+    if (client === undefined) return { status: 401, body: { error: 'invalid_client' } };
+    const identifier = body.identifier;
+    const password = body.password;
+    const organisation = body.organization;
+    if (
+      typeof identifier !== 'string' ||
+      typeof password !== 'string' ||
+      identifier.trim() === '' ||
+      password === '' ||
+      identifier.length > IDENTIFIER_MAX ||
+      password.length > PASSWORD_MAX ||
+      (organisation !== undefined &&
+        (typeof organisation !== 'string' || !ORGANISATION.test(organisation.trim().toLowerCase())))
+    ) {
+      return { status: 400, body: { error: 'invalid_request' } };
+    }
+    const result = await this.auth.login({
+      identifier,
+      password,
+      ...(typeof organisation === 'string' ? { organisation: organisation.trim() } : {}),
+      correlationId: toCorrelationId(context.correlationId),
+      ipAddress: context.ipAddress,
+      userAgent: context.userAgent,
+    });
+    return this.next(result, client, context);
+  }
+
+  /** The organisation the person picked from their own list, after the password was proven. */
+  public async organization(
+    body: Readonly<Record<string, unknown>>,
+    context: OidcRequestContext,
+  ): Promise<NativeFormOutcome> {
+    const client = this.formClient(body, context);
+    if (client === undefined) return { status: 401, body: { error: 'invalid_client' } };
+    const choice = body.choice;
+    const organisation = body.organization;
+    if (
+      typeof choice !== 'string' ||
+      !STEP_TOKEN.test(choice) ||
+      typeof organisation !== 'string' ||
+      !ORGANISATION.test(organisation.trim().toLowerCase())
+    ) {
+      return { status: 400, body: { error: 'invalid_request' } };
+    }
+    if (!(await this.stepBoundTo('choice', choice, client))) {
+      this.log('warn', 'native.form.refused', context, {
+        client: client.clientId,
+        reason: 'CHOICE_UNBOUND',
+      });
+      return { status: 400, body: { error: 'expired' } };
+    }
+    const result = await this.auth.chooseOrganisation({
+      token: choice,
+      organisation,
+      ipAddress: context.ipAddress,
+      userAgent: context.userAgent,
+    });
+    // The choice is spent by `chooseOrganisation` whatever it answered.
+    await this.forgetStep('choice', choice);
+    return this.next(result, client, context);
+  }
+
+  /** The two-step code from the person's authenticator app, or one of their recovery codes. */
+  public async twoStep(
+    body: Readonly<Record<string, unknown>>,
+    context: OidcRequestContext,
+  ): Promise<NativeFormOutcome> {
+    const client = this.formClient(body, context);
+    if (client === undefined) return { status: 401, body: { error: 'invalid_client' } };
+    const challenge = body.challenge;
+    const code = body.code;
+    const recovery = body.recovery_code;
+    const answer =
+      typeof code === 'string' && TOTP.test(code.trim())
+        ? { code: code.trim() }
+        : typeof recovery === 'string' && RECOVERY.test(recovery.trim())
+          ? { recoveryCode: recovery.trim() }
+          : undefined;
+    if (typeof challenge !== 'string' || !STEP_TOKEN.test(challenge) || answer === undefined) {
+      return { status: 400, body: { error: 'invalid_request' } };
+    }
+    if (!(await this.stepBoundTo('challenge', challenge, client))) {
+      this.log('warn', 'native.form.refused', context, {
+        client: client.clientId,
+        reason: 'CHALLENGE_UNBOUND',
+      });
+      return { status: 400, body: { error: 'expired' } };
+    }
+    const outcome = await this.mfa.verifyChallenge(challenge, answer, context);
+    if (!outcome.ok) {
+      switch (outcome.refusal) {
+        case 'invalid':
+          return { status: 400, body: { error: 'invalid_code' } };
+        case 'locked':
+          return { status: 429, body: { error: 'locked' } };
+        case 'unavailable':
+          return { status: 503, body: { error: 'temporarily_unavailable' } };
+        default:
+          return { status: 400, body: { error: 'expired' } };
+      }
+    }
+    await this.forgetStep('challenge', challenge);
+    return this.signedIn(outcome.value, client, context);
+  }
+
+  /** What the sign-in answered, as the app reads it. Nothing tells a wrong address from a wrong password. */
+  private async next(
+    result: LoginResult,
+    client: NativeClient,
+    context: OidcRequestContext,
+  ): Promise<NativeFormOutcome> {
+    if (result.ok) return this.signedIn(result, client, context);
+    const failure = result.failure;
+    switch (failure.kind) {
+      case 'choose-organisation': {
+        await this.bindStep('choice', failure.token, client, failure.ttlMs);
+        return {
+          status: 200,
+          body: {
+            next: 'choose_organization',
+            choice: failure.token,
+            organizations: failure.organisations.map((o) => ({ key: o.key, name: o.name })),
+            expires_in: Math.ceil(failure.ttlMs / 1_000),
+          },
+        };
+      }
+      case 'mfa-required': {
+        const challenge = failure.challenge;
+        if (challenge?.kind !== 'verify') {
+          // Setting two-step up needs a QR code and an authenticator: the app sends the person to
+          // the browser sign-in for that, once. The enrolment challenge is never handed out here.
+          return { status: 400, body: { error: 'two_step_setup_required' } };
+        }
+        await this.bindStep('challenge', challenge.token, client, challenge.ttlMs);
+        return {
+          status: 200,
+          body: {
+            next: 'two_step',
+            challenge: challenge.token,
+            expires_in: Math.ceil(challenge.ttlMs / 1_000),
+          },
+        };
+      }
+      case 'password-change-required':
+        return { status: 400, body: { error: 'password_change_required' } };
+      case 'rate-limited':
+        return {
+          status: 429,
+          body: { error: 'slow_down' },
+          retryAfterSeconds: failure.retryAfterSeconds,
+        };
+      case 'dependency-unavailable':
+        return { status: 503, body: { error: 'temporarily_unavailable' } };
+      case 'choice-expired':
+        return { status: 400, body: { error: 'expired' } };
+      case 'session-too-large':
+        return { status: 503, body: { error: 'temporarily_unavailable' } };
+      default:
+        this.log('warn', 'native.form.refused', context, {
+          client: client.clientId,
+          reason: failure.kind,
+        });
+        return { status: 400, body: { error: 'invalid_credentials' } };
+    }
+  }
+
+  private async signedIn(
+    result: Extract<LoginResult, { ok: true }>,
+    client: NativeClient,
+    context: OidcRequestContext,
+  ): Promise<NativeFormOutcome> {
+    const organisation = await this.auth.organisationKeyOf(result.claims.tid);
+    if (organisation === undefined) {
+      await this.auth.logout({ refreshToken: result.refresh }).catch(() => undefined);
+      return { status: 503, body: { error: 'temporarily_unavailable' } };
+    }
+    // The session this device now holds belongs to this client; only it may rotate the refresh
+    // token (S2-10), exactly as after the browser flow.
+    await this.bind(result.claims.sid, client);
+    await this.audit(
+      result.claims.tid as TenantId,
+      result.claims.sub as UserId,
+      context,
+      client,
+      'form',
+      true,
+    );
+    const answered = this.answer(result, organisation, context, client);
+    return answered.ok
+      ? { status: 200, body: answered.body }
+      : { status: 503, body: { error: 'temporarily_unavailable' } };
+  }
+
+  /** The in-app form's client: registered, public (no secret), and allowed to use the form. */
+  private formClient(
+    body: Readonly<Record<string, unknown>>,
+    context: OidcRequestContext,
+  ): NativeClient | undefined {
+    const client = this.clients.find((candidate) => candidate.clientId === body.client_id);
+    if (client === undefined || body.client_secret !== undefined) {
+      this.log('warn', 'native.form.client_refused', context, {});
+      return undefined;
+    }
+    return client;
+  }
+
+  private stepKey(kind: 'challenge' | 'choice', token: string): string {
+    return cacheKey('oidc', `native-${kind}`, sha256Hex(token));
+  }
+
+  /** A challenge or choice this client started may only be finished by this client, here. */
+  private async bindStep(
+    kind: 'challenge' | 'choice',
+    token: string,
+    client: NativeClient,
+    ttlMs: number,
+  ): Promise<void> {
+    await this.security.cache.set(this.stepKey(kind, token), client.clientId, { ttl: ttlMs });
+  }
+
+  private async stepBoundTo(
+    kind: 'challenge' | 'choice',
+    token: string,
+    client: NativeClient,
+  ): Promise<boolean> {
+    return (await this.security.cache.get<string>(this.stepKey(kind, token))) === client.clientId;
+  }
+
+  private async forgetStep(kind: 'challenge' | 'choice', token: string): Promise<void> {
+    await this.security.cache.delete(this.stepKey(kind, token)).catch(() => false);
   }
 
   /** Sign this device out: its session and every refresh token of it. Always a success. */

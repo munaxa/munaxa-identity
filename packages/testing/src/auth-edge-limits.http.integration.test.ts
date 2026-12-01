@@ -756,6 +756,10 @@ describe('route identity', () => {
     expect(edge.isLogin('POST', '/api/auth/login')).toBe(true);
     expect(edge.isLogin('GET', '/api/auth/login')).toBe(false);
     expect(edge.isLogin('POST', '/api/auth/introspect')).toBe(false);
+    // The native apps' own sign-in form shares the web form's budget (ADR-0012).
+    expect(edge.isLogin('POST', '/api/auth/native/password')).toBe(true);
+    expect(edge.isMfa('POST', '/api/auth/native/two-step')).toBe(true);
+    expect(edge.isSso('POST', '/api/auth/native/organization')).toBe(true);
     expect(edge.isPasswordReset('POST', '/api/auth/password/change')).toBe(false);
     expect(edge.isMfa('GET', '/api/auth/mfa')).toBe(false);
     expect(edge.isMfa('DELETE', '/api/auth/mfa')).toBe(true);
