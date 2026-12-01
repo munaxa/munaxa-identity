@@ -36,10 +36,15 @@ Accepted only when all of these hold; otherwise `invalid_grant` (or `invalid_cli
    `school-mobile|<redirect URIs>|<OIDC client ids>`. Startup refuses a name that is no
    `IDENTITY_OIDC_CLIENTS` client.
 4. The session's organisation is one the caller serves (`organisationFor`, as the code flow).
-5. The session signed in within the step-up window (`MFA_REAUTH_WINDOW`).
+5. The session was **created** within the step-up window (`MFA_REAUTH_WINDOW`). A later
+   reauthentication of an older session does not count.
 6. **Once**: the session's native binding is deleted (one `DEL`) before the token is issued, and
    the session is then ended, with its refresh tokens. The app's Identity tokens stop working; it
    keeps the product's session only.
+
+Once the token is known to be a sign-in of this caller's app, a refusal at 4, 5 or the account
+check also deletes the binding and ends the session, and is audited (`auth.login.failed`), so a
+refused sign-in does not outlive the attempt if the app never gets to revoke it.
 
 The grant is off unless native sign-in is enabled and some native client names an exchange client.
 

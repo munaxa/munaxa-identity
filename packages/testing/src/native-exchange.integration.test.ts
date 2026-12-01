@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 import type { AddressInfo } from 'node:net';
 
 import { defaultPasswordHasher } from '@munaxa/crypto';
-import { toCorrelationId, type TenantId, type UserId } from '@munaxa/types';
+import { toCorrelationId, type SessionId, type TenantId, type UserId } from '@munaxa/types';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
@@ -301,6 +301,33 @@ describe('a native app’s sign-in, exchanged by its product (ADR-0013)', () => 
     const outsider = await person(other);
     const tokens = await appSignIn(outsider.email, SCHOOL_APP, other.key);
     expect((await exchange(tokens.access_token)).body).toEqual({ error: 'invalid_grant' });
+    // The refused sign-in does not outlive the attempt, even if the app never revokes it.
+    expect(await introspect(tokens.access_token)).toEqual({ active: false });
+  });
+
+  it('refuses an older session, even one that reauthenticated since, and ends it', async () => {
+    const who = await person();
+    const tokens = await appSignIn(who.email);
+    const [, payload] = tokens.access_token.split('.');
+    const { sid } = JSON.parse(Buffer.from(payload ?? '', 'base64url').toString()) as {
+      sid: string;
+    };
+    const owner = await ownerPool.connect();
+    try {
+      await owner.query('begin');
+      await owner.query('select set_config($1, $2, true)', ['identity.tenant_id', org.id]);
+      await owner.query(
+        `update identity_session set created_at = now() - interval '1 hour' where id = $1`,
+        [sid],
+      );
+      await owner.query('commit');
+    } finally {
+      owner.release();
+    }
+    // A fresh reauthentication marker does not make an hour-old sign-in a new one.
+    await security.reauthentication.record(org.id, sid as SessionId);
+    expect((await exchange(tokens.access_token)).body).toEqual({ error: 'invalid_grant' });
+    expect(await introspect(tokens.access_token)).toEqual({ active: false });
   });
 
   it('checks its configuration', () => {
