@@ -10,6 +10,7 @@
  */
 
 import { alert, escapeHtml as escape, field, frame } from './layout.js';
+import { pageProduct } from './product.js';
 import { qrSvg } from './qr-code.js';
 
 export type MfaPageState =
@@ -155,6 +156,7 @@ export const mfaPage = (options: MfaPageOptions): string => {
 
   return frame({
     language: options.language,
+    product: pageProduct(undefined, options.returnTo),
     title,
     body: `    <header>
       <h1>${escape(title)}</h1>

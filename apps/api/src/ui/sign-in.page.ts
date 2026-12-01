@@ -20,6 +20,7 @@
  */
 
 import { alert, escapeHtml as escape, field, frame } from './layout.js';
+import { PRODUCT_NAMES, pageProduct, productOf, type Product } from './product.js';
 
 export interface SignInPageOptions {
   readonly language: 'en' | 'ar';
@@ -55,7 +56,8 @@ export interface SignInPageOptions {
   readonly rememberedOrganisation?: string | undefined;
   /**
    * The product that sent the person here (`?product=work`), so the page says "Munaxa Work" rather
-   * than a name staff do not recognise. Only names in `PRODUCTS`; anything else is no product.
+   * than a name staff do not recognise, in that product's colours. Only names in `product.ts`;
+   * anything else is no product. Without one, the product behind `returnTo` (an OIDC request).
    */
   readonly product?: SignInProduct | undefined;
   /** Whether company sign-in is enabled on this deployment; adds the "company account" link. */
@@ -73,15 +75,16 @@ export interface SignInPageOptions {
   readonly reason?: 'mfa' | undefined;
 }
 
-export type SignInProduct = 'work';
+export type SignInProduct = Product;
 
-/** The products a sign-in page can be titled for, and what it is then called. */
-export const signInProductOf = (value: unknown): SignInProduct | undefined =>
-  value === 'work' ? 'work' : undefined;
+/** The products a sign-in page can be titled for. */
+export const signInProductOf = productOf;
 
-const PRODUCT_TITLES: Readonly<Record<SignInProduct, { en: string; ar: string }>> = {
-  work: { en: 'Sign in to Munaxa Work', ar: 'تسجيل الدخول إلى مُناخة للعمل' },
-};
+/** "Munaxa" and the product's name stay in Latin letters in Arabic too (owner rule, 1 Dec 2026). */
+const productTitle = (product: Product, language: 'en' | 'ar'): string =>
+  language === 'en'
+    ? `Sign in to ${PRODUCT_NAMES[product]}`
+    : `تسجيل الدخول إلى ${PRODUCT_NAMES[product]}`;
 
 const COPY = {
   en: {
@@ -111,8 +114,8 @@ const COPY = {
       'Your details were accepted, but your account holds more access than a browser sign-in can carry, so you were not signed in. Ask your administrator to review your roles (reference: session too large).',
   },
   ar: {
-    title: 'تسجيل الدخول إلى مُناخة',
-    lead: 'استخدم حساب مُناخة للمتابعة. هوية مُناخة وحدها ترى كلمة المرور.',
+    title: 'تسجيل الدخول إلى Munaxa',
+    lead: 'استخدم حساب Munaxa للمتابعة. لا يرى كلمة المرور إلا Munaxa Identity.',
     identifier: 'البريد الإلكتروني',
     password: 'كلمة المرور',
     organisation: 'المؤسسة (اختياري)',
@@ -162,8 +165,19 @@ const messageFor = (error: SignInPageOptions['error'], copy: Copy): string | und
   }
 };
 
+/** A product's OIDC request on this service, which every page of its sign-in carries back. */
+const isProductRequest = (returnTo: string): boolean =>
+  returnTo.startsWith('/api/auth/oidc/authorize?');
+
 const organisationField = (options: SignInPageOptions, copy: Copy): string => {
   if (!options.organisationRequired) return '';
+  if (options.organisation === undefined && isProductRequest(options.returnTo)) {
+    // A product that serves many organisations sent the person without naming one (School with
+    // no school code): their address finds their account, and they choose after the password if
+    // they belong to several. An empty "organisation" box here would only ask a question they
+    // cannot answer.
+    return '';
+  }
   if (options.organisation !== undefined) {
     // A product sent the person here for its own organisation (the school code they already
     // typed there): do not ask again (walkthrough L-3). Identity still checks it.
@@ -185,8 +199,8 @@ const organisationField = (options: SignInPageOptions, copy: Copy): string => {
 export const signInPage = (options: SignInPageOptions): string => {
   const copy = COPY[options.language];
   const other = options.language === 'en' ? 'ar' : 'en';
-  const title =
-    options.product === undefined ? copy.title : PRODUCT_TITLES[options.product][options.language];
+  const product = pageProduct(options.product, options.returnTo);
+  const title = product === undefined ? copy.title : productTitle(product, options.language);
   const carried = `${options.product === undefined ? '' : `&amp;product=${options.product}`}${
     options.organisation === undefined
       ? ''
@@ -195,6 +209,7 @@ export const signInPage = (options: SignInPageOptions): string => {
 
   return frame({
     language: options.language,
+    product,
     title,
     // `returnTo` reaches this from the query string: escaped where it is an attribute, encoded
     // where it is part of a URL.

@@ -405,7 +405,7 @@ describe('adding a login for a new person (C-1)', () => {
     const added = await call('POST', `${ROUTES}/accounts`, admin.token, { email, locale: 'ar' });
     expect(added.status).toBe(201);
     const [mail] = await invitationsTo(email);
-    expect(mail?.subject).toBe('دعوة للانضمام إلى مُناخة للعمل');
+    expect(mail?.subject).toBe('دعوة للانضمام إلى Munaxa Work');
     expect(mail?.body).toContain('خلال 3 أيام');
     // The inviting organisation is named, by the name Munaxa recorded for it (review 02, S2-1).
     expect(mail?.body).toContain(`${org.key} has made a Munaxa Work account for you.`);

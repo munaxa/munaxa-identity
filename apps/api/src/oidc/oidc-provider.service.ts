@@ -61,7 +61,11 @@ export interface AuthorizeQuery {
   readonly acr_values?: string | undefined;
   /** Set by this provider on the return path of a step-up, so a step-up is tried once, not looped. */
   readonly mfa_step?: string | undefined;
-  /** The organisation, for a multi-organisation client (organisation `*`). Required there. */
+  /**
+   * The organisation, for a multi-organisation client (organisation `*`). Optional there: without
+   * it the person's own organisation is used, one this client serves (School without a school
+   * code, owner 1 Dec 2026); see `organisationOfSession`.
+   */
   readonly organization?: string | undefined;
 }
 
@@ -74,8 +78,15 @@ export interface ServedOrganisation {
 export type AuthorizeOutcome =
   /** Not a request this provider may answer with a redirect: show an error page. */
   | { readonly kind: 'invalid'; readonly reason: string }
-  /** No live session: sign in at Identity, then come back to this exact request. */
-  | { readonly kind: 'login'; readonly returnTo: string; readonly organisation: string }
+  /**
+   * No live session: sign in at Identity, then come back to this exact request. No organisation
+   * when a multi-organisation client named none: the person signs in with their address alone.
+   */
+  | {
+      readonly kind: 'login';
+      readonly returnTo: string;
+      readonly organisation: string | undefined;
+    }
   /**
    * The client asked for a second factor and this session has none: set one up (not enrolled), or
    * sign in again, which asks for the code (enrolled). Either way back to `returnTo` afterwards.
@@ -251,24 +262,61 @@ export class OidcProviderService {
     }
 
     // Which organisation this request is for: the client's own, or (organisation `*`) the one it
-    // names, which must be one this client serves (walkthrough H-1).
-    if (servesManyOrganisations(client) && query.organization === undefined) {
-      return back({ error: 'invalid_request', error_description: 'organization is required' });
-    }
-    const served = await this.organisationFor(client, query.organization);
-    if (served === undefined) {
-      this.log('warn', 'oidc.authorize.organisation_not_served', context, {
-        client: client.clientId,
-      });
-      return back({ error: 'invalid_request', error_description: 'unknown organization' });
+    // names, which must be one this client serves (walkthrough H-1). A multi-organisation client
+    // that names none gets the person's own organisation once they are signed in, below.
+    const choosing = servesManyOrganisations(client) && query.organization === undefined;
+    let served: ServedOrganisation | undefined;
+    if (!choosing) {
+      served = await this.organisationFor(client, query.organization);
+      if (served === undefined) {
+        this.log('warn', 'oidc.authorize.organisation_not_served', context, {
+          client: client.clientId,
+        });
+        return back({ error: 'invalid_request', error_description: 'unknown organization' });
+      }
     }
 
     const resolved = await resolvePrincipal(this.security, sessionToken);
     if (!resolved.ok) {
       if (query.prompt === 'none') return back({ error: 'login_required' });
-      return { kind: 'login', returnTo: requestPath, organisation: served.key };
+      return { kind: 'login', returnTo: requestPath, organisation: served?.key };
     }
     const principal = resolved.principal;
+
+    if (served === undefined) {
+      const found = await this.organisationOfSession(client, principal);
+      if (found.kind === 'none') {
+        // Signed in, but to no organisation this client serves, and a member of none: the same
+        // answer a client bound to one organisation gets for a person from another.
+        this.log('warn', 'oidc.authorize.organisation_mismatch', context, {
+          client: client.clientId,
+        });
+        await this.audit(
+          principal.tenantId,
+          context,
+          'auth.login.failed',
+          'failure',
+          principal.userId,
+          { method: 'oidc-provider', client: client.clientId, reason: 'ORGANISATION_MISMATCH' },
+        );
+        return back({ error: 'access_denied' });
+      }
+      if (found.kind === 'elsewhere') {
+        // A member of one or more organisations this client serves, signed in to another: the
+        // switcher, and a click (review R-5), exactly as when the client names the organisation.
+        if (query.prompt === 'none') return back({ error: 'login_required' });
+        this.log('info', 'oidc.authorize.organisation_switch', context, {
+          client: client.clientId,
+        });
+        return {
+          kind: 'switch',
+          principal,
+          organisation: found.organisation,
+          returnTo: requestPath,
+        };
+      }
+      served = found.served;
+    }
 
     const tenantId = served.tenantId;
     if (tenantId !== principal.tenantId) {
@@ -396,6 +444,47 @@ export class OidcProviderService {
       select: { tenantId: true },
     });
     return grant === null ? undefined : { key: named, tenantId };
+  }
+
+  /**
+   * For a multi-organisation client that named no organisation: the session's own organisation
+   * when this client serves it (`current`); otherwise whether the person belongs to one it does
+   * (`elsewhere`, the first by name) or to none (`none`). Only the signed-in person's own
+   * memberships are read (`identity_person_memberships`, ADR-0010), each active one checked
+   * against this client's grants now, so nothing here says who else belongs anywhere.
+   */
+  private async organisationOfSession(
+    client: OidcClient,
+    principal: Principal,
+  ): Promise<
+    | { readonly kind: 'current'; readonly served: ServedOrganisation }
+    | { readonly kind: 'elsewhere'; readonly organisation: string }
+    | { readonly kind: 'none' }
+  > {
+    const memberships = (
+      await this.security.homes.memberships(principal.tenantId, principal.userId)
+    ).filter((membership) => membership.status === 'active');
+    if (memberships.length === 0) return { kind: 'none' };
+    const grants = await this.prisma.identityOidcClientOrganisation.findMany({
+      where: {
+        clientId: client.clientId,
+        tenantId: { in: memberships.map((membership) => membership.tenantId) },
+      },
+      select: { tenantId: true },
+    });
+    const granted = new Set<string>(grants.map((grant) => grant.tenantId));
+    const servedHere = memberships.filter((membership) => granted.has(membership.tenantId));
+    const current = servedHere.find((membership) => membership.tenantId === principal.tenantId);
+    if (current !== undefined) {
+      return {
+        kind: 'current',
+        served: { key: current.organisationKey.toLowerCase(), tenantId: current.tenantId },
+      };
+    }
+    const first = servedHere[0];
+    return first === undefined
+      ? { kind: 'none' }
+      : { kind: 'elsewhere', organisation: first.organisationKey.toLowerCase() };
   }
 
   /** The other configured clients bound to this organisation key (any letter case). */

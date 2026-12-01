@@ -8,6 +8,7 @@
  */
 
 import { type Language, alert, escapeHtml as escape, frame } from './layout.js';
+import { pageProduct, type Product } from './product.js';
 
 const COPY = {
   en: {
@@ -24,7 +25,7 @@ const COPY = {
   },
   ar: {
     chooseTitle: 'اختر مؤسسة',
-    chooseLead: 'ينتمي حسابك في منكسا إلى أكثر من مؤسسة. أيّها تريد استخدامها الآن؟',
+    chooseLead: 'ينتمي حسابك في Munaxa إلى أكثر من مؤسسة. أيّها تريد استخدامها الآن؟',
     switchTitle: 'مؤسساتك',
     switchLead:
       'يمكنك استخدام أي مؤسسة تنتمي إليها. أنت مسجّل الدخول في المؤسسة المعلَّمة بالحالية.',
@@ -50,7 +51,7 @@ const choices = (
   carry: {
     readonly language: Language;
     readonly returnTo: string;
-    readonly product?: 'work' | undefined;
+    readonly product?: Product | undefined;
   },
   currentLabel: string,
 ): string =>
@@ -73,12 +74,13 @@ const choices = (
 export const chooseOrganisationPage = (options: {
   readonly language: Language;
   readonly returnTo: string;
-  readonly product?: 'work' | undefined;
+  readonly product?: Product | undefined;
   readonly organisations: readonly OrganisationOption[];
 }): string => {
   const copy = COPY[options.language];
   return frame({
     language: options.language,
+    product: pageProduct(options.product, options.returnTo),
     title: copy.chooseTitle,
     body: `  <header>
     <h1>${escape(copy.chooseTitle)}</h1>
@@ -98,6 +100,7 @@ export const switchOrganisationPage = (options: {
   if (options.organisations === undefined) {
     return frame({
       language: options.language,
+      product: pageProduct(undefined, options.returnTo),
       title: copy.switchTitle,
       body: `  <h1>${escape(copy.switchTitle)}</h1>
   ${alert('info', 'status', copy.notSignedIn)}
@@ -106,6 +109,7 @@ export const switchOrganisationPage = (options: {
   }
   return frame({
     language: options.language,
+    product: pageProduct(undefined, options.returnTo),
     title: copy.switchTitle,
     body: `  <header>
     <h1>${escape(copy.switchTitle)}</h1>

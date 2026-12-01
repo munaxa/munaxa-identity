@@ -10,6 +10,7 @@
  */
 
 import { alert, escapeHtml as escape, field, frame } from './layout.js';
+import { pageProduct } from './product.js';
 
 export interface SsoPageOptions {
   readonly language: 'en' | 'ar';
@@ -34,9 +35,9 @@ const COPY = {
     lead: 'أدخل بريد العمل الإلكتروني. ستتابع لدى Microsoft أو Google حيث تسجّل مؤسستك دخولك.',
     email: 'بريد العمل الإلكتروني',
     submit: 'متابعة',
-    back: 'تسجيل الدخول بكلمة مرور مُناخة بدلًا من ذلك',
+    back: 'تسجيل الدخول بكلمة مرور Munaxa بدلًا من ذلك',
     notOffered:
-      'تسجيل الدخول بحساب المؤسسة غير مفعّل لهذا البريد. سجّل الدخول بكلمة مرور مُناخة أو تواصل مع المسؤول.',
+      'تسجيل الدخول بحساب المؤسسة غير مفعّل لهذا البريد. سجّل الدخول بكلمة مرور Munaxa أو تواصل مع المسؤول.',
     unavailable: 'تسجيل الدخول غير متاح مؤقتًا. يرجى المحاولة بعد قليل.',
   },
 } as const;
@@ -54,6 +55,7 @@ export const ssoPage = (options: SsoPageOptions): string => {
 
   return frame({
     language: options.language,
+    product: pageProduct(undefined, options.returnTo),
     title: copy.title,
     languageSwitch: { href: `?lang=${other}&amp;returnTo=${returnTo}` },
     body: `    <header>

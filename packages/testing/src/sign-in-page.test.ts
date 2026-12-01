@@ -19,15 +19,64 @@ describe('the product a sign-in is for', () => {
     expect(en).toContain('<input type="hidden" name="product" value="work">');
     expect(en).toContain('&amp;product=work');
     expect(signInPage({ ...base, language: 'ar', product: 'work' })).toContain(
-      'تسجيل الدخول إلى مُناخة للعمل',
+      'تسجيل الدخول إلى Munaxa Work',
     );
     expect(signInPage(base)).toContain('<h1>Sign in to Munaxa</h1>');
   });
 
   it('knows only its fixed products', () => {
     expect(signInProductOf('work')).toBe('work');
-    for (const value of ['Work', 'docs', '<script>', undefined, ['work']]) {
+    expect(signInProductOf('school')).toBe('school');
+    expect(signInProductOf('docs')).toBe('docs');
+    for (const value of ['Work', 'control', '<script>', undefined, ['work']]) {
       expect(signInProductOf(value)).toBeUndefined();
+    }
+  });
+
+  it("is drawn in the product's colours and lockup, and the company's otherwise", () => {
+    const school = signInPage({ ...base, product: 'school' });
+    expect(school).toContain('<html lang="en" dir="ltr" data-product="school">');
+    expect(school).toContain('<h1>Sign in to Munaxa School</h1>');
+    expect(school).toContain('<div class="lockup" role="img" aria-label="Munaxa School">');
+    expect(school).not.toContain('<div class="brand"');
+    const group = signInPage(base);
+    expect(group).not.toContain('data-product');
+    expect(group).toContain('<div class="brand" role="img" aria-label="Munaxa">');
+  });
+
+  it('takes the product from the OIDC request it returns to, by the client id', () => {
+    const request = (client: string): string =>
+      `/api/auth/oidc/authorize?response_type=code&client_id=${client}&state=s`;
+    expect(signInPage({ ...base, returnTo: request('school-nonprod') })).toContain(
+      'data-product="school"',
+    );
+    expect(signInPage({ ...base, returnTo: request('docs-munaxa-group') })).toContain(
+      'data-product="docs"',
+    );
+    for (const returnTo of [
+      request('control-x'),
+      request('schoolx'),
+      '/school?client_id=school-a',
+    ]) {
+      expect(signInPage({ ...base, returnTo })).not.toContain('data-product');
+    }
+  });
+
+  it('asks for no organisation when a product sent the person without one', () => {
+    const returnTo = '/api/auth/oidc/authorize?client_id=school-nonprod&state=s';
+    const page = signInPage({ ...base, returnTo, rememberedOrganisation: 'nour-logistics' });
+    expect(page).not.toContain('name="organisation"');
+    // A product that named one still carries it, hidden.
+    expect(signInPage({ ...base, returnTo, organisation: 'school-a' })).toContain(
+      '<input type="hidden" name="organisation" value="school-a">',
+    );
+  });
+
+  it('writes Munaxa in Latin letters in Arabic too (owner rule, 1 Dec 2026)', () => {
+    for (const product of [undefined, 'work', 'school', 'docs'] as const) {
+      const page = signInPage({ ...base, language: 'ar', product });
+      expect(page).toContain('Munaxa');
+      expect(page).not.toMatch(/مُناخة|مناخة|منكسا|مناكسا/);
     }
   });
 });

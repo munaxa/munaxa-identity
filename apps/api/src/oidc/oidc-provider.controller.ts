@@ -95,9 +95,15 @@ export class OidcProviderController {
         withPageCsp(response).status(400).type('html').send(oidcErrorPage());
         return;
       case 'login':
+        // No organisation: a multi-organisation client named none, and the person signs in with
+        // their address alone (ADR-0010 §3); the request then uses their own organisation.
         response.redirect(
           303,
-          `/api/auth/login?organisation=${encodeURIComponent(outcome.organisation)}&returnTo=${encodeURIComponent(outcome.returnTo)}`,
+          `/api/auth/login?${
+            outcome.organisation === undefined
+              ? ''
+              : `organisation=${encodeURIComponent(outcome.organisation)}&`
+          }returnTo=${encodeURIComponent(outcome.returnTo)}`,
         );
         return;
       case 'step-up':
