@@ -28,6 +28,7 @@ import { OidcProviderController } from './oidc/oidc-provider.controller.js';
 import { NativeAccountController } from './oidc/native-account.controller.js';
 import { NativeAccountService } from './oidc/native-account.service.js';
 import { NativeSignInController } from './oidc/native-sign-in.controller.js';
+import { NativeExchangeService } from './oidc/native-exchange.service.js';
 import { NativeSignInService } from './oidc/native-sign-in.service.js';
 import { OidcAccountsService } from './oidc/oidc-accounts.service.js';
 import { OidcOrganisationsService } from './oidc/oidc-organisations.service.js';
@@ -76,6 +77,7 @@ import { ENVIRONMENT, LOGGER, SECURITY_STACK } from './tokens.js';
     OidcProviderService,
     NativeSignInService,
     NativeAccountService,
+    NativeExchangeService,
     OidcAccountsService,
     OidcOrganisationsService,
     OrganisationRolesService,

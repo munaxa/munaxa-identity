@@ -114,7 +114,7 @@ export type AuthorizeOutcome =
 
 export type TokenOutcome =
   | { readonly ok: true; readonly body: Readonly<Record<string, unknown>> }
-  | { readonly ok: false; readonly status: 400 | 401; readonly error: string };
+  | { readonly ok: false; readonly status: 400 | 401 | 503; readonly error: string };
 
 interface CodeRecord {
   readonly v: 1;
@@ -133,6 +133,21 @@ interface CodeRecord {
   readonly authTime: number;
   readonly organisation: string;
   readonly expiresAt: number;
+}
+
+/** What an id token says about the person, whichever flow produced it. */
+export interface IdTokenClaims {
+  readonly userId: UserId;
+  readonly tenantId: TenantId;
+  /** The organisation key, lower case. */
+  readonly organisation: string;
+  readonly nonce: string;
+  /** Seconds since the epoch. */
+  readonly authTime: number;
+  readonly amr: readonly string[];
+  readonly mfa: boolean;
+  readonly email: string;
+  readonly emailVerified: boolean;
 }
 
 export interface OidcRequestContext {
@@ -612,24 +627,16 @@ export class OidcProviderService {
       return this.refuse(context, client.clientId, 'SESSION_ENDED');
     }
 
-    const now = Math.floor(Date.now() / 1_000);
-    const idToken = this.sign({
-      iss: this.issuer,
-      sub: record.userId,
-      aud: client.clientId,
-      exp: now + Math.floor(this.environment.IDENTITY_OIDC_ID_TOKEN_TTL / 1_000),
-      iat: now,
-      nbf: now,
-      auth_time: record.authTime,
+    const idToken = this.idToken(client, {
+      userId: record.userId,
+      tenantId: record.tenantId,
+      organisation: record.organisation,
       nonce: record.nonce,
+      authTime: record.authTime,
       amr: record.amr,
-      ...(record.mfa ? { acr: 'mfa' } : {}),
+      mfa: record.mfa,
       email: record.email,
-      // The truth, not a promise: Docs and School find their user by this address, and only
-      // trust it when it is checked (review L-2 of identity#33).
-      email_verified: record.emailVerified === true,
-      tid: record.tenantId,
-      org: record.organisation,
+      emailVerified: record.emailVerified === true,
     });
     await this.audit(record.tenantId, context, 'auth.token.issued', 'success', record.userId, {
       kind: 'oidc-id-token',
@@ -647,6 +654,33 @@ export class OidcProviderService {
         scope: 'openid email profile',
       },
     };
+  }
+
+  /**
+   * The id token for a client: its audience is the client id (never an access-token audience, as
+   * startup ensures), with no permissions. Shared by the code flow and the native sign-in exchange
+   * (ADR-0013), so both say the same things the same way.
+   */
+  public idToken(client: OidcClient, claims: IdTokenClaims): string {
+    const now = Math.floor(Date.now() / 1_000);
+    return this.sign({
+      iss: this.issuer,
+      sub: claims.userId,
+      aud: client.clientId,
+      exp: now + Math.floor(this.environment.IDENTITY_OIDC_ID_TOKEN_TTL / 1_000),
+      iat: now,
+      nbf: now,
+      auth_time: claims.authTime,
+      nonce: claims.nonce,
+      amr: claims.amr,
+      ...(claims.mfa ? { acr: 'mfa' } : {}),
+      email: claims.email,
+      // The truth, not a promise: Docs and School find their user by this address, and only
+      // trust it when it is checked (review L-2 of identity#33).
+      email_verified: claims.emailVerified,
+      tid: claims.tenantId,
+      org: claims.organisation,
+    });
   }
 
   private sign(payload: Readonly<Record<string, unknown>>): string {
@@ -670,7 +704,7 @@ export class OidcProviderService {
     return (await this.security.directory.findById(tenantId, userId))?.mfaEnrolled === true;
   }
 
-  private async emailVerified(tenantId: TenantId, userId: UserId): Promise<boolean> {
+  public async emailVerified(tenantId: TenantId, userId: UserId): Promise<boolean> {
     const row = await this.prisma.withTenant(tenantId, (tx) =>
       tx.identityAccount.findFirst({
         where: { tenantId, id: userId },
