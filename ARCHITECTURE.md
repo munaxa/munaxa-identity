@@ -89,6 +89,9 @@ organisation and re-issues.
   signs the person in. Disabled in production until a production email transport exists.
 - **Sessions** (`docs/runbooks/revocation.md`): people list and revoke their own sessions;
   revocation is one-way and refresh re-checks it.
+- **Lost device**: recovery codes (with a "Recovery codes" page to see how many are left and make a
+  new set), then the organisation's own administrator through the product's organisation API
+  (`docs/runbooks/organisation-roles.md`, "Two-step reset"), then Munaxa staff.
 - **Operator commands** (ADR-0006): lost-device reset, account disable, ending pre-enforcement
   sessions and MFA key re-encryption run as one-off tasks of the service through the same code,
   row-level security and audit chain. There is no administration API.

@@ -99,7 +99,14 @@ export type RolesRefusal =
   | 'account-in-use'
   | 'invited-recently'
   | 'invitation-not-sent'
-  | 'new-account-limit';
+  | 'new-account-limit'
+  // Two-step reset (`organisation-two-step.service.ts`).
+  | 'not-enrolled'
+  | 'self-reset'
+  | 'account-elsewhere'
+  | 'reset-limit'
+  | 'reset-unavailable'
+  | 'second-administrator-required';
 
 export type RolesOutcome<T> =
   { readonly ok: true; readonly value: T } | { readonly ok: false; readonly refusal: RolesRefusal };

@@ -267,3 +267,80 @@ export const passwordChangedEmail = (input: {
         other: 'تم تغيير كلمة مرور Munaxa الخاصة بك وسُجّل الخروج من جميع الأجهزة.',
       });
 };
+
+/**
+ * The notices to a person about their two-step sign-in being reset by their organisation's
+ * administrator (lost device): `done` when it happened, `requested` when one administrator asked
+ * and a second must agree (the person is an administrator themselves). Fixed wording, no name of
+ * any administrator. The link is the forgot-password page, from configuration, so someone who did
+ * not ask can take the account back from whoever knows the password.
+ */
+export const twoStepResetEmail = (input: {
+  readonly locale: EmailLocale;
+  readonly when: Date;
+  readonly forgotUrl: string;
+  readonly stage?: 'done' | 'requested';
+}): RenderedEmail => {
+  const name = productName(undefined, input.locale);
+  const stamp = input.when
+    .toISOString()
+    .replace('T', ' ')
+    .replace(/\.\d+Z$/, ' UTC');
+  if (input.stage === 'requested') {
+    return input.locale === 'ar'
+      ? render({
+          locale: 'ar',
+          subject: `طلب إعادة ضبط التحقق بخطوتين في حسابك على ${name}`,
+          paragraphs: [
+            `طلب مسؤول في مؤسستك في ${stamp} إعادة ضبط التحقق بخطوتين لحسابك. لن يحدث ذلك إلا إذا وافق مسؤول ثانٍ خلال 24 ساعة.`,
+          ],
+          link: { href: input.forgotUrl, label: 'لم أطلب ذلك: غيّر كلمة المرور' },
+          after: [
+            'إذا لم تطلب ذلك، فتواصل مع مسؤولي مؤسستك فورًا وغيّر كلمة المرور. لن يطلب منك أحد في Munaxa كلمة مرورك أو رموزك.',
+          ],
+          other:
+            'An administrator asked to reset two-step sign-in on your Munaxa account. A second administrator must agree within 24 hours.',
+        })
+      : render({
+          locale: 'en',
+          subject: `Reset of two-step sign-in requested on your ${name} account`,
+          paragraphs: [
+            `An administrator of your organisation asked on ${stamp} to reset two-step sign-in on your account. It happens only if a second administrator agrees within 24 hours.`,
+          ],
+          link: { href: input.forgotUrl, label: 'I did not ask for this: change my password' },
+          after: [
+            "If you did not ask for this, contact your organisation's administrators straight away and change your password. Nobody at Munaxa will ever ask you for your password or your codes.",
+          ],
+          other:
+            'طلب مسؤول إعادة ضبط التحقق بخطوتين في حسابك على Munaxa، ويجب أن يوافق مسؤول ثانٍ خلال 24 ساعة.',
+        });
+  }
+  return input.locale === 'ar'
+    ? render({
+        locale: 'ar',
+        subject: `أُعيد ضبط التحقق بخطوتين في حسابك على ${name}`,
+        paragraphs: [
+          `أعاد مسؤول في مؤسستك ضبط التحقق بخطوتين لحسابك في ${stamp}، وسُجّل الخروج من جميع الأجهزة.`,
+          'عند تسجيل الدخول في المرة القادمة ستُعدّ التحقق بخطوتين من جديد بتطبيق المصادقة على هاتفك، وستحصل على رموز استرداد جديدة.',
+        ],
+        link: { href: input.forgotUrl, label: 'لم أطلب ذلك: غيّر كلمة المرور' },
+        after: [
+          'إذا لم تطلب ذلك، فغيّر كلمة المرور الآن وتواصل مع المسؤول فورًا. لن يطلب منك أحد في Munaxa كلمة مرورك أو رموزك.',
+        ],
+        other:
+          'An administrator reset two-step sign-in on your Munaxa account and every device was signed out.',
+      })
+    : render({
+        locale: 'en',
+        subject: `Two-step sign-in was reset on your ${name} account`,
+        paragraphs: [
+          `An administrator of your organisation reset two-step sign-in on your account on ${stamp}, and every device was signed out.`,
+          'Next time you sign in, you will set up two-step sign-in again with the authenticator app on your phone, and get new recovery codes.',
+        ],
+        link: { href: input.forgotUrl, label: 'I did not ask for this: change my password' },
+        after: [
+          'If you did not ask for this, change your password now and contact your administrator straight away. Nobody at Munaxa will ever ask you for your password or your codes.',
+        ],
+        other: 'أعاد مسؤول ضبط التحقق بخطوتين في حسابك على Munaxa وسُجّل الخروج من جميع الأجهزة.',
+      });
+};

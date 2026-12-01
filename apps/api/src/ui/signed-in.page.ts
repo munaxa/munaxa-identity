@@ -16,6 +16,7 @@ const COPY = {
     title: 'You are signed in',
     lead: 'You are signed in to Munaxa. Go back to the Munaxa app you were using and continue there.',
     organisations: 'Your organisations',
+    recoveryCodes: 'Two-step sign-in: recovery codes',
     notSignedIn: 'You are not signed in',
     notSignedInLead: 'Go back to the Munaxa app you were using and sign in there.',
     signIn: 'Sign in',
@@ -24,6 +25,7 @@ const COPY = {
     title: 'لقد سجّلت الدخول',
     lead: 'لقد سجّلت الدخول إلى Munaxa. ارجع إلى تطبيق Munaxa الذي كنت تستخدمه وتابع من هناك.',
     organisations: 'مؤسساتك',
+    recoveryCodes: 'التحقق بخطوتين: رموز الاسترداد',
     notSignedIn: 'لم تسجّل الدخول',
     notSignedInLead: 'ارجع إلى تطبيق Munaxa الذي كنت تستخدمه وسجّل الدخول من هناك.',
     signIn: 'تسجيل الدخول',
@@ -48,8 +50,13 @@ export const signedInPage = (language: Language, signedIn = true): string => {
     title: copy.title,
     body: `  <h1>${escape(copy.title)}</h1>
   ${alert('info', 'status', copy.lead)}
+  <div class="links">
   <a class="link" href="/api/auth/organisations?lang=${language}&amp;returnTo=${encodeURIComponent(
     SIGNED_IN_PATH,
-  )}">${escape(copy.organisations)}</a>`,
+  )}">${escape(copy.organisations)}</a>
+  <a class="link" href="/api/auth/mfa/recovery-codes?lang=${language}&amp;returnTo=${encodeURIComponent(
+    SIGNED_IN_PATH,
+  )}">${escape(copy.recoveryCodes)}</a>
+  </div>`,
   });
 };

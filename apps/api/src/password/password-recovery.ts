@@ -30,6 +30,7 @@ import {
   invitationEmail,
   joinInvitationEmail,
   passwordChangedEmail,
+  twoStepResetEmail,
   passwordResetEmail,
   type EmailLocale,
   type InvitingProduct,
@@ -839,6 +840,47 @@ export class PasswordRecovery {
       tx.identityAccount.findFirst({ where: { tenantId, id: userId }, select: { locale: true } }),
     );
     return row?.locale === 'ar' || row?.locale === 'en' ? row.locale : undefined;
+  }
+
+  /** Whether a security notice can be emailed at all on this deployment (a transport exists). */
+  public get canNotify(): boolean {
+    return this.#options.transport !== undefined && this.#options.resetUrl !== '';
+  }
+
+  /**
+   * Tell a person their two-step sign-in was reset by their organisation's administrator. Sent to
+   * the account's own address, in its own language; `false` when it could not be sent (no
+   * transport, an address that is not an email, or a delivery failure). Never throws: the reset
+   * has already happened, and the caller reports whether the person was told.
+   */
+  public async notifyTwoStepReset(
+    tenantId: TenantId,
+    userId: UserId,
+    correlationId: CorrelationId,
+    stage: 'done' | 'requested' = 'done',
+  ): Promise<boolean> {
+    const transport = this.#options.transport;
+    if (transport === undefined) return false;
+    try {
+      const account = await this.#options.directory.findById(tenantId, userId);
+      if (account === undefined || !EMAIL.test(account.identifier)) return false;
+      const locale = (await this.#localeOf(tenantId, userId)) ?? 'en';
+      const forgot = new URL('/api/auth/password/forgot', new URL(this.#options.resetUrl).origin);
+      forgot.searchParams.set('lang', locale);
+      await this.#send(
+        transport,
+        { tenantId, userId, identifier: account.identifier },
+        twoStepResetEmail({ locale, when: new Date(), forgotUrl: forgot.toString(), stage }),
+        stage === 'done' ? 'security.two-step-reset' : 'security.two-step-reset-requested',
+      );
+      return true;
+    } catch (error) {
+      this.#log('warn', 'auth.two_step_reset.notice_failed', {
+        correlationId,
+        error: (error as Error).name,
+      });
+      return false;
+    }
   }
 
   async #notifyChanged(

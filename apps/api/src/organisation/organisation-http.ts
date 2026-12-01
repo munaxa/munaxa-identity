@@ -35,12 +35,21 @@ export const ROLES_STATUS: Record<RolesRefusal, readonly [number, string]> = {
   'invited-recently': [429, 'INVITED_RECENTLY'],
   'new-account-limit': [429, 'NEW_ACCOUNT_LIMIT'],
   'invitation-not-sent': [503, 'INVITATION_NOT_SENT'],
+  'not-enrolled': [409, 'MFA_NOT_ENROLLED'],
+  'self-reset': [403, 'SELF_RESET'],
+  // The person's two-step protects another organisation too: theirs, or Munaxa's, to reset.
+  'account-elsewhere': [409, 'ACCOUNT_ELSEWHERE'],
+  'reset-limit': [429, 'RESET_DAILY_LIMIT'],
+  'reset-unavailable': [503, 'TWO_STEP_RESET_UNAVAILABLE'],
+  // The approving administrator was made one by the administrator who asked, or after the request.
+  'second-administrator-required': [403, 'SECOND_ADMINISTRATOR_REQUIRED'],
 };
 
 export const refuse = (response: Response, refusal: RolesRefusal): void => {
   const [status, code] = ROLES_STATUS[refusal];
   if (refusal === 'rate-limited') response.setHeader('retry-after', '60');
   if (refusal === 'invited-recently') response.setHeader('retry-after', '600');
+  if (refusal === 'reset-limit') response.setHeader('retry-after', '3600');
   response.status(status).json({ code });
 };
 

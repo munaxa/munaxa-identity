@@ -92,6 +92,8 @@ export const MFA_ROUTES: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ['/api/auth/mfa/enrollment', new Set(['POST'])],
   ['/api/auth/mfa/enrollment/confirm', new Set(['POST'])],
   ['/api/auth/mfa/recovery-codes', new Set(['POST'])],
+  // The recovery-codes page's form: a password and a code, then a new set.
+  ['/api/auth/mfa/recovery-codes/new', new Set(['POST'])],
   ['/api/auth/mfa', new Set(['DELETE'])],
 ]);
 

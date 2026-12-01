@@ -248,6 +248,17 @@ export class MfaFlowService {
     return ok({ expiresInSeconds: Math.floor(this.environment.MFA_REAUTH_WINDOW / 1_000) });
   }
 
+  /**
+   * Whether the person's credential has a password here: an account that signs in only with
+   * Microsoft or Google has none, and confirms it is them by signing in again instead.
+   */
+  public async hasPassword(principal: Principal): Promise<boolean> {
+    const credential = await this.credential(principal.tenantId, principal.userId);
+    if (credential === undefined) return false;
+    const account = await this.security.directory.findById(credential.tenantId, credential.userId);
+    return account?.passwordHash !== undefined && account.passwordHash !== null;
+  }
+
   /** Whether `principal`'s session reauthenticated recently enough for a sensitive change. */
   public recentlyReauthenticated(principal: Principal): Promise<boolean> {
     return this.security.reauthentication.isRecent(
@@ -382,6 +393,11 @@ export class MfaFlowService {
   // -----------------------------------------------------------------------------------------------
   // Recovery codes, removal, status
   // -----------------------------------------------------------------------------------------------
+
+  /** Spends this session's confirmation without using it (the recovery-codes page, L5). */
+  public async forgetReauthentication(principal: Principal): Promise<void> {
+    await this.security.reauthentication.clear(principal.tenantId, principal.sessionId);
+  }
 
   public async regenerateRecoveryCodes(
     principal: Principal,

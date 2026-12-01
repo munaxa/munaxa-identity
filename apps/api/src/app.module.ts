@@ -14,6 +14,7 @@ import { AuthController } from './auth/auth.controller.js';
 import { AuthService } from './auth/auth.service.js';
 import { TokenIntrospectionController } from './auth/token-introspection.js';
 import { MfaController } from './mfa/mfa.controller.js';
+import { RecoveryCodesController } from './mfa/recovery-codes.controller.js';
 import { MfaFlowService } from './mfa/mfa-flow.service.js';
 import { HealthController } from './health/health.controller.js';
 import { PasswordChangeController } from './password/password-change.controller.js';
@@ -34,6 +35,8 @@ import { OrganisationAccountsController } from './organisation/organisation-acco
 import { OrganisationAccountsService } from './organisation/organisation-accounts.service.js';
 import { OrganisationRolesController } from './organisation/organisation-roles.controller.js';
 import { OrganisationRolesService } from './organisation/organisation-roles.service.js';
+import { OrganisationTwoStepController } from './organisation/organisation-two-step.controller.js';
+import { OrganisationTwoStepService } from './organisation/organisation-two-step.service.js';
 import { SsoService } from './sso/sso.service.js';
 import { ENVIRONMENT, LOGGER, SECURITY_STACK } from './tokens.js';
 
@@ -50,6 +53,7 @@ import { ENVIRONMENT, LOGGER, SECURITY_STACK } from './tokens.js';
     TokenIntrospectionController,
     AccountSessionsController,
     MfaController,
+    RecoveryCodesController,
     HealthController,
     PasswordRecoveryController,
     PasswordChangeController,
@@ -58,6 +62,7 @@ import { ENVIRONMENT, LOGGER, SECURITY_STACK } from './tokens.js';
     NativeSignInController,
     OrganisationRolesController,
     OrganisationAccountsController,
+    OrganisationTwoStepController,
   ],
   providers: [
     PrismaService,
@@ -71,6 +76,7 @@ import { ENVIRONMENT, LOGGER, SECURITY_STACK } from './tokens.js';
     OidcOrganisationsService,
     OrganisationRolesService,
     OrganisationAccountsService,
+    OrganisationTwoStepService,
     EdgeMiddleware,
     RequestLogMiddleware,
     { provide: ENVIRONMENT, useFactory: (): IdentityEnvironment => loadEnvironment() },
