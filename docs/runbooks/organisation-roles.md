@@ -261,10 +261,13 @@ product's administration grant, or a role in `MFA_PRIVILEGED_ROLES`, **or lost a
 and the person is emailed that a reset was asked for. The waiting request is stored only after its
 audit record commits. A **different** administrator making the same request within 24
 hours carries it out, and the audit record names both (`requestedBy`, `approvedBy`). Both
-administrators must have administered for at least 7 days before the request, and neither through
-a role the other gave them (`403 SECOND_ADMINISTRATOR_REQUIRED` otherwise), so one administrator
-cannot make an accomplice account to ask or to agree, in either order. An organisation whose
-administrators are all newer than that goes to Munaxa (`operator-cli mfa-reset`). Each request
+administrators must have administered for at least 7 days before the request, and each one's
+administration must trace back, through who appointed whom, to set-up or Munaxa staff without
+passing the other (`403 SECOND_ADMINISTRATOR_REQUIRED` otherwise). A chain that loops, or runs into
+somebody who no longer administers, does not count. So one administrator cannot make an accomplice
+account, directly or through others, to ask or to agree, in either order. When this refuses a real
+pair (a new organisation, administrators all newer than 7 days, an appointer who has left), Munaxa
+resets the factor (`operator-cli mfa-reset`). Each request
 spends the administrator's confirmation even when it is refused further on. Asking again
 alone does not extend the 24 hours. A request whose first administrator no longer administers is
 void, and the next request is a new first one. So one administrator, or one stolen administrator

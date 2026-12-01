@@ -55,7 +55,7 @@ import {
  *   first request. The person is emailed when a first request is recorded. "Privileged" includes
  *   anyone who lost a role in the last `DEMOTION_MEMORY_MS`, so an administrator cannot demote
  *   another one and then reset them alone; and both administrators must have administered for
- *   `ADMIN_SEASONING_MS` before the request, neither through a role the other gave them
+ *   `ADMIN_SEASONING_MS` before the request, neither appointed by the other, however indirectly
  *   (`SECOND_ADMINISTRATOR_REQUIRED`), so one administrator cannot make a second one to ask or
  *   agree with them (security review H1, re-review N1). So no single administrator, or a single stolen administrator
  *   session, can strip another administrator's second factor.
@@ -74,6 +74,9 @@ export const APPROVAL_WINDOW_MS = 24 * 60 * 60 * 1_000;
 
 /** Both administrators of a two-person reset must have administered at least this long. */
 export const ADMIN_SEASONING_MS = 7 * 24 * 60 * 60 * 1_000;
+
+/** How many appointments back an administrator's chain is followed before it is untraceable. */
+const MAX_LINEAGE = 16;
 
 /** A person who lost a role this recently still needs two administrators to reset. */
 export const DEMOTION_MEMORY_MS = 30 * 24 * 60 * 60 * 1_000;
@@ -331,38 +334,62 @@ export class OrganisationTwoStepService {
   }
 
   /**
-   * Whether the two administrators are two independent people (H1, and the re-review's N1): each
-   * has administered for at least `ADMIN_SEASONING_MS` before the request, and neither got that
-   * role from the other. So an administrator cannot make an accomplice account and have it ask, or
-   * agree, in either order: a fresh account fails the first test, and one they made fails the
-   * second. A role given by Munaxa staff or at set-up counts. Matched on a role's own permissions,
-   * as `lastAdministrator` is; a role that only inherits the grant does not qualify (a refusal,
-   * never a bypass).
+   * Whether the two administrators are two independent people (H1, and the re-reviews' N1).
+   *
+   * - Each has administered for at least `ADMIN_SEASONING_MS` before the request.
+   * - Each one's administration traces back, through who gave whom an administering role, to
+   *   set-up or Munaxa staff (an assignment with no `assignedBy`, or `operator:…`) without passing
+   *   the other one. A chain that loops, or runs into somebody who no longer administers, cannot be
+   *   traced, and does not count.
+   *
+   * So an administrator cannot make an accomplice account, directly or through others, and have it
+   * ask or agree in either order. When this refuses a real pair, Munaxa staff reset the factor
+   * (`operator-cli mfa-reset`). Matched on a role's own permissions, as `lastAdministrator` is; a
+   * role that only inherits the grant does not qualify (a refusal, never a bypass).
    */
   private async independentApprover(
     admin: Administrator,
     pending: PendingRequest,
   ): Promise<boolean> {
     const grant = admin.product.administrationGrant;
-    const [definitions, approver, requester] = await Promise.all([
-      this.security.roles.listRoles(admin.tenantId),
-      this.security.roles.listAssignments(admin.tenantId, admin.userId),
-      this.security.roles.listAssignments(admin.tenantId, pending.by as UserId),
-    ]);
+    const definitions = await this.security.roles.listRoles(admin.tenantId);
     const administering = new Set(
       definitions.filter((role) => role.permissions.includes(grant)).map((role) => role.id),
     );
     const now = Date.now();
-    const seasoned = (held: readonly RoleAssignment[], notFrom: string): boolean =>
-      held.some(
+    const rolesOf = async (userId: string): Promise<readonly RoleAssignment[]> =>
+      (await this.security.roles.listAssignments(admin.tenantId, userId as UserId)).filter(
         (assignment) =>
           administering.has(assignment.roleId) &&
           (assignment.scope ?? '') === '' &&
-          (assignment.expiresAt === undefined || assignment.expiresAt > now) &&
-          assignment.assignedAt <= pending.at - ADMIN_SEASONING_MS &&
-          assignment.assignedBy !== notFrom,
+          (assignment.expiresAt === undefined || assignment.expiresAt > now),
       );
-    return seasoned(approver, pending.by) && seasoned(requester, admin.userId);
+    /** Whether `userId`'s administration reaches a root without `other`, `seen` or a dead end. */
+    const traced = async (
+      userId: string,
+      other: string,
+      seen: ReadonlySet<string>,
+    ): Promise<boolean> => {
+      if (seen.size > MAX_LINEAGE) return false;
+      for (const assignment of await rolesOf(userId)) {
+        const from = assignment.assignedBy as string | undefined;
+        if (from === undefined || from.startsWith('operator:')) return true;
+        if (from === other || seen.has(from)) continue;
+        if (await traced(from, other, new Set([...seen, from]))) return true;
+      }
+      return false;
+    };
+    const independent = async (userId: string, other: string): Promise<boolean> => {
+      const seasoned = (await rolesOf(userId)).some(
+        (assignment) =>
+          assignment.assignedAt <= pending.at - ADMIN_SEASONING_MS &&
+          assignment.assignedBy !== other,
+      );
+      return seasoned && traced(userId, other, new Set([userId]));
+    };
+    return (
+      (await independent(admin.userId, pending.by)) && (await independent(pending.by, admin.userId))
+    );
   }
 
   /**

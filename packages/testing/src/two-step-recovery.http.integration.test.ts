@@ -547,8 +547,15 @@ describe("an administrator resets a member's two-step sign-in", () => {
   it('does not take the approval of an administrator the first one made', async () => {
     const first = await holding('work-org-admin');
     const target = await enrolled('work-org-admin');
+    // Appointed long ago, so only "the first one made it" can refuse it.
     const alias = await person();
-    expect((await roleChange('PUT', alias.id, 'work-org-admin', first.token)).status).toBe(200);
+    await security.roles.assign({
+      tenantId: org.id,
+      userId: alias.id,
+      roleId: 'work-org-admin',
+      assignedAt: 0,
+      assignedBy: first.id,
+    });
     const aliasToken = await tokenFor(alias.email);
 
     expect((await reset(target.id, first.token)).status).toBe(202);
@@ -558,11 +565,53 @@ describe("an administrator resets a member's two-step sign-in", () => {
     expect((await accountRow(target.id))?.mfa_enrolled).toBe(true);
   });
 
+  it('follows appointments back: an account made through another one is not independent either', async () => {
+    const first = await holding('work-org-admin');
+    const target = await enrolled('work-org-admin');
+    const [middle, end] = [await person(), await person()];
+    for (const [who, by] of [
+      [middle, first],
+      [end, middle],
+    ] as const) {
+      await security.roles.assign({
+        tenantId: org.id,
+        userId: who.id,
+        roleId: 'work-org-admin',
+        assignedAt: 0,
+        assignedBy: by.id,
+      });
+    }
+    expect((await reset(target.id, first.token)).status).toBe(202);
+    const approved = await reset(target.id, await tokenFor(end.email));
+    expect(approved.status).toBe(403);
+    expect(await approved.json()).toEqual({ code: 'SECOND_ADMINISTRATOR_REQUIRED' });
+  });
+
+  it('does not count an administrator appointed within the last 7 days', async () => {
+    const first = await holding('work-org-admin');
+    const target = await enrolled('work-org-admin');
+    const fresh = await person();
+    await security.roles.assign({
+      tenantId: org.id,
+      userId: fresh.id,
+      roleId: 'work-org-admin',
+      assignedAt: Date.now(),
+    });
+    expect((await reset(target.id, first.token)).status).toBe(202);
+    expect((await reset(target.id, await tokenFor(fresh.email))).status).toBe(403);
+  });
+
   it('does not let an administrator approve a request made by an account they made', async () => {
     const real = await holding('work-org-admin');
     const target = await enrolled('work-org-admin');
     const alias = await person();
-    expect((await roleChange('PUT', alias.id, 'work-org-admin', real.token)).status).toBe(200);
+    await security.roles.assign({
+      tenantId: org.id,
+      userId: alias.id,
+      roleId: 'work-org-admin',
+      assignedAt: 0,
+      assignedBy: real.id,
+    });
     const aliasToken = await tokenFor(alias.email);
 
     expect((await reset(target.id, aliasToken)).status).toBe(202);
