@@ -29,6 +29,11 @@ id gets the Munaxa Group look. The look decides nothing else.
    `;` separates clients, spaces separate redirect URIs. The middle field is the Identity
    organisation key whose people this client may sign in.
 
+   `IDENTITY_OIDC_CLIENT_SECRETS_EXTRA` takes more `client_id=<secret>` entries and is joined to
+   `IDENTITY_OIDC_CLIENT_SECRETS`. Give each relying party its own secret store entry (for example
+   School's in one, Docs' in another), so adding a client never needs anybody to read, copy or
+   regenerate the others. A client listed in both is refused at startup.
+
 3. Docs, as that tenant's administrator (`PUT /api/v1/admin/identity-provider`):
    issuer `https://<identity host>`, discovery URL
    `https://<identity host>/api/auth/oidc/.well-known/openid-configuration`, client id and secret as

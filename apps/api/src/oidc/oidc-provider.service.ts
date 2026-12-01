@@ -2,6 +2,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import { createHash, createPublicKey, timingSafeEqual } from 'node:crypto';
 
 import {
+  oidcClientSecrets,
   parseOidcClients,
   servesManyOrganisations,
   type IdentityEnvironment,
@@ -163,7 +164,7 @@ export class OidcProviderService {
     // Startup has already refused a configuration with problems (`oidcProviderIssues`).
     this.clients = parseOidcClients(
       environment.IDENTITY_OIDC_CLIENTS,
-      environment.IDENTITY_OIDC_CLIENT_SECRETS,
+      oidcClientSecrets(environment),
     ).clients;
   }
 

@@ -3,7 +3,7 @@ import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 
 import { loadEnvironment } from './environment.js';
-import { parseOidcClients } from './oidc-provider.js';
+import { oidcClientSecrets, parseOidcClients } from './oidc-provider.js';
 
 const EC_KEY = generateKeyPairSync('ec', {
   namedCurve: 'prime256v1',
@@ -93,6 +93,34 @@ describe('Identity as an OIDC provider: configuration', () => {
     const signing = 'a-development-signing-secret-at-least-32-chars';
     expect(() => loadEnvironment(enabled(`docs|acme|${REDIRECT}`, `docs=${signing}`))).toThrowError(
       /must be its own/,
+    );
+  });
+
+  it('joins the extra client secrets, one relying party per secret, and refuses one in both', () => {
+    const school = secret();
+    const docs = secret();
+    const clients = `school-a|acme|${REDIRECT}; docs-acme|acme|${REDIRECT}`;
+    const environment = loadEnvironment({
+      ...enabled(clients, `school-a=${school}`),
+      IDENTITY_OIDC_CLIENT_SECRETS_EXTRA: `docs-acme=${docs}`,
+    });
+    const parsed = parseOidcClients(
+      environment.IDENTITY_OIDC_CLIENTS,
+      oidcClientSecrets(environment),
+    );
+    expect(parsed.problems).toEqual([]);
+    expect(parsed.clients.map((client) => [client.clientId, client.secret])).toEqual([
+      ['school-a', school],
+      ['docs-acme', docs],
+    ]);
+    expect(() =>
+      loadEnvironment({
+        ...enabled(clients, `school-a=${school},docs-acme=${docs}`),
+        IDENTITY_OIDC_CLIENT_SECRETS_EXTRA: `docs-acme=${docs}`,
+      }),
+    ).toThrowError(/docs-acme is listed twice/);
+    expect(() => loadEnvironment(enabled(clients, `school-a=${school}`))).toThrowError(
+      /docs-acme has no secret/,
     );
   });
 

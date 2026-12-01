@@ -14,12 +14,10 @@ import {
   issueChallengeCookie,
   issueCookies,
   ORGANISATION_CHOICE_COOKIE,
-  ORGANISATION_HINT_COOKIE,
   ORGANISATION_KEY_SHAPE,
   clearOrganisationChoiceCookie,
   issueOrganisationChoiceCookie,
   rememberOrganisation,
-  rememberedOrganisation,
 } from './cookies.js';
 import { chooseOrganisationPage, switchOrganisationPage } from '../ui/organisation.page.js';
 import type { LoginResult } from './auth.service.js';
@@ -109,7 +107,6 @@ export class AuthController {
             organisation !== undefined && ORGANISATION_KEY_SHAPE.test(organisation)
               ? organisation
               : undefined,
-          rememberedOrganisation: rememberedOrganisation(cookie(request, ORGANISATION_HINT_COOKIE)),
           product: signInProductOf(product),
           companySignIn: this.auth.companySignInEnabled,
           passwordRecovery: this.auth.passwordRecoveryAvailable,
