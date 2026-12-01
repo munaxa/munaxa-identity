@@ -5,9 +5,8 @@ import { signInPage, signInProductOf } from '../../../apps/api/src/ui/sign-in.pa
 
 /**
  * The sign-in page as a product sends people to it (Work walkthrough M-7): titled for Munaxa Work
- * when Work sent them, and the organisation this browser last signed in to filled in, visible and
- * editable. Neither is trusted for anything: the title is one of a fixed list, and the organisation
- * is only a value in a form field the sign-in checks like any typed one.
+ * when Work sent them, and no organisation box (owner, 1 Dec 2026). The title is one of a fixed list
+ * and trusted for nothing.
  */
 
 const base = { language: 'en', returnTo: '/', organisationRequired: true } as const;
@@ -64,7 +63,7 @@ describe('the product a sign-in is for', () => {
 
   it('asks for no organisation when a product sent the person without one', () => {
     const returnTo = '/api/auth/oidc/authorize?client_id=school-nonprod&state=s';
-    const page = signInPage({ ...base, returnTo, rememberedOrganisation: 'nour-logistics' });
+    const page = signInPage({ ...base, returnTo });
     expect(page).not.toContain('name="organisation"');
     // A product that named one still carries it, hidden.
     expect(signInPage({ ...base, returnTo, organisation: 'school-a' })).toContain(
@@ -81,32 +80,29 @@ describe('the product a sign-in is for', () => {
   });
 });
 
-describe('the remembered organisation', () => {
-  it('fills in a visible, editable field', () => {
-    const page = signInPage({ ...base, rememberedOrganisation: 'nour-logistics' });
-    expect(page).toMatch(
-      /<input id="organisation" name="organisation"[^>]* value="nour-logistics">/,
-    );
-    expect(page).not.toContain('type="hidden" name="organisation"');
+describe('no organisation box (owner, 1 Dec 2026)', () => {
+  it('never shows one: the address finds the account, several organisations are picked after', () => {
+    for (const options of [
+      base,
+      { ...base, product: 'work' as const },
+      { ...base, language: 'ar' as const, product: 'docs' as const },
+      { ...base, organisationRequired: false },
+    ]) {
+      const page = signInPage(options);
+      expect(page).not.toContain('name="organisation"');
+      expect(page).not.toContain('id="organisation"');
+      expect(page).not.toMatch(/Organisation \(optional\)|المؤسسة/);
+    }
   });
 
-  it('gives way to the organisation a product named, which stays hidden', () => {
-    const page = signInPage({
-      ...base,
-      organisation: 'school-a',
-      rememberedOrganisation: 'nour-logistics',
-    });
+  it('carries the organisation a product named, hidden and fixed', () => {
+    const page = signInPage({ ...base, organisation: 'school-a' });
     expect(page).toContain('<input type="hidden" name="organisation" value="school-a">');
     expect(page).toContain('<input type="hidden" name="organisation_fixed" value="1">');
-    expect(page).not.toContain('nour-logistics');
+    expect(page).not.toContain('id="organisation"');
   });
 
-  it('marks only a product-named organisation as fixed, never a typed one', () => {
-    const page = signInPage({ ...base, rememberedOrganisation: 'nour-logistics' });
-    expect(page).not.toContain('organisation_fixed');
-  });
-
-  it('is read only when it has the shape of a key', () => {
+  it('reads a remembered organisation cookie only when it has the shape of a key', () => {
     expect(rememberedOrganisation('nour-logistics')).toBe('nour-logistics');
     for (const value of ['"><script>', '', ' nour', 'a'.repeat(200), undefined, 7]) {
       expect(rememberedOrganisation(value)).toBeUndefined();

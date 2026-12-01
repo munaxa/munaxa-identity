@@ -40,6 +40,13 @@ export const OIDC_PROVIDER_FIELDS = {
   IDENTITY_OIDC_PROVIDER: oneOf(['enabled', 'disabled'] as const, { default: 'disabled' }),
   IDENTITY_OIDC_CLIENTS: string({ default: '', minLength: 0 }),
   IDENTITY_OIDC_CLIENT_SECRETS: string({ secret: true, default: '', minLength: 0 }),
+  /**
+   * More `client_id=<secret>` entries, read exactly as `IDENTITY_OIDC_CLIENT_SECRETS` and joined to
+   * it. So each relying party's secret can live in its own secret store entry: adding a client (Docs
+   * beside School) writes a new entry and never needs anybody to read, copy or regenerate the
+   * existing ones. A client listed in both is refused at startup, like one listed twice.
+   */
+  IDENTITY_OIDC_CLIENT_SECRETS_EXTRA: string({ secret: true, default: '', minLength: 0 }),
   /** How long an authorization code may wait to be redeemed. One minute; codes are single use. */
   IDENTITY_OIDC_CODE_TTL: duration({ default: 60 * 1_000 }),
   /** The id token's lifetime. It is redeemed at once by the product, never kept. */
@@ -89,6 +96,16 @@ export const inviteClientIds = (value: string): string[] =>
     .split(',')
     .map((entry) => entry.trim())
     .filter((entry) => entry !== '');
+
+/** Every client secret this deployment holds: the main list and the extra one, joined. */
+export const oidcClientSecrets = (view: {
+  readonly IDENTITY_OIDC_CLIENT_SECRETS: string;
+  readonly IDENTITY_OIDC_CLIENT_SECRETS_EXTRA?: string | undefined;
+}): string =>
+  [view.IDENTITY_OIDC_CLIENT_SECRETS, view.IDENTITY_OIDC_CLIENT_SECRETS_EXTRA ?? '']
+    .map((value) => value.trim())
+    .filter((value) => value !== '')
+    .join(',');
 
 export interface OidcClient {
   readonly clientId: string;
@@ -199,6 +216,7 @@ interface OidcView {
   readonly IDENTITY_OIDC_PROVIDER: 'enabled' | 'disabled';
   readonly IDENTITY_OIDC_CLIENTS: string;
   readonly IDENTITY_OIDC_CLIENT_SECRETS: string;
+  readonly IDENTITY_OIDC_CLIENT_SECRETS_EXTRA?: string | undefined;
   readonly IDENTITY_OIDC_CODE_TTL: number;
   readonly IDENTITY_OIDC_ID_TOKEN_TTL: number;
   readonly IDENTITY_OIDC_ACCOUNT_INVITES: 'enabled' | 'disabled';
@@ -252,7 +270,7 @@ export const oidcProviderIssues = (resolved: OidcView): { key: string; problem: 
 
   const { clients, problems } = parseOidcClients(
     resolved.IDENTITY_OIDC_CLIENTS,
-    resolved.IDENTITY_OIDC_CLIENT_SECRETS,
+    oidcClientSecrets(resolved),
   );
   for (const problem of problems) {
     const [key = 'IDENTITY_OIDC_CLIENTS', ...rest] = problem.split(': ');
