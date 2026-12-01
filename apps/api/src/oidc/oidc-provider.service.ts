@@ -114,7 +114,7 @@ export type AuthorizeOutcome =
 
 export type TokenOutcome =
   | { readonly ok: true; readonly body: Readonly<Record<string, unknown>> }
-  | { readonly ok: false; readonly status: 400 | 401; readonly error: string };
+  | { readonly ok: false; readonly status: 400 | 401 | 503; readonly error: string };
 
 interface CodeRecord {
   readonly v: 1;
