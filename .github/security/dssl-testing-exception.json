@@ -9,10 +9,7 @@
     ".github/workflows/publish-images-ecr.yml",
     ".github/workflows/publish-images-testing.yml"
   ],
-  "images": [
-    "identity-runtime",
-    "identity-migrate"
-  ],
+  "images": ["identity-runtime", "identity-migrate"],
   "findings": [
     {
       "vulnerability": "CVE-2026-107493",
