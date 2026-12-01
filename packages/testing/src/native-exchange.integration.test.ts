@@ -278,13 +278,14 @@ describe('a native app’s sign-in, exchanged by its product (ADR-0013)', () => 
     const wrong = await exchange(tokens.access_token, { secret: DOCS_SECRET });
     expect(wrong.status).toBe(401);
     expect(wrong.body).toEqual({ error: 'invalid_client' });
-    for (const extra of [
+    const malformed: Record<string, string>[] = [
       { subject_token_type: 'urn:ietf:params:oauth:token-type:refresh_token' },
       { requested_token_type: ACCESS },
       { nonce: 'short' },
       { audience: 'munaxa-work' },
       { actor_token: tokens.access_token },
-    ]) {
+    ];
+    for (const extra of malformed) {
       expect((await exchange(tokens.access_token, { extra })).body).toEqual({
         error: 'invalid_request',
       });
