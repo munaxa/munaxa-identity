@@ -406,6 +406,37 @@ describe('the browser leg', () => {
   });
 });
 
+describe('company sign-in from the address typed in an app (ADR-0014)', () => {
+  it('goes back to the client when the company does not use Microsoft or Google with Munaxa', async () => {
+    const response = await authorize(
+      authorizeUrl({ sign_in: 'company', login_hint: 'person@no-company.example.test' }),
+    );
+    expect(response.status).toBe(303);
+    const back = new URL(response.headers.get('location')!);
+    expect(back.href.split('?')[0]).toBe(REDIRECT);
+    expect(back.searchParams.get('error')).toBe('access_denied');
+    expect(back.searchParams.get('error_description')).toBe('company_sign_in_not_offered');
+  });
+
+  it('needs the address, and never goes round the loop twice', async () => {
+    const missing = await authorize(authorizeUrl({ sign_in: 'company' }));
+    expect(new URL(missing.headers.get('location')!).searchParams.get('error')).toBe(
+      'invalid_request',
+    );
+    const looped = await authorize(
+      authorizeUrl({ sign_in: 'company', login_hint: 'person@example.test', sso_returned: '1' }),
+    );
+    expect(new URL(looped.headers.get('location')!).searchParams.get('error_description')).toBe(
+      'company_sign_in_failed',
+    );
+  });
+
+  it('without company sign-in, still opens Identity’s own sign-in page', async () => {
+    const response = await authorize(authorizeUrl({ login_hint: 'person@example.test' }));
+    expect(response.headers.get('location')).toMatch(/^\/api\/auth\/login\?/);
+  });
+});
+
 describe('the token leg', () => {
   it('exchanges a code for an id token the client can verify against the published key', async () => {
     const someone = await person();

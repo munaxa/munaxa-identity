@@ -34,7 +34,10 @@ company's Microsoft or Google page with that address (`SsoService.start`, the sa
 and limits as the web page), and back to authorize afterwards. A company that does not use
 Microsoft or Google sign-in with Munaxa goes back to the app with
 `error=access_denied&error_description=company_sign_in_not_offered`. Coming back still not signed
-in (`sso_returned=1`) ends at the app too, never in a loop.
+in (`sso_returned=1`) ends at the app too, never in a loop. The web authorize
+(`GET /api/auth/oidc/authorize`) takes the same two parameters with the same answers, for an app
+whose product signs it in through its own server (School's teacher and driver apps, which pass
+the typed address through School's `/auth/identity/start`).
 
 **4. Forgotten password on the app's screens.** `POST /api/auth/native/password-reset` emails an
 eight-digit code instead of a link (`PasswordRecovery.request` with `delivery: code`): the same
