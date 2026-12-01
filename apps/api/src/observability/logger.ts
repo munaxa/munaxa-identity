@@ -22,6 +22,11 @@ export const REDACTED_PATHS = [
   'res.headers["set-cookie"]',
   'req.body.password',
   'req.body.identifier',
+  // The native sign-in form's steps (ADR-0012): never in a log, though nothing logs bodies today.
+  'req.body.code',
+  'req.body.recovery_code',
+  'req.body.challenge',
+  'req.body.choice',
   'password',
   'accessToken',
   'refreshToken',

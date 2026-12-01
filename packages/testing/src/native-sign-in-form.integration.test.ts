@@ -252,6 +252,33 @@ describe('the native apps’ own sign-in form (ADR-0012)', () => {
     ).toEqual({ error: 'invalid_request' });
   });
 
+  it('takes JSON only, so no web page can post a password through a visitor’s browser', async () => {
+    const who = await person();
+    const form = new URLSearchParams({
+      client_id: CLIENT,
+      identifier: who.email,
+      password: PASSWORD,
+      organization: org.key,
+    });
+    const simple = await fetch(`${base}/api/auth/native/password`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded', 'user-agent': UA },
+      body: form.toString(),
+    });
+    expect(simple.status).toBe(415);
+    expect(await simple.json()).toEqual({ error: 'invalid_request' });
+    const crossSite = await fetch(`${base}/api/auth/native/password`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'user-agent': UA,
+        'sec-fetch-site': 'cross-site',
+      },
+      body: JSON.stringify(Object.fromEntries(form)),
+    });
+    expect(crossSite.status).toBe(415);
+  });
+
   it('asks for the two-step code on the app’s screen, and signs in only with the right one', async () => {
     const who = await enrolled();
     const first = await post('password', {

@@ -23,6 +23,8 @@ import {
   identifierSubject,
   isLogin,
   isMfa,
+  isRefusedNativeForm,
+  typedOrganisation,
   type AuthEdgeDecision,
 } from './auth-edge-limits.js';
 import type { SecurityStack } from '../platform/security.js';
@@ -160,6 +162,21 @@ export class EdgeMiddleware implements NestMiddleware {
       return;
     }
 
+    if (
+      isRefusedNativeForm(
+        request.method,
+        route,
+        headerOf(request, 'content-type'),
+        headerOf(request, 'sec-fetch-site'),
+      )
+    ) {
+      response
+        .status(415)
+        .setHeader('cache-control', 'no-store')
+        .json({ error: 'invalid_request' });
+      return;
+    }
+
     const decision = await this.authLimit(request, route);
     if (decision.kind === 'limited') {
       this.record('security.ratelimit.exceeded', {
@@ -204,8 +221,7 @@ export class EdgeMiddleware implements NestMiddleware {
     const body = request.body as Record<string, unknown> | undefined;
     // The organisation the sign-in resolves to, as `AuthService` resolves it: a missing or blank
     // field means the default, so naming the default explicitly is not a second budget.
-    // The native form spells it `organization` (OAuth's spelling): the same budget either way.
-    const typed = body?.organisation ?? body?.organization;
+    const typed = typedOrganisation(route, body);
     const organisation =
       typeof typed === 'string' && typed.trim() !== ''
         ? typed

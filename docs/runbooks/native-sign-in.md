@@ -105,8 +105,10 @@ For an app that shows its own sign-in screen. JSON bodies, no cookie, `cache-con
    `{ client_id, challenge, recovery_code }`: tokens; `400 invalid_code`, `400 expired`,
    `429 locked`.
 
-A challenge or choice is usable only by the client that received it, and only from the same
-`user-agent` (as on the web). Refresh and revoke are unchanged.
+Send `content-type: application/json`; anything else is `415 invalid_request`. A challenge or
+choice is finished only by the client that received it and with the same `user-agent` (as on the
+web). That keeps apps and devices apart; it is not secret, so the real protection is that each
+step is single use, short lived and inside the attempt budgets. Refresh and revoke are unchanged.
 
 ## What the app must do
 

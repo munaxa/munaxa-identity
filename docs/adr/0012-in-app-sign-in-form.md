@@ -38,7 +38,13 @@ They are a second door onto **the same** sign-in, not a second sign-in:
   (cache, same lifetime), and finished only by that client on these routes.
 - The device's session is bound to the client, as after the browser flow (S2-10), and is the
   person's own session: listed, ended by "sign out everywhere", a password change or disablement.
-- No cookie is read or set, so the routes are outside the origin check like `/native/token`.
+- No cookie is read or set, so the routes are outside the origin check like `/native/token`. In
+  its place they take `application/json` only and refuse `Sec-Fetch-Site: cross-site`, so no web
+  page can make its visitors' browsers post passwords or codes to them (a simple form POST needs no
+  preflight; a JSON one does). Anything else is `415 invalid_request` before any limit is counted.
+- Each sign-in route's per-identifier limit counts the organisation field that route reads
+  (`organization` here, `organisation` on the web form), so the other spelling cannot open a fresh
+  budget.
 
 What stays in the browser: **setting up** two-step (a QR code; `two_step_setup_required`), a
 required password change (`password_change_required`), password recovery, and company sign-in with
@@ -51,5 +57,10 @@ those.
   it anywhere but Identity over TLS; the app's own review checks this.
 - A phishing app could imitate the form; it always could imitate a browser page too. The real app
   is identified by its signing key (App Links) and store listing, not by where the form is drawn.
+- Every client in `IDENTITY_NATIVE_CLIENTS` can use the form; there is no per-client switch. The
+  list holds only Munaxa's own apps, and `IDENTITY_NATIVE_SIGN_IN` turns both doors off together.
+- Binding a step to its client and `user-agent` keeps two apps' or devices' steps apart; it is not
+  proof of who holds the step, because `client_id` is public. What stops a stolen step is that it
+  is single use, short lived and inside the attempt budgets.
 - A person signed in on the web is not signed in to the app automatically (no shared browser
   state). That is accepted for an app that keeps its own session for weeks.

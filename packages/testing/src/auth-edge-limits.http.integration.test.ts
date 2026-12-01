@@ -760,6 +760,36 @@ describe('route identity', () => {
     expect(edge.isLogin('POST', '/api/auth/native/password')).toBe(true);
     expect(edge.isMfa('POST', '/api/auth/native/two-step')).toBe(true);
     expect(edge.isSso('POST', '/api/auth/native/organization')).toBe(true);
+    // Each route's limit counts the organisation field that route reads, never the other spelling.
+    expect(
+      edge.typedOrganisation('/api/auth/native/password', { organisation: 'x' }),
+    ).toBeUndefined();
+    expect(edge.typedOrganisation('/api/auth/native/password', { organization: 'acme' })).toBe(
+      'acme',
+    );
+    expect(edge.typedOrganisation('/api/auth/login', { organization: 'x' })).toBeUndefined();
+    expect(edge.typedOrganisation('/api/auth/login', { organisation: 'acme' })).toBe('acme');
+    // The native form takes JSON only, and never a request a browser marks cross-site.
+    const json = 'application/json; charset=utf-8';
+    expect(edge.isRefusedNativeForm('POST', '/api/auth/native/password', json, undefined)).toBe(
+      false,
+    );
+    expect(edge.isRefusedNativeForm('POST', '/api/auth/native/two-step', json, 'none')).toBe(false);
+    for (const route of ['password', 'organization', 'two-step']) {
+      const path = `/api/auth/native/${route}`;
+      expect(
+        edge.isRefusedNativeForm('POST', path, 'application/x-www-form-urlencoded', undefined),
+      ).toBe(true);
+      expect(edge.isRefusedNativeForm('POST', path, 'text/plain', undefined)).toBe(true);
+      expect(edge.isRefusedNativeForm('POST', path, undefined, undefined)).toBe(true);
+      expect(edge.isRefusedNativeForm('POST', path, json, 'cross-site')).toBe(true);
+    }
+    expect(edge.isRefusedNativeForm('POST', '/api/auth/login', 'text/plain', 'cross-site')).toBe(
+      false,
+    );
+    expect(
+      edge.isRefusedNativeForm('POST', '/api/auth/native/token', 'text/plain', undefined),
+    ).toBe(false);
     expect(edge.isPasswordReset('POST', '/api/auth/password/change')).toBe(false);
     expect(edge.isMfa('GET', '/api/auth/mfa')).toBe(false);
     expect(edge.isMfa('DELETE', '/api/auth/mfa')).toBe(true);
