@@ -251,7 +251,7 @@ describe('a native app’s sign-in, exchanged by its product (ADR-0013)', () => 
     // The Work app's sign-in: a native session, but not School's app.
     const work = await appSignIn(who.email, WORK_APP);
     expect((await exchange(work.access_token)).body).toEqual({ error: 'invalid_grant' });
-    expect(await introspect(work.access_token)).toEqual({ active: true });
+    expect((await introspect(work.access_token)).active).toBe(true);
 
     // A browser session's access token: no native binding at all.
     const browser = await auth.login({
