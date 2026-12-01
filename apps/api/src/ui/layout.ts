@@ -31,6 +31,7 @@ import { createHash } from 'node:crypto';
 import { LOCKUPS } from './lockups.js';
 import { PRODUCT_NAMES, type Product } from './product.js';
 import { PRODUCT_LOOK_DARK, PRODUCT_LOOK_LIGHT } from './product-look.generated.js';
+import { SHIELD_MARK_MASK } from './shield.js';
 
 export type Language = 'en' | 'ar';
 
@@ -144,6 +145,29 @@ const STYLES = `
   .qr { display: block; margin: .5rem auto; max-width: 100%; height: auto; border: 1px solid var(--input); border-radius: .5rem; }
   .actions { display: flex; flex-direction: column; gap: .5rem; }
   .audited { margin: 0 0 1.25rem; text-align: center; font-size: .75rem; color: var(--muted-foreground); }
+  .shield { position: relative; width: 64px; height: 72px; margin: 0 auto .75rem; }
+  .shield svg { display: block; }
+  .shield path { fill: var(--primary); }
+  .shield path.halo { fill: var(--primary); opacity: .18; }
+  .shield i { position: absolute; left: 50%; top: 47%; width: 30px; height: 20px; transform: translate(-50%, -50%);
+              background: var(--primary-foreground);
+              -webkit-mask: url(${SHIELD_MARK_MASK}) center / contain no-repeat;
+              mask: url(${SHIELD_MARK_MASK}) center / contain no-repeat; }
+  header.centred { align-items: center; text-align: center; }
+  .otp-field { container-type: inline-size; }
+  .otp { --gap: .5rem; --cell: min(3rem, calc((100cqw - 5 * var(--gap)) / 6)); position: relative; direction: ltr;
+         width: calc(6 * var(--cell) + 5 * var(--gap)); height: 3.25rem; margin-inline: auto; overflow: clip; }
+  .otp .cells { position: absolute; inset: 0; display: flex; gap: var(--gap); pointer-events: none; }
+  .otp .cells span { flex: 0 0 var(--cell); border: 1px solid var(--input); border-radius: .5rem;
+                     background: var(--card); box-shadow: 0 1px 2px 0 rgb(16 24 40 / .05); }
+  .otp:focus-within .cells span { border-color: var(--ring); box-shadow: 0 0 0 1px var(--ring); }
+  .otp input { position: absolute; top: 0; left: 0; width: calc(100% + var(--cell) + var(--gap)); height: 100%;
+               padding: 0 0 0 calc((var(--cell) - 1ch) / 2); border: 0; border-radius: 0; background: transparent;
+               box-shadow: none; outline: none; color: var(--foreground);
+               font: 600 1.375rem/1 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+               letter-spacing: calc(var(--cell) + var(--gap) - 1ch); }
+  details.alt summary { cursor: pointer; font-size: .875rem; color: var(--link); text-align: center; }
+  details.alt[open] summary { margin-bottom: .75rem; }
   @media (max-width: 420px) { main { padding: 1rem; } .card { padding: 1.5rem; } }
 `;
 

@@ -24,6 +24,7 @@ import {
 } from '../auth/cookies.js';
 import { AuthService } from '../auth/auth.service.js';
 import { LOGGER } from '../tokens.js';
+import { productOf } from '../ui/product.js';
 import { mfaPage, type MfaPageOptions, type MfaPageState } from '../ui/mfa.page.js';
 import {
   MfaFlowService,
@@ -67,11 +68,13 @@ export class MfaController {
     @Query('lang') language: string | undefined,
     @Query('returnTo') returnTo: string | undefined,
     @Query('error') error: string | undefined,
+    @Query('product') product: string | undefined,
     @Res() response: Response,
   ): void {
     this.page(response, 200, {
       language: language === 'ar' ? 'ar' : 'en',
       returnTo: safeReturnTo(returnTo),
+      product: productOf(product),
       state: { kind: 'verify' },
       error: pageError(error),
     });
@@ -83,11 +86,13 @@ export class MfaController {
     @Query('returnTo') returnTo: string | undefined,
     @Query('error') error: string | undefined,
     @Query('reason') reason: string | undefined,
+    @Query('product') product: string | undefined,
     @Res() response: Response,
   ): void {
     this.page(response, 200, {
       language: language === 'ar' ? 'ar' : 'en',
       returnTo: safeReturnTo(returnTo),
+      product: productOf(product),
       state: { kind: 'enroll-start' },
       error: pageError(error),
       reason: reason === 'required' ? 'required' : undefined,
@@ -119,7 +124,7 @@ export class MfaController {
             // The sign-in page carries the explanation; the factor page has nothing left to ask.
             response.redirect(
               303,
-              `/api/auth/login?lang=${lang(body)}&error=too-large&returnTo=${encodeURIComponent(form)}`,
+              `/api/auth/login?lang=${lang(body)}${productParam(body)}&error=too-large&returnTo=${encodeURIComponent(form)}`,
             );
             return;
           }
@@ -127,7 +132,7 @@ export class MfaController {
         if (form !== undefined) {
           response.redirect(
             303,
-            `/api/auth/mfa?lang=${lang(body)}&error=${pageCode(outcome.refusal)}&returnTo=${encodeURIComponent(form)}`,
+            `/api/auth/mfa?lang=${lang(body)}${productParam(body)}&error=${pageCode(outcome.refusal)}&returnTo=${encodeURIComponent(form)}`,
           );
           return;
         }
@@ -195,6 +200,7 @@ export class MfaController {
       if (form !== undefined) {
         this.page(response, 200, {
           language: lang(body),
+          product: productOf(body.product),
           returnTo: form,
           state: { kind: 'enroll-confirm', secret: outcome.value.secret, uri: outcome.value.uri },
         });
@@ -234,9 +240,10 @@ export class MfaController {
         const next =
           signIn !== undefined || actor.value.via === 'session'
             ? form
-            : `/api/auth/login?lang=${lang(body)}&returnTo=${encodeURIComponent(form)}`;
+            : `/api/auth/login?lang=${lang(body)}${productParam(body)}&returnTo=${encodeURIComponent(form)}`;
         this.page(response, 200, {
           language: lang(body),
+          product: productOf(body.product),
           returnTo: form,
           state: { kind: 'recovery-codes', codes: recoveryCodes, next },
         });
@@ -303,7 +310,7 @@ export class MfaController {
     if (form !== undefined) {
       response.redirect(
         303,
-        `/api/auth/mfa/enroll?lang=${lang(body)}&error=${pageCode(refusal)}&returnTo=${encodeURIComponent(form)}`,
+        `/api/auth/mfa/enroll?lang=${lang(body)}${productParam(body)}&error=${pageCode(refusal)}&returnTo=${encodeURIComponent(form)}`,
       );
       return;
     }
@@ -381,6 +388,12 @@ const pageError = (value: string | undefined): MfaPageOptions['error'] =>
     : undefined;
 
 const lang = (body: Record<string, unknown>): 'en' | 'ar' => (body.lang === 'ar' ? 'ar' : 'en');
+
+/** `&product=work` when the form named a known product, so the next page keeps its colours. */
+const productParam = (body: Record<string, unknown>): string => {
+  const product = productOf(body.product);
+  return product === undefined ? '' : `&product=${product}`;
+};
 
 const optional = (value: unknown): string | undefined =>
   typeof value === 'string' && value.trim() !== '' ? value : undefined;
