@@ -15,6 +15,7 @@
  * They are drawn in the shared Identity frame (`layout.ts`), the same card as the sign-in page.
  */
 
+import { SIGNED_IN_PATH } from './signed-in.page.js';
 import { type Language, alert, escapeHtml as escape, field, frame } from './layout.js';
 
 export type { Language };
@@ -220,7 +221,7 @@ export const donePage = (
   carry: { readonly organisation?: string; readonly product?: 'work' | undefined } = {},
 ): string => {
   const copy: Copy = COPY[language];
-  const signIn = `/api/auth/login?lang=${language}${
+  const signIn = `/api/auth/login?lang=${language}&amp;returnTo=${encodeURIComponent(SIGNED_IN_PATH)}${
     carry.organisation === undefined
       ? ''
       : `&amp;organisation=${encodeURIComponent(carry.organisation)}`
@@ -276,7 +277,9 @@ export const joinedPage = (options: {
   readonly product?: 'work' | undefined;
 }): string => {
   const copy: Copy = COPY[options.language];
-  const signIn = `/api/auth/login?lang=${options.language}&amp;organisation=${encodeURIComponent(
+  const signIn = `/api/auth/login?lang=${options.language}&amp;returnTo=${encodeURIComponent(
+    SIGNED_IN_PATH,
+  )}&amp;organisation=${encodeURIComponent(
     options.organisation,
   )}${options.product === undefined ? '' : `&amp;product=${options.product}`}`;
   return shell(

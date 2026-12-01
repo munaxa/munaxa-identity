@@ -24,6 +24,7 @@ import {
 import { chooseOrganisationPage, switchOrganisationPage } from '../ui/organisation.page.js';
 import type { LoginResult } from './auth.service.js';
 import { withPageCsp } from '../ui/layout.js';
+import { signedInPage } from '../ui/signed-in.page.js';
 
 /**
  * The authentication API.
@@ -267,6 +268,16 @@ export class AuthController {
     });
     clearOrganisationChoiceCookie(response);
     this.finishSignIn(request, response, body, result, organisation);
+  }
+
+  /** Where a sign-in no product asked for lands (Testing B-1), instead of "Cannot GET /". */
+  @Get('signed-in')
+  public signedIn(@Query('lang') language: string | undefined, @Res() response: Response): void {
+    response.setHeader('cache-control', 'no-store');
+    withPageCsp(response)
+      .status(200)
+      .type('html')
+      .send(signedInPage(language === 'ar' ? 'ar' : 'en'));
   }
 
   /** Which organisations the signed-in person belongs to: a page, or JSON for a product's menu. */
