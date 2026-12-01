@@ -37,9 +37,9 @@ export interface SignInPageOptions {
     | 'choice'
     | undefined;
   /**
-   * Whether the page shows the organisation box: no default organisation on this deployment. It is
-   * optional (ADR-0010): left empty, the address finds its own account and the person picks one of
-   * their organisations after the password.
+   * Whether this deployment has no default organisation, so a product-named organisation is carried
+   * (hidden). The page never shows an organisation box (owner, 1 Dec 2026): the address finds its own
+   * account and a person who belongs to several picks one after the password (ADR-0010).
    */
   readonly organisationRequired: boolean;
   /**
@@ -47,13 +47,6 @@ export interface SignInPageOptions {
    * (Identity as an OIDC provider, ADR-0008). Only ever a validated organisation key shape.
    */
   readonly organisation?: string | undefined;
-  /**
-   * The organisation this browser last signed in to (`__Host-mx_org`, Work walkthrough M-7). Unlike
-   * `organisation` it is shown, filled in and editable: it is a convenience, the person may belong
-   * somewhere else now, and the sign-in checks whatever is submitted exactly as it would a typed
-   * value.
-   */
-  readonly rememberedOrganisation?: string | undefined;
   /**
    * The product that sent the person here (`?product=work`), so the page says "Munaxa Work" rather
    * than a name staff do not recognise, in that product's colours. Only names in `product.ts`;
@@ -92,7 +85,6 @@ const COPY = {
     lead: 'Use your Munaxa account to continue. Only Munaxa Identity sees your password.',
     identifier: 'Email address',
     password: 'Password',
-    organisation: 'Organisation (optional)',
     submit: 'Sign in',
     choice: 'That took too long. Sign in again.',
     invalid: 'Those details were not accepted. Check them and try again.',
@@ -118,7 +110,6 @@ const COPY = {
     lead: 'استخدم حساب Munaxa للمتابعة. لا يرى كلمة المرور إلا Munaxa Identity.',
     identifier: 'البريد الإلكتروني',
     password: 'كلمة المرور',
-    organisation: 'المؤسسة (اختياري)',
     submit: 'تسجيل الدخول',
     choice: 'استغرق ذلك وقتًا طويلًا. سجّل الدخول مجددًا.',
     invalid: 'لم تُقبل هذه البيانات. تحقّق منها وحاول مرة أخرى.',
@@ -165,35 +156,19 @@ const messageFor = (error: SignInPageOptions['error'], copy: Copy): string | und
   }
 };
 
-/** A product's OIDC request on this service, which every page of its sign-in carries back. */
-const isProductRequest = (returnTo: string): boolean =>
-  returnTo.startsWith('/api/auth/oidc/authorize?');
-
-const organisationField = (options: SignInPageOptions, copy: Copy): string => {
-  if (!options.organisationRequired) return '';
-  if (options.organisation === undefined && isProductRequest(options.returnTo)) {
-    // A product that serves many organisations sent the person without naming one (School with
-    // no school code): their address finds their account, and they choose after the password if
-    // they belong to several. An empty "organisation" box here would only ask a question they
-    // cannot answer.
+const organisationField = (options: SignInPageOptions): string => {
+  if (!options.organisationRequired || options.organisation === undefined) {
+    // No box to fill in (owner, 1 Dec 2026: "Work and Docs ask for organisation"). The address
+    // finds its own account (`identity_sign_in_home`) and a person who belongs to several
+    // organisations picks one after the password (ADR-0010), so the box only ever asked a question
+    // the account already answers.
     return '';
   }
-  if (options.organisation !== undefined) {
-    // A product sent the person here for its own organisation (the school code they already
-    // typed there): do not ask again (walkthrough L-3). Identity still checks it.
-    // `organisation_fixed` lets a failed attempt come back to this same page, organisation still
-    // hidden, instead of an empty box the person fills with another organisation (Testing B-3).
-    return `<input type="hidden" name="organisation" value="${escape(options.organisation)}"><input type="hidden" name="organisation_fixed" value="1">`;
-  }
-  const remembered = options.rememberedOrganisation;
-  return field(
-    'organisation',
-    copy.organisation,
-    `<input id="organisation" name="organisation" autocomplete="organization" spellcheck="false"${
-      remembered === undefined ? '' : ` value="${escape(remembered)}"`
-    }>`,
-    false,
-  );
+  // A product sent the person here for its own organisation (the school code they already typed
+  // there): do not ask again (walkthrough L-3). Identity still checks it. `organisation_fixed` lets
+  // a failed attempt come back to this same page, organisation still hidden, instead of an empty
+  // box the person fills with another organisation (Testing B-3).
+  return `<input type="hidden" name="organisation" value="${escape(options.organisation)}"><input type="hidden" name="organisation_fixed" value="1">`;
 };
 
 export const signInPage = (options: SignInPageOptions): string => {
@@ -242,7 +217,7 @@ export const signInPage = (options: SignInPageOptions): string => {
       '<input id="password" name="password" type="password" autocomplete="current-password" required>',
       true,
     )}
-    ${organisationField(options, copy)}
+    ${organisationField(options)}
     <button type="submit">${escape(copy.submit)}</button>
     </form>${
       options.passwordRecovery === true

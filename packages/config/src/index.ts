@@ -17,6 +17,7 @@ export { MAX_SSO_FLOW_TTL } from './sso.js';
 export {
   ANY_ORGANISATION,
   inviteClientIds,
+  oidcClientSecrets,
   parseOidcClients,
   servesManyOrganisations,
   type OidcClient,
