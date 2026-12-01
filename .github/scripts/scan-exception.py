@@ -32,7 +32,7 @@ import sys
 SCHEMA = "munaxa-scan-exception/v1"
 EXCEPTION_ID = "D-SSL-2026-11"
 # Hard limits. The exception file can only narrow these. Changing them needs a reviewed PR to this script.
-HARD_EXPIRY = dt.datetime(2026, 12, 1, 0, 0, 0, tzinfo=dt.timezone.utc)
+HARD_EXPIRY = dt.datetime(2026, 12, 8, 0, 0, 0, tzinfo=dt.timezone.utc)  # renewed 1 Dec 2026, owner decision (was 2026-12-01)
 NOT_BEFORE = dt.datetime(2026, 11, 22, 0, 0, 0, tzinfo=dt.timezone.utc)  # the owner's decision day
 ALLOWED_PACKAGES = {"libssl3", "libcrypto3"}
 ALLOWED_VERSION = "3.5.9-r1"

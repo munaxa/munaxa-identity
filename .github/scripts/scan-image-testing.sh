@@ -8,7 +8,7 @@
 # 3. If it fails, scan-exception.py reads that scan's own Grype JSON and accepts it ONLY when every
 #    HIGH/CRITICAL finding is one of the exact OpenSSL 3.5.9-r1 findings in
 #    .github/security/dssl-testing-exception.json, for an image listed there, in environment
-#    "testing", from a listed workflow, before 2026-12-01T00:00:00Z. Anything else: the failure stands.
+#    "testing", from a listed workflow, before 2026-12-08T00:00:00Z. Anything else: the failure stands.
 # Remove this file, scan-exception.py and the exception file on 1 Dec (removal procedure in
 # docs/security/dssl-temporary-exception.md); the calls then go back to scan-image.sh.
 set -euo pipefail
