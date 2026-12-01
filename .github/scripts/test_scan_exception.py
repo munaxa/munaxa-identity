@@ -40,7 +40,7 @@ WORKFLOW = REAL["workflows"][0]
 WORKFLOW_REF = f"munaxa/repo/{WORKFLOW}@refs/heads/main"
 
 
-def match(cve, pkg="libssl3", ver="3.5.9-r1", typ="apk", sev="High"):
+def match(cve, pkg="libssl3", ver="3.5.9-r2", typ="apk", sev="High"):
     return {"vulnerability": {"id": cve, "severity": sev}, "artifact": {"name": pkg, "version": ver, "type": typ}}
 
 
@@ -81,7 +81,7 @@ class RealExceptionFile(Base):
         exc, expires, allowed, _ = EXC.load_exception(REAL_EXCEPTION)
         self.assertEqual(f"{expires:%Y-%m-%dT%H:%M:%SZ}", "2026-12-08T00:00:00Z")
         self.assertEqual(exc["environment"], "testing")
-        self.assertEqual(allowed, {(c, p, "3.5.9-r1", "apk") for c in CVES for p in ("libssl3", "libcrypto3")})
+        self.assertEqual(allowed, {(c, p, "3.5.9-r2", "apk") for c in CVES for p in ("libssl3", "libcrypto3")})
         for i in exc["images"]:
             self.assertNotIn("antivirus", i)  # the Ubuntu ClamAV image is not in the exception
         for w in exc["workflows"]:
@@ -92,7 +92,7 @@ class Accepts(Base):
     def test_exact_findings_before_expiry_are_accepted(self):
         r = self.run_eval()
         self.assertEqual(r["decision"], "accepted-temporary-testing-only")
-        self.assertEqual(len(r["accepted_findings"]), 10)
+        self.assertEqual(len(r["accepted_findings"]), 6)
         self.assertEqual(r["expires_utc"], "2026-12-08T00:00:00Z")
 
     def test_every_listed_image_is_accepted(self):
@@ -121,10 +121,14 @@ class Refuses(Base):
         self.refused("NOT covered")
 
     def test_unrelated_package(self):
-        self.refused("NOT covered", rep=report(extra=[match("CVE-2026-124709", "zlib", "1.4-r0")]))
+        self.refused("NOT covered", rep=report(extra=[match("CVE-2026-107494", "zlib", "1.4-r0")]))
 
     def test_unrelated_package_version(self):
-        self.refused("NOT covered", rep=report(extra=[match("CVE-2026-124709", "libssl3", "3.5.9-r2")]))
+        self.refused("NOT covered", rep=report(extra=[match("CVE-2026-107494", "libssl3", "3.5.9-r1")]))
+
+    def test_cves_fixed_in_r2_are_no_longer_accepted(self):
+        for cve in ("CVE-2026-107493", "CVE-2026-124709"):
+            self.refused("NOT covered", rep=report(extra=[match(cve, "libssl3", "3.5.9-r2")]))
 
     def test_unrelated_critical(self):
         self.refused("NOT covered", rep=report(extra=[match("CVE-2026-5", "node", "22.0.0", "binary", "Critical")]))
@@ -183,11 +187,11 @@ class Refuses(Base):
             self.write_exc(bad)
             self.refused(needle)
         bad = copy.deepcopy(REAL)
-        bad["findings"].append({"vulnerability": "CVE-2026-99999", "package": "libssl3", "version": "3.5.9-r1", "type": "apk"})
+        bad["findings"].append({"vulnerability": "CVE-2026-99999", "package": "libssl3", "version": "3.5.9-r2", "type": "apk"})
         self.write_exc(bad)
         self.refused("not one of the owner-accepted")
         bad = copy.deepcopy(REAL)
-        bad["findings"].append({"vulnerability": CVES[0], "package": "zlib", "version": "3.5.9-r1", "type": "apk"})
+        bad["findings"].append({"vulnerability": CVES[0], "package": "zlib", "version": "3.5.9-r2", "type": "apk"})
         self.write_exc(bad)
         self.refused("outside the OpenSSL")
         bad = copy.deepcopy(REAL)

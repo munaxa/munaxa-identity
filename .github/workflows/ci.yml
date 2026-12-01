@@ -249,7 +249,7 @@ jobs:
       # The permanent gate is unchanged and runs first (verify-permanent-gate.py proves it). Only when
       # it fails does scan-image-testing.sh check the TEMPORARY Testing-only D-SSL exception (owner
       # decision 22 Nov 2026, expires 2026-12-08T00:00:00Z): every HIGH/CRITICAL finding must be one of
-      # the listed OpenSSL 3.5.9-r1 findings, or the job fails. docs/security/dssl-temporary-exception.md
+      # the listed OpenSSL 3.5.9-r2 findings, or the job fails. docs/security/dssl-temporary-exception.md
       - name: Verify the permanent vulnerability gate and test the D-SSL exception
         run: |
           set -euo pipefail
