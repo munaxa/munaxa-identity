@@ -12,6 +12,7 @@
 import { alert, escapeHtml as escape, field, frame } from './layout.js';
 import { pageProduct, type Product } from './product.js';
 import { qrSvg } from './qr-code.js';
+import { SHIELD } from './shield.js';
 
 export type MfaPageState =
   | { readonly kind: 'verify' }
@@ -39,7 +40,8 @@ const COPY = {
     verifyTitle: 'Two-step verification',
     verifyLead: 'Enter the six-digit code from your authenticator app.',
     code: 'Authentication code',
-    recovery: 'Or a recovery code',
+    recovery: 'Recovery code',
+    useRecovery: 'Lost your phone? Use a recovery code',
     verify: 'Verify',
     enrollTitle: 'Set up two-step verification',
     enrollLead:
@@ -67,7 +69,8 @@ const COPY = {
     verifyTitle: 'التحقق بخطوتين',
     verifyLead: 'أدخل الرمز المكوّن من ستة أرقام من تطبيق المصادقة.',
     code: 'رمز المصادقة',
-    recovery: 'أو رمز استرداد',
+    recovery: 'رمز الاسترداد',
+    useRecovery: 'فقدت هاتفك؟ استخدم رمز استرداد',
     verify: 'تحقّق',
     enrollTitle: 'إعداد التحقق بخطوتين',
     enrollLead:
@@ -91,6 +94,21 @@ const COPY = {
     signIn: 'العودة إلى تسجيل الدخول',
   },
 } as const;
+
+/**
+ * The six-digit code (owner, 1 Dec 2026: "change the field to 6 digits"). One real input, drawn
+ * over six boxes: typing moves along the boxes by itself, a pasted or autofilled code (iOS and
+ * Android offer \`one-time-code\`) fills all six at once, a screen reader hears one labelled field,
+ * and the page still needs no script. Digits run left to right on Arabic pages too.
+ */
+const codeField = (label: string, required: boolean): string =>
+  `<div class="field otp-field">
+      <label for="code">${escape(label)}${required ? '<span class="req" aria-hidden="true">*</span>' : ''}</label>
+      <div class="otp">
+        <div class="cells" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span></div>
+        <input id="code" name="code" dir="ltr" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" spellcheck="false"${required ? ' required' : ''} autofocus>
+      </div>
+    </div>`;
 
 export const mfaPage = (options: MfaPageOptions): string => {
   const copy = COPY[options.language];
@@ -118,8 +136,11 @@ export const mfaPage = (options: MfaPageOptions): string => {
         ? signInLink
         : `<form method="post" action="/api/auth/mfa/verify">
     ${hidden}
-    ${field('code', copy.code, '<input id="code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,7}" autofocus>', false)}
-    ${field('recoveryCode', copy.recovery, '<input id="recoveryCode" name="recoveryCode" autocomplete="off" spellcheck="false">', false)}
+    ${codeField(copy.code, false)}
+    <details class="alt">
+      <summary>${escape(copy.useRecovery)}</summary>
+      ${field('recoveryCode', copy.recovery, '<input id="recoveryCode" name="recoveryCode" autocomplete="off" spellcheck="false">', false)}
+    </details>
     <button type="submit">${escape(copy.verify)}</button>
   </form>`;
       lead = terminal ? undefined : copy.verifyLead;
@@ -150,7 +171,7 @@ export const mfaPage = (options: MfaPageOptions): string => {
   </div>
   <form method="post" action="/api/auth/mfa/enrollment/confirm">
     ${hidden}
-    ${field('code', copy.code, '<input id="code" name="code" inputmode="numeric" autocomplete="one-time-code" required autofocus>', true)}
+    ${codeField(copy.code, true)}
     <button type="submit">${escape(copy.confirm)}</button>
   </form>`;
       break;
@@ -168,12 +189,13 @@ export const mfaPage = (options: MfaPageOptions): string => {
       break;
   }
 
+  const emblem = options.state.kind === 'verify' || options.state.kind === 'enroll-start';
   return frame({
     language: options.language,
     product,
     title,
-    body: `    <header>
-      <h1>${escape(title)}</h1>
+    body: `    <header${emblem ? ' class="centred"' : ''}>
+      ${emblem ? SHIELD : ''}<h1>${escape(title)}</h1>
       ${lead === undefined ? '' : `<p class="lead">${escape(lead)}</p>`}
     </header>
     ${alert('danger', 'alert', message)}

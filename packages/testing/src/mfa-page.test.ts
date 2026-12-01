@@ -39,3 +39,38 @@ describe('the two-step page keeps the product it was sent from', () => {
     expect(page).not.toContain('name="product"');
   });
 });
+
+/** Owner, 1 Dec 2026: the Munaxa symbol in a shield, and the code as six digit boxes. */
+describe('the two-step page design', () => {
+  const base = { language: 'en', returnTo: '/x', state: { kind: 'verify' } } as const;
+
+  it('shows the shield emblem on the code and setup pages only', () => {
+    expect(mfaPage(base)).toContain('<div class="shield" aria-hidden="true">');
+    expect(mfaPage({ ...base, state: { kind: 'enroll-start' } })).toContain('class="shield"');
+    const codes = mfaPage({ ...base, state: { kind: 'recovery-codes', codes: ['a'], next: '/x' } });
+    expect(codes).not.toContain('class="shield"');
+  });
+
+  it('asks for exactly six digits in one labelled, autofillable field', () => {
+    const page = mfaPage(base);
+    expect(page).toContain('<label for="code">');
+    expect(page).toMatch(
+      /<input id="code" name="code" dir="ltr" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="\[0-9\]\{6\}"/,
+    );
+    expect(
+      page.match(/<div class="cells" aria-hidden="true">(<span><\/span>){6}<\/div>/),
+    ).not.toBeNull();
+  });
+
+  it('keeps the recovery code, one click away', () => {
+    const page = mfaPage(base);
+    expect(page).toContain('<details class="alt">');
+    expect(page).toContain('<input id="recoveryCode" name="recoveryCode"');
+  });
+
+  it('keeps the digits left to right on Arabic pages', () => {
+    expect(mfaPage({ ...base, language: 'ar' })).toContain(
+      '<input id="code" name="code" dir="ltr"',
+    );
+  });
+});
