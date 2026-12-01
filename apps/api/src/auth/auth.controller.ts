@@ -176,7 +176,15 @@ export class AuthController {
         if (form !== undefined) {
           const language = typeof body.lang === 'string' && body.lang === 'ar' ? 'ar' : 'en';
           const page = challenge.kind === 'verify' ? '/api/auth/mfa' : '/api/auth/mfa/enroll';
-          response.redirect(303, `${page}?lang=${language}&returnTo=${encodeURIComponent(form)}`);
+          // Carry the product on, or the two-step page loses the app's colours for a product that
+          // signs in without an OIDC request in returnTo (Work, owner 1 Dec).
+          const product = signInProductOf(body.product);
+          response.redirect(
+            303,
+            `${page}?lang=${language}&returnTo=${encodeURIComponent(form)}${
+              product === undefined ? '' : `&product=${product}`
+            }`,
+          );
           return;
         }
         response.status(401).json({
@@ -369,7 +377,12 @@ export class AuthController {
       issueChallengeCookie(response, challenge.token, Math.ceil(challenge.ttlMs / 1_000));
       if (form !== undefined) {
         const page = challenge.kind === 'verify' ? '/api/auth/mfa' : '/api/auth/mfa/enroll';
-        response.redirect(303, `${page}?lang=${language}&returnTo=${encodeURIComponent(form)}`);
+        response.redirect(
+          303,
+          `${page}?lang=${language}&returnTo=${encodeURIComponent(form)}${
+            product === undefined ? '' : `&product=${product}`
+          }`,
+        );
         return;
       }
       response.status(401).json({
