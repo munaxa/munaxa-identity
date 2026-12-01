@@ -227,12 +227,9 @@ export class NativeExchangeService {
   }
 
   private endSession(tenantId: TenantId, userId: string, sessionId: string): Promise<void> {
-    return this.security.revocation.revokeSession(
-      tenantId,
-      userId as UserId,
-      sessionId as SessionId,
-      'logout',
-    );
+    return this.security.revocation
+      .revokeSession(tenantId, userId as UserId, sessionId as SessionId, 'logout')
+      .then(() => undefined);
   }
 
   /** `refused` is the reason a known sign-in was refused, or null when it was exchanged. */
