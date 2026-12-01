@@ -569,7 +569,7 @@ describe('what an administrator cannot do through it', () => {
     }
   });
 
-  it('refuses a malformed address, a role of another product and a missing second factor', async () => {
+  it('refuses a malformed address, a role of another product and a second factor not used', async () => {
     const admin = await holding('work-org-admin');
     const bad = await call('POST', `${ROUTES}/accounts`, admin.token, { email: 'not an address' });
     expect(bad.status).toBe(400);
@@ -582,6 +582,10 @@ describe('what an administrator cannot do through it', () => {
     expect(foreignRole.status).toBe(404);
 
     const noFactor = await tokenFor(admin.email, false);
+    // Two-step is optional (ADR-0014); once the administrator has turned it on, it must be used.
+    await asOwner(org.id, 'update identity_account set mfa_enrolled = true where id = $1', [
+      admin.id,
+    ]);
     const refused = await call('POST', `${ROUTES}/accounts`, noFactor, {
       email: `factor-${run}@example.test`,
     });

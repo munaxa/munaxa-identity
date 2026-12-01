@@ -2,7 +2,8 @@ import { Body, Controller, Get, NotFoundException, Post, Query, Req, Res } from 
 import type { Request, Response } from 'express';
 import { randomUUID } from 'node:crypto';
 
-import { SESSION_COOKIE } from '../auth/cookies.js';
+import { SESSION_COOKIE, setCookies } from '../auth/cookies.js';
+import { SSO_BINDING_COOKIE } from '../sso/sso.controller.js';
 import { withPageCsp } from '../ui/layout.js';
 import { oidcErrorPage } from '../ui/oidc-error.page.js';
 import type { OidcRequestContext } from './oidc-provider.service.js';
@@ -43,16 +44,22 @@ export class NativeSignInController {
       'code_challenge',
       'code_challenge_method',
       'organization',
+      'login_hint',
+      'sign_in',
+      'sso_returned',
+      'lang',
     ] as const) {
       const value = query[key];
       params[key] = typeof value === 'string' ? value : undefined;
     }
+    // Any `sso_returned`, repeated ones included, means "back from the company's page" (review L3).
+    if (query.sso_returned !== undefined) params.sso_returned = '1';
     const jar = (request as Request & { cookies?: Record<string, string> }).cookies ?? {};
     const outcome = await this.native.authorize(
       params as NativeAuthorizeQuery,
       jar[SESSION_COOKIE],
       request.originalUrl,
-      contextOf(request),
+      { ...contextOf(request), origin: `${request.protocol}://${request.get('host') ?? ''}` },
     );
     response.setHeader('cache-control', 'no-store');
     response.setHeader('referrer-policy', 'no-referrer');
@@ -62,6 +69,23 @@ export class NativeSignInController {
         return;
       case 'login':
         response.redirect(303, outcome.location);
+        return;
+      case 'company':
+        // The same browser binding the company sign-in page sets (`SsoController.start`).
+        setCookies(response, [
+          {
+            name: SSO_BINDING_COOKIE,
+            value: outcome.binding,
+            options: {
+              path: '/',
+              maxAgeSeconds: outcome.ttlSeconds,
+              secure: true,
+              httpOnly: true,
+              sameSite: 'lax',
+            },
+          },
+        ]);
+        response.redirect(303, outcome.url);
         return;
       default:
         response.redirect(303, outcome.url);

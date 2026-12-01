@@ -23,6 +23,8 @@ import type { Logger } from 'pino';
 
 import { resolvePrincipal, type Principal } from '../auth/principal.js';
 import { PrismaService } from '../persistence/prisma.service.js';
+import { safeReturnTo } from '../auth/auth.controller.js';
+import { SsoService } from '../sso/sso.service.js';
 import type { SecurityStack } from '../platform/security.js';
 import { ENVIRONMENT, LOGGER, SECURITY_STACK } from '../tokens.js';
 
@@ -68,6 +70,15 @@ export interface AuthorizeQuery {
    * code, owner 1 Dec 2026); see `organisationOfSession`.
    */
   readonly organization?: string | undefined;
+  /**
+   * With `sign_in=company`: the address the person typed in the app (Identity ADR-0014). With no
+   * session the browser goes straight to that company's Microsoft or Google page.
+   */
+  readonly login_hint?: string | undefined;
+  readonly sign_in?: string | undefined;
+  /** Set by this provider on the way back from the company's page; ends a loop rather than repeat it. */
+  readonly sso_returned?: string | undefined;
+  readonly lang?: string | undefined;
 }
 
 /** The organisation a request acts in: its key (lower case, as stored) and identifier. */
@@ -109,8 +120,17 @@ export type AuthorizeOutcome =
       readonly organisation: string;
       readonly returnTo: string;
     }
+  /** Straight to the company's sign-in page; the controller sets the browser binding cookie. */
+  | {
+      readonly kind: 'company';
+      readonly url: string;
+      readonly binding: string;
+      readonly ttlSeconds: number;
+    }
   /** Back to the client, with a code or an OAuth error. */
   | { readonly kind: 'redirect'; readonly url: string };
+
+const LOGIN_HINT = /^[^\s@<>"]{1,200}@[^\s@<>"]{1,200}$/;
 
 export type TokenOutcome =
   | { readonly ok: true; readonly body: Readonly<Record<string, unknown>> }
@@ -151,6 +171,8 @@ export interface IdTokenClaims {
 }
 
 export interface OidcRequestContext {
+  /** The origin the browser reached Identity on (company sign-in's callback is under it). */
+  readonly origin?: string | undefined;
   readonly ipAddress?: string | undefined;
   readonly userAgent?: string | undefined;
   readonly correlationId: string;
@@ -175,6 +197,7 @@ export class OidcProviderService {
     @Inject(ENVIRONMENT) private readonly environment: IdentityEnvironment,
     @Inject(LOGGER) private readonly logger: Logger,
     private readonly prisma: PrismaService,
+    private readonly sso: SsoService,
   ) {
     // Startup has already refused a configuration with problems (`oidcProviderIssues`).
     this.clients = parseOidcClients(
@@ -239,6 +262,50 @@ export class OidcProviderService {
   // Authorize
   // -----------------------------------------------------------------------------------------------
 
+  /**
+   * The app asked for company sign-in with the address the person typed in it (ADR-0014): the
+   * browser goes straight to their company's Microsoft or Google page with that address, and comes
+   * back to this request signed in. A company that does not use Microsoft or Google sign-in with
+   * Munaxa goes back to the client, which says so; so does a second return still signed out.
+   */
+  private async companySignIn(
+    email: string,
+    query: AuthorizeQuery,
+    requestPath: string,
+    context: OidcRequestContext,
+    clientId: string,
+    back: (params: Record<string, string>) => AuthorizeOutcome,
+  ): Promise<AuthorizeOutcome> {
+    if (query.sso_returned !== undefined) {
+      return back({ error: 'access_denied', error_description: 'company_sign_in_failed' });
+    }
+    const started = await this.sso.start({
+      email,
+      returnTo: safeReturnTo(`${withoutParameter(requestPath, 'sso_returned')}&sso_returned=1`),
+      language: query.lang === 'ar' ? 'ar' : 'en',
+      context: {
+        origin: context.origin ?? '',
+        correlationId: context.correlationId,
+        ...(context.userAgent === undefined ? {} : { userAgent: context.userAgent }),
+        ...(context.ipAddress === undefined ? {} : { ipAddress: context.ipAddress }),
+      },
+    });
+    switch (started.kind) {
+      case 'redirect':
+        this.log('info', 'oidc.authorize.company', context, { client: clientId });
+        return {
+          kind: 'company',
+          url: started.url,
+          binding: started.binding,
+          ttlSeconds: started.ttlSeconds,
+        };
+      case 'unavailable':
+        return back({ error: 'temporarily_unavailable' });
+      default:
+        return back({ error: 'access_denied', error_description: 'company_sign_in_not_offered' });
+    }
+  }
+
   public async authorize(
     query: AuthorizeQuery,
     sessionToken: string | undefined,
@@ -292,9 +359,19 @@ export class OidcProviderService {
       }
     }
 
+    const hint = query.login_hint?.trim();
+    const typedHint = hint !== undefined && LOGIN_HINT.test(hint) ? hint : undefined;
+    const company = query.sign_in === 'company';
+    if (company && typedHint === undefined) {
+      return back({ error: 'invalid_request', error_description: 'login_hint is required' });
+    }
+
     const resolved = await resolvePrincipal(this.security, sessionToken);
     if (!resolved.ok) {
       if (query.prompt === 'none') return back({ error: 'login_required' });
+      if (company && typedHint !== undefined) {
+        return this.companySignIn(typedHint, query, requestPath, context, client.clientId, back);
+      }
       return { kind: 'login', returnTo: requestPath, organisation: served?.key };
     }
     const principal = resolved.principal;
@@ -769,3 +846,15 @@ export class OidcProviderService {
     this.logger[level]({ event, correlationId: context.correlationId, ...fields }, event);
   }
 }
+
+/**
+ * [path] without any [name] parameter, so a value a crafted link carried cannot sit before the one
+ * this provider appends and defeat the loop guard (review L3).
+ */
+const withoutParameter = (path: string, name: string): string => {
+  const [pathname = '', search = ''] = path.split('?', 2);
+  const params = new URLSearchParams(search);
+  params.delete(name);
+  const rest = params.toString();
+  return rest === '' ? `${pathname}?` : `${pathname}?${rest}`;
+};

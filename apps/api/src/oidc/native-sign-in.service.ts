@@ -17,8 +17,10 @@ import type { Logger } from 'pino';
 import { AuthService, type LoginResult } from '../auth/auth.service.js';
 import { MfaFlowService } from '../mfa/mfa-flow.service.js';
 import { resolvePrincipal } from '../auth/principal.js';
+import { safeReturnTo } from '../auth/auth.controller.js';
 import { PrismaService } from '../persistence/prisma.service.js';
 import type { SecurityStack } from '../platform/security.js';
+import { SsoService, type SsoRequestContext } from '../sso/sso.service.js';
 import { ENVIRONMENT, LOGGER, SECURITY_STACK } from '../tokens.js';
 import { productOfClient } from '../ui/product.js';
 import type { OidcRequestContext } from './oidc-provider.service.js';
@@ -82,16 +84,36 @@ export interface NativeAuthorizeQuery {
   readonly code_challenge?: string | undefined;
   readonly code_challenge_method?: string | undefined;
   readonly organization?: string | undefined;
+  /**
+   * The address the person typed in the app (OIDC `login_hint`, ADR-0014). With
+   * `sign_in=company` it goes straight to their company's Microsoft or Google page; otherwise it
+   * fills in Identity's sign-in page.
+   */
+  readonly login_hint?: string | undefined;
+  readonly sign_in?: string | undefined;
+  /** Set by Identity on the way back from the company's page; ends a loop rather than repeat it. */
+  readonly sso_returned?: string | undefined;
+  readonly lang?: string | undefined;
 }
 
 export type NativeAuthorizeOutcome =
   | { readonly kind: 'invalid'; readonly reason: string }
   | { readonly kind: 'login'; readonly location: string }
-  | { readonly kind: 'redirect'; readonly url: string };
+  | { readonly kind: 'redirect'; readonly url: string }
+  /** Straight to the company's sign-in page; the controller sets the browser binding cookie. */
+  | {
+      readonly kind: 'company';
+      readonly url: string;
+      readonly binding: string;
+      readonly ttlSeconds: number;
+    };
+
+/** An address as an app may hint it: one line, bounded, looks like an address. */
+const LOGIN_HINT = /^[^\s@<>"]{1,200}@[^\s@<>"]{1,200}$/;
 
 /** The in-app form's answer: an HTTP status and a JSON body. */
 export interface NativeFormOutcome {
-  readonly status: 200 | 400 | 401 | 429 | 503;
+  readonly status: 200 | 400 | 401 | 403 | 429 | 503;
   readonly body: Readonly<Record<string, unknown>>;
   readonly retryAfterSeconds?: number;
 }
@@ -135,6 +157,7 @@ export class NativeSignInService {
     private readonly prisma: PrismaService,
     private readonly auth: AuthService,
     private readonly mfa: MfaFlowService,
+    private readonly sso: SsoService,
   ) {
     // Startup has already refused a configuration with problems (`nativeClientIssues`).
     this.clients = parseNativeClients(
@@ -147,11 +170,21 @@ export class NativeSignInService {
     return this.environment.IDENTITY_NATIVE_SIGN_IN === 'enabled';
   }
 
+  /** A registered native client, by id. */
+  public client(clientId: string): NativeClient | undefined {
+    return this.clients.find((candidate) => candidate.clientId === clientId);
+  }
+
+  /** Whether `sessionId` is a session this client holds (made by its sign-in, S2-10). */
+  public sessionHeldBy(sessionId: string, client: NativeClient): Promise<boolean> {
+    return this.boundTo(sessionId, client);
+  }
+
   public async authorize(
     query: NativeAuthorizeQuery,
     sessionToken: string | undefined,
     requestPath: string,
-    context: OidcRequestContext,
+    context: OidcRequestContext & { readonly origin?: string },
   ): Promise<NativeAuthorizeOutcome> {
     const client = this.clients.find((candidate) => candidate.clientId === query.client_id);
     if (client === undefined) return { kind: 'invalid', reason: 'UNKNOWN_CLIENT' };
@@ -182,12 +215,56 @@ export class NativeSignInService {
       return back({ error: 'invalid_request', error_description: 'unknown organization' });
     }
 
-    const signIn = (): NativeAuthorizeOutcome => ({
+    const hint = query.login_hint?.trim();
+    const typedHint = hint !== undefined && LOGIN_HINT.test(hint) ? hint : undefined;
+    const company = query.sign_in === 'company';
+    if (company && typedHint === undefined) {
+      return back({ error: 'invalid_request', error_description: 'login_hint is required' });
+    }
+
+    const signInPage = (): NativeAuthorizeOutcome => ({
       kind: 'login',
       location:
         `/api/auth/login?product=${productOfClient(client.clientId) ?? 'work'}${named === undefined ? '' : `&organisation=${encodeURIComponent(named)}`}` +
         `&returnTo=${encodeURIComponent(requestPath)}`,
     });
+    // The app asked for company sign-in with the address the person typed in it: the browser goes
+    // straight to their company's Microsoft or Google page with that address (`login_hint`), and
+    // comes back here signed in. A company that does not use Microsoft or Google sign-in with Munaxa
+    // goes back to the app, which says so on its own screen.
+    const signIn = async (): Promise<NativeAuthorizeOutcome> => {
+      if (!company || typedHint === undefined) return signInPage();
+      // Back from the company's page and still not signed in here (another organisation than the
+      // app named, or the sign-in did not finish): to the app, never round the loop again.
+      if (query.sso_returned !== undefined) {
+        return back({ error: 'access_denied', error_description: 'company_sign_in_failed' });
+      }
+      const started = await this.sso.start({
+        email: typedHint,
+        returnTo: safeReturnTo(`${withoutParameter(requestPath, 'sso_returned')}&sso_returned=1`),
+        language: query.lang === 'ar' ? 'ar' : 'en',
+        context: {
+          origin: context.origin ?? '',
+          correlationId: context.correlationId,
+          ...(context.userAgent === undefined ? {} : { userAgent: context.userAgent }),
+          ...(context.ipAddress === undefined ? {} : { ipAddress: context.ipAddress }),
+        } satisfies SsoRequestContext,
+      });
+      switch (started.kind) {
+        case 'redirect':
+          this.log('info', 'native.authorize.company', context, { client: client.clientId });
+          return {
+            kind: 'company',
+            url: started.url,
+            binding: started.binding,
+            ttlSeconds: started.ttlSeconds,
+          };
+        case 'unavailable':
+          return back({ error: 'temporarily_unavailable' });
+        default:
+          return back({ error: 'access_denied', error_description: 'company_sign_in_not_offered' });
+      }
+    };
     const resolved = await resolvePrincipal(this.security, sessionToken);
     if (!resolved.ok) return signIn();
     const principal = resolved.principal;
@@ -671,3 +748,15 @@ export class NativeSignInService {
     this.logger[level]({ event, correlationId: context.correlationId, ...fields }, event);
   }
 }
+
+/**
+ * [path] without any [name] parameter, so a value a crafted link carried cannot sit before the one
+ * this provider appends and defeat the loop guard (review L3).
+ */
+const withoutParameter = (path: string, name: string): string => {
+  const [pathname = '', search = ''] = path.split('?', 2);
+  const params = new URLSearchParams(search);
+  params.delete(name);
+  const rest = params.toString();
+  return rest === '' ? `${pathname}?` : `${pathname}?${rest}`;
+};

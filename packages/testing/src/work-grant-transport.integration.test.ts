@@ -700,23 +700,37 @@ describe('the organisation administrator API, as a service (C-3)', () => {
     expect(await roles.remove(who.value, second.id, 'work-org-admin')).toMatchObject({ ok: true });
   });
 
-  it('refuses an administrator without a second factor even when MFA_POLICY is off (H-1)', async () => {
+  it('lets an administrator without two-step administer when MFA_POLICY is off (ADR-0014)', async () => {
     expect(omit.environment.MFA_POLICY).toBe('off');
     const roles = service(omit.security, omit.environment);
     const admin = await person();
     await give(omit.security, admin.id, 'work-org-admin');
     const signed = await signIn(omit.auth, admin.email);
     if (!signed.ok) throw new Error('refused');
+    expect(await roles.administrator(signed.access, 'work', 'c')).toMatchObject({ ok: true });
+  });
+
+  it('refuses an administrator who turned two-step on, on a session that did not use it', async () => {
+    const roles = service(omit.security, omit.environment);
+    const admin = await person();
+    await give(omit.security, admin.id, 'work-org-admin');
+    const signed = await signIn(omit.auth, admin.email);
+    if (!signed.ok) throw new Error('refused');
+    // Turned on after this session began (enrolling ends other sessions; this one stands in for one
+    // that was not reached, e.g. a company sign-in that trusts the provider's own factor).
+    await asOwner(org.id, 'update identity_account set mfa_enrolled = true where id = $1', [
+      admin.id,
+    ]);
     expect(await roles.administrator(signed.access, 'work', 'c')).toEqual({
       ok: false,
       refusal: 'mfa-required',
     });
   });
 
-  it('refuses an administrator who has not passed a second factor when MFA is enforced', async () => {
+  it('refuses an administrator the MFA policy covers who has not passed a second factor', async () => {
     const enforcing = environmentFor({
       MFA_POLICY: 'privileged',
-      MFA_PRIVILEGED_ROLES: 'some-other-role',
+      MFA_PRIVILEGED_ROLES: 'work-org-admin',
       MFA_ENCRYPTION_KEYS: `mfa-test=${randomBytes(32).toString('base64url')}`,
       MFA_ENCRYPTION_PRIMARY_KID: 'mfa-test',
     });

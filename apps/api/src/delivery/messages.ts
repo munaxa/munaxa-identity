@@ -139,6 +139,44 @@ export const passwordResetEmail = (input: {
 };
 
 /**
+ * A reset code for Munaxa's own app (owner request, 1 Dec 2026): the person types it on the app's
+ * screen, so there is no link to open. The code is spaced in two groups of four for reading.
+ */
+export const passwordResetCodeEmail = (input: {
+  readonly locale: EmailLocale;
+  readonly code: string;
+  readonly minutes: number;
+}): RenderedEmail => {
+  const name = productName(undefined, input.locale);
+  const shown = `${input.code.slice(0, 4)} ${input.code.slice(4)}`;
+  return input.locale === 'ar'
+    ? render({
+        locale: 'ar',
+        subject: `رمز إعادة تعيين كلمة مرور ${name}`,
+        paragraphs: [
+          `رمز إعادة تعيين كلمة المرور: ${shown}`,
+          `اكتب هذا الرمز في التطبيق خلال ${minutesIn('ar', input.minutes)} لاختيار كلمة مرور جديدة.`,
+        ],
+        after: [
+          'لن يطلب منك أحد من Munaxa هذا الرمز أبدًا. إذا لم تطلبه، يمكنك تجاهل هذه الرسالة، فكلمة مرورك لم تتغيّر.',
+        ],
+        other: `Your Munaxa password reset code is ${shown}. Type it in the app. If you did not ask for it, ignore it.`,
+      })
+    : render({
+        locale: 'en',
+        subject: `Your ${name} password reset code`,
+        paragraphs: [
+          `Your password reset code is ${shown}`,
+          `Type this code in the app within ${minutesIn('en', input.minutes)} to choose a new password.`,
+        ],
+        after: [
+          'Nobody from Munaxa will ever ask you for this code. If you did not ask for it, you can ignore this message: your password has not changed.',
+        ],
+        other: `رمز إعادة تعيين كلمة مرور Munaxa هو ${shown}. اكتبه في التطبيق. إذا لم تطلبه فتجاهله.`,
+      });
+};
+
+/**
  * An organisation name fit for a sentence: printable, one line, at most 120 characters. Format
  * characters (Unicode `Cf`: bidi overrides and isolates, zero-width marks) are removed, so a name
  * cannot reorder the sentence it sits in (review 02 Addendum 1, A1-5).

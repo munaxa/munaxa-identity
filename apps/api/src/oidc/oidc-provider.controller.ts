@@ -12,7 +12,8 @@ import {
 import type { Request, Response } from 'express';
 import { randomUUID } from 'node:crypto';
 
-import { SESSION_COOKIE } from '../auth/cookies.js';
+import { SESSION_COOKIE, setCookies } from '../auth/cookies.js';
+import { SSO_BINDING_COOKIE } from '../sso/sso.controller.js';
 import { withPageCsp } from '../ui/layout.js';
 import { oidcErrorPage } from '../ui/oidc-error.page.js';
 import { NativeExchangeService, TOKEN_EXCHANGE_GRANT } from './native-exchange.service.js';
@@ -80,20 +81,43 @@ export class OidcProviderController {
       'acr_values',
       'mfa_step',
       'organization',
+      'login_hint',
+      'sign_in',
+      'sso_returned',
+      'lang',
     ] as const) {
       const value = query[key];
       params[key] = typeof value === 'string' ? value : undefined;
     }
+    // Any `sso_returned`, repeated ones included, means "back from the company's page" (review L3).
+    if (query.sso_returned !== undefined) params.sso_returned = '1';
     const jar = (request as Request & { cookies?: Record<string, string> }).cookies ?? {};
     const outcome = await this.oidc.authorize(
       params as AuthorizeQuery,
       jar[SESSION_COOKIE],
       request.originalUrl,
-      contextOf(request),
+      { ...contextOf(request), origin: `${request.protocol}://${request.get('host') ?? ''}` },
     );
     response.setHeader('cache-control', 'no-store');
     response.setHeader('referrer-policy', 'no-referrer');
     switch (outcome.kind) {
+      case 'company':
+        // The same browser binding the company sign-in page sets (`SsoController.start`).
+        setCookies(response, [
+          {
+            name: SSO_BINDING_COOKIE,
+            value: outcome.binding,
+            options: {
+              path: '/',
+              maxAgeSeconds: outcome.ttlSeconds,
+              secure: true,
+              httpOnly: true,
+              sameSite: 'lax',
+            },
+          },
+        ]);
+        response.redirect(303, outcome.url);
+        return;
       case 'invalid':
         withPageCsp(response).status(400).type('html').send(oidcErrorPage());
         return;

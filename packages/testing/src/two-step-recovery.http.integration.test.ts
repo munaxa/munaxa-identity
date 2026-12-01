@@ -410,6 +410,10 @@ describe("an administrator resets a member's two-step sign-in", () => {
 
     const passwordOnly = await signIn(admin.email);
     if (!passwordOnly.ok) throw new Error('sign-in failed');
+    // Two-step is optional (ADR-0014); once the administrator has turned it on, it must be used.
+    await asOwner(org.id, 'update identity_account set mfa_enrolled = true where id = $1', [
+      admin.id,
+    ]);
     const answer = await reset(member.id, passwordOnly.access);
     expect(answer.status).toBe(403);
     expect(await answer.json()).toEqual({ code: 'AUTH_MFA_REQUIRED' });
@@ -730,11 +734,84 @@ describe('the "Recovery codes" page', () => {
     expect(answer.status).toBe(403);
   });
 
-  it('says so when two-step is not set up', async () => {
+  it('offers to turn two-step on when it is off', async () => {
     const who = await person();
     const token = await tokenFor(who.email);
     const html = await (await page(token, '?lang=en')).text();
-    expect(html).toContain('Two-step sign-in is not set up on your account');
+    expect(html).toContain('Two-step sign-in is off.');
+    expect(html).toContain('action="/api/auth/mfa/recovery-codes/turn-on"');
     expect(html).not.toContain('recovery-codes/new');
+  });
+
+  const form = (path: string, token: string, fields: Record<string, string>, origin = ISSUER) =>
+    fetch(`${base}/api/auth/mfa/${path}`, {
+      method: 'POST',
+      headers: {
+        cookie: `__Host-mx_session=${token}`,
+        'content-type': 'application/x-www-form-urlencoded',
+        origin,
+      },
+      body: new URLSearchParams(fields).toString(),
+      redirect: 'manual',
+    });
+
+  it('turns two-step on and off from the page, by the person themselves (ADR-0014)', async () => {
+    const who = await person();
+    const token = await tokenFor(who.email);
+
+    const wrong = await form('recovery-codes/turn-on', token, {
+      password: `${PASSWORD}-not`,
+      lang: 'en',
+      returnTo: '/',
+    });
+    expect(wrong.headers.get('location')).toContain('error=invalid');
+
+    const on = await form('recovery-codes/turn-on', token, {
+      password: PASSWORD,
+      lang: 'en',
+      returnTo: '/',
+    });
+    expect(on.status).toBe(200);
+    const setup = await on.text();
+    expect(setup).toContain('action="/api/auth/mfa/enrollment/confirm"');
+    const secret = /otpauth:\/\/totp\/[^"]*secret=([A-Z2-7]+)/.exec(setup)?.[1];
+    expect(secret).toBeDefined();
+
+    const confirmed = await form('enrollment/confirm', token, {
+      code: totpCode(secret!, await steadyNow()),
+      lang: 'en',
+      returnTo: '/',
+    });
+    expect(confirmed.status).toBe(200);
+    expect(await confirmed.text()).toContain('class="codes"');
+    expect((await accountRow(who.id))?.mfa_enrolled).toBe(true);
+
+    // Off needs the password and a code in the same request.
+    const noCode = await form('recovery-codes/turn-off', token, {
+      password: PASSWORD,
+      lang: 'en',
+      returnTo: '/',
+    });
+    expect(noCode.headers.get('location')).toContain('error=invalid');
+    expect((await accountRow(who.id))?.mfa_enrolled).toBe(true);
+
+    const crossSite = await form(
+      'recovery-codes/turn-off',
+      token,
+      { password: PASSWORD, code: '123456' },
+      'https://evil.example.test',
+    );
+    expect(crossSite.status).toBe(403);
+
+    // The next step's code: the one that turned it on was claimed.
+    const off = await form('recovery-codes/turn-off', token, {
+      password: PASSWORD,
+      code: totpCode(secret!, (await steadyNow()) + 30_000),
+      lang: 'en',
+      returnTo: '/',
+    });
+    expect(off.status).toBe(303);
+    expect(off.headers.get('location')).toContain('notice=off');
+    expect((await accountRow(who.id))?.mfa_enrolled).toBe(false);
   });
 });

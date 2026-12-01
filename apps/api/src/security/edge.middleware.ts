@@ -24,6 +24,8 @@ import {
   isLogin,
   isMfa,
   isRefusedNativeForm,
+  NATIVE_ACCOUNT_PREFIX,
+  NATIVE_RESET_ROUTES,
   typedOrganisation,
   type AuthEdgeDecision,
 } from './auth-edge-limits.js';
@@ -66,6 +68,9 @@ const SERVER_TO_SERVER_ROUTES: ReadonlySet<string> = new Set([
   '/api/auth/native/password',
   '/api/auth/native/organization',
   '/api/auth/native/two-step',
+  // A forgotten password, reset on the app's own screens with a code (ADR-0014): JSON from the
+  // app, no cookie read or set. The reset limits below apply to them as to the web pages.
+  ...NATIVE_RESET_ROUTES,
 ]);
 
 /**
@@ -73,7 +78,12 @@ const SERVER_TO_SERVER_ROUTES: ReadonlySet<string> = new Set([
  * browser's cookies have nothing to ride into: a product's API calls them on a person's behalf,
  * with no Origin (ADR-0009, `OrganisationRolesController`). Any method.
  */
-const SERVER_TO_SERVER_PREFIXES: readonly string[] = ['/api/auth/organisation/'];
+const SERVER_TO_SERVER_PREFIXES: readonly string[] = [
+  '/api/auth/organisation/',
+  // Two-step settings from Munaxa's own app (ADR-0014): the app's own session as a bearer token,
+  // never a cookie.
+  NATIVE_ACCOUNT_PREFIX,
+];
 
 /** Whether the origin check is skipped for this request; see the two lists above. */
 export const isServerToServer = (method: string, route: string): boolean =>
@@ -242,6 +252,19 @@ export class EdgeMiddleware implements NestMiddleware {
     // The sign-in challenge is redeemed only with the challenge cookie; the enrolment routes accept
     // a session first, then a challenge (as the controller does); the rest take only a session.
     // The native apps send the challenge in the body, never a cookie (ADR-0012).
+    if (route.startsWith(NATIVE_ACCOUNT_PREFIX)) {
+      // The app's own session, as a bearer token (ADR-0014): counted per session like the web's.
+      const bearer = /^Bearer (\S+)$/.exec(headerOf(request, 'authorization') ?? '')?.[1];
+      if (bearer === undefined) return undefined;
+      try {
+        const sid = this.security.tokens.verifyAccessToken(bearer).sid;
+        return typeof sid === 'string' && sid !== ''
+          ? credentialSubject('session', sid)
+          : undefined;
+      } catch {
+        return undefined;
+      }
+    }
     if (route === '/api/auth/native/two-step') {
       const body = request.body as Record<string, unknown> | undefined;
       const challenge = body?.challenge;

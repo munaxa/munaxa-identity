@@ -19,10 +19,12 @@ import { SIGNED_IN_PATH } from '../ui/signed-in.page.js';
 import { MfaFlowService, type MfaRefusal, type RequestContext } from './mfa-flow.service.js';
 
 /**
- * The "Recovery codes" page of a signed-in person (owner request, 1 Dec 2026).
+ * The "Two-step sign-in" page of a signed-in person (owner requests, 1 Dec 2026; ADR-0014).
  *
- *     GET  /api/auth/mfa/recovery-codes        how many are left; the form to make a new set  [session]
- *     POST /api/auth/mfa/recovery-codes/new    password + code, then a new set, shown once    [session]
+ *     GET  /api/auth/mfa/recovery-codes           on or off; codes left; the forms below        [session]
+ *     POST /api/auth/mfa/recovery-codes/new       password + code, then a new set, shown once   [session]
+ *     POST /api/auth/mfa/recovery-codes/turn-on   password, then the setup page (QR code)       [session]
+ *     POST /api/auth/mfa/recovery-codes/turn-off  password + code, then two-step is off         [session]
  *
  * The form confirms it is the person in the same request that makes the codes: the password and a
  * code from their authenticator app (or a recovery code), checked by `MfaFlowService.reauthenticate`
@@ -47,6 +49,7 @@ export class RecoveryCodesController {
     @Query('returnTo') returnTo: string | undefined,
     @Query('product') product: string | undefined,
     @Query('error') error: string | undefined,
+    @Query('notice') notice: string | undefined,
     @Req() request: Request,
     @Res() response: Response,
   ): Promise<void> {
@@ -58,20 +61,127 @@ export class RecoveryCodesController {
         return;
       }
       const status = await this.flow.status(principal);
+      const hasPassword = await this.flow.hasPassword(principal);
       this.render(response, {
         ...view,
         error: pageError(error),
         state: !status.available
           ? { kind: 'unavailable' }
           : !status.enrolled
-            ? { kind: 'not-enrolled' }
+            ? {
+                kind: 'not-enrolled',
+                hasPassword,
+                recent: status.reauthenticated,
+                ...(notice === 'off' ? { turnedOff: true } : {}),
+              }
             : {
                 kind: 'enrolled',
+                required: status.required,
                 remaining: status.recoveryCodesRemaining,
-                hasPassword: await this.flow.hasPassword(principal),
+                hasPassword,
                 recent: status.reauthenticated,
               },
       });
+    });
+  }
+
+  /**
+   * Turn two-step on: the password (an account with no password here must have signed in within
+   * the step-up window), then a new secret on the same setup page the sign-in uses. Its form posts
+   * to `/api/auth/mfa/enrollment/confirm`, which shows the recovery codes once.
+   */
+  @Post('mfa/recovery-codes/turn-on')
+  @HttpCode(200)
+  public async turnOn(
+    @Body() body: Record<string, unknown>,
+    @Req() request: Request,
+    @Res() response: Response,
+  ): Promise<void> {
+    const view = viewOfBody(body);
+    await this.answer(request, response, view, async (context) => {
+      const principal = await this.flow.principal(cookie(request, SESSION_COOKIE));
+      if (principal === undefined) {
+        this.toSignIn(response, view);
+        return;
+      }
+      let confirmedHere = false;
+      if (await this.flow.hasPassword(principal)) {
+        const confirmed = await this.flow.reauthenticate(
+          principal,
+          { password: typeof body.password === 'string' ? body.password : '' },
+          context,
+        );
+        if (!confirmed.ok) {
+          this.back(response, view, confirmed.refusal);
+          return;
+        }
+        confirmedHere = true;
+      }
+      const started = await this.flow.startEnrollment({ via: 'session', principal }, context);
+      if (!started.ok) {
+        if (confirmedHere) await this.flow.forgetReauthentication(principal).catch(() => {});
+        this.back(response, view, started.refusal);
+        return;
+      }
+      withPageCsp(response)
+        .status(200)
+        .type('html')
+        .send(
+          mfaPage({
+            language: view.language,
+            returnTo: view.returnTo,
+            product: view.product,
+            state: { kind: 'enroll-confirm', secret: started.value.secret, uri: started.value.uri },
+          }),
+        );
+    });
+  }
+
+  /**
+   * Turn two-step off: the password and a code (or a recovery code) in this same request. Refused
+   * when the person's organisation requires two-step (`MfaFlowService.remove`).
+   */
+  @Post('mfa/recovery-codes/turn-off')
+  @HttpCode(200)
+  public async turnOff(
+    @Body() body: Record<string, unknown>,
+    @Req() request: Request,
+    @Res() response: Response,
+  ): Promise<void> {
+    const view = viewOfBody(body);
+    await this.answer(request, response, view, async (context) => {
+      const principal = await this.flow.principal(cookie(request, SESSION_COOKIE));
+      if (principal === undefined) {
+        this.toSignIn(response, view);
+        return;
+      }
+      let confirmedHere = false;
+      if (await this.flow.hasPassword(principal)) {
+        const confirmed = await this.flow.reauthenticate(
+          principal,
+          {
+            password: typeof body.password === 'string' ? body.password : '',
+            code: optional(body.code),
+            recoveryCode: optional(body.recoveryCode),
+          },
+          context,
+        );
+        if (!confirmed.ok) {
+          this.back(response, view, confirmed.refusal);
+          return;
+        }
+        confirmedHere = true;
+      }
+      const removed = await this.flow.remove(principal, context);
+      if (!removed.ok) {
+        if (confirmedHere) await this.flow.forgetReauthentication(principal).catch(() => {});
+        this.back(response, view, removed.refusal);
+        return;
+      }
+      response.redirect(
+        303,
+        recoveryCodesHref(view.language, view.returnTo, view.product, '&notice=off'),
+      );
     });
   }
 
@@ -82,11 +192,7 @@ export class RecoveryCodesController {
     @Req() request: Request,
     @Res() response: Response,
   ): Promise<void> {
-    const view = viewOf(
-      typeof body.lang === 'string' ? body.lang : undefined,
-      typeof body.returnTo === 'string' ? body.returnTo : undefined,
-      typeof body.product === 'string' ? body.product : undefined,
-    );
+    const view = viewOfBody(body);
     await this.answer(request, response, view, async (context) => {
       const principal = await this.flow.principal(cookie(request, SESSION_COOKIE));
       if (principal === undefined) {
@@ -227,6 +333,13 @@ const viewOf = (
     product: productOf(product),
   };
 };
+
+const viewOfBody = (body: Record<string, unknown>): View =>
+  viewOf(
+    typeof body.lang === 'string' ? body.lang : undefined,
+    typeof body.returnTo === 'string' ? body.returnTo : undefined,
+    typeof body.product === 'string' ? body.product : undefined,
+  );
 
 const pageError = (value: string | undefined): RecoveryCodesPageOptions['error'] =>
   value === 'invalid' || value === 'locked' || value === 'expired' || value === 'unavailable'

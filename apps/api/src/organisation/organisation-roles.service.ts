@@ -32,9 +32,9 @@ import { breaksSegregationOfDuties, grantsOfRoles } from './role-administration-
  * the product's API on their behalf, `Authorization: Bearer`; the cookie is never read here, so a
  * browser cannot be ridden cross-site into it). The token must be for the product (`aud`), its
  * account must hold the product's administration grant *now* (resolved fresh, not from the token),
- * and the session must have passed a second factor, **whatever `MFA_POLICY` says** (security
- * review H-1): a product that withholds its sensitive permissions without a second factor cannot be
- * administered on a password here. The controller also requires the product's own credential
+ * and the session must have passed a second factor when the administrator has one turned on or
+ * `MFA_POLICY` requires one (two-step is optional since the owner decision of 1 Dec 2026,
+ * ADR-0014; until then it was required whatever `MFA_POLICY` said, security review H-1). The controller also requires the product's own credential
  * where one is configured (M-4).
  *
  * **What no administrator may do** (M-3): give themselves a role they do not hold, give one person
@@ -237,9 +237,15 @@ export class OrganisationRolesService {
       await this.recordRefusal(tenantId, userId, correlation, product, 'forbidden');
       return refuse('forbidden');
     }
-    // Giving somebody access to payroll is at least as sensitive as reading it: a second factor,
-    // always (H-1). Tied to how sign-in is enforced, this was a bypass of the product's own rule.
-    if (purpose === 'administer' && !session.mfaSatisfied) {
+    // Two-step is the person's choice (owner decision, 1 Dec 2026, ADR-0014): administering needs
+    // a session that used the second factor when the administrator has one turned on, or when
+    // `MFA_POLICY` requires it of them. Without either, a password session administers, which is
+    // exactly what the product sees too (it no longer withholds sensitive permissions).
+    if (
+      purpose === 'administer' &&
+      !session.mfaSatisfied &&
+      (await this.hasSecondFactor(tenantId, userId))
+    ) {
       await this.recordRefusal(tenantId, userId, correlation, product, 'mfa-required');
       return refuse('mfa-required');
     }
@@ -252,6 +258,18 @@ export class OrganisationRolesService {
       product,
       correlationId: correlation,
     });
+  }
+
+  /**
+   * Whether this administrator has turned two-step on (their home credential's factor, ADR-0010)
+   * or `MFA_POLICY` asks one of them here. Fails towards asking.
+   */
+  private async hasSecondFactor(tenantId: TenantId, userId: UserId): Promise<boolean> {
+    if (await this.security.mfaPolicy.requires(tenantId, userId)) return true;
+    const home = await this.security.homes.home(tenantId, userId);
+    if (home === undefined) return true;
+    const account = await this.security.directory.findById(home.tenantId, home.userId);
+    return account === undefined || account.mfaEnrolled;
   }
 
   public async roles(admin: Administrator): Promise<readonly ProductRole[]> {

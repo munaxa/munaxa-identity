@@ -9,8 +9,8 @@ import { signedInPage } from '../../../apps/api/src/ui/signed-in.page.js';
  * person gets when their administrator resets their two-step sign-in.
  */
 
-const enrolled = (remaining: number, hasPassword = true, recent = false) =>
-  ({ kind: 'enrolled', remaining, hasPassword, recent }) as const;
+const enrolled = (remaining: number, hasPassword = true, recent = false, required = false) =>
+  ({ kind: 'enrolled', remaining, hasPassword, recent, required }) as const;
 
 describe('the "Recovery codes" page', () => {
   it('counts the codes left and asks for the password and a code, in the product colours', () => {
@@ -65,13 +65,49 @@ describe('the "Recovery codes" page', () => {
     expect(fresh).not.toContain('name="password"');
   });
 
-  it('says so when two-step is not set up, or not available', () => {
-    expect(
-      recoveryCodesPage({ language: 'en', returnTo: '/', state: { kind: 'not-enrolled' } }),
-    ).toContain('Two-step sign-in is not set up on your account');
+  it('offers to turn two-step on when it is off, with the password; or says it is not available', () => {
+    const off = recoveryCodesPage({
+      language: 'en',
+      returnTo: '/',
+      state: { kind: 'not-enrolled', hasPassword: true, recent: false },
+    });
+    expect(off).toContain('Two-step sign-in is off.');
+    expect(off).toContain('action="/api/auth/mfa/recovery-codes/turn-on"');
+    expect(off).toContain('name="password"');
+    expect(off).toContain('Turn on two-step sign-in');
+    const justOff = recoveryCodesPage({
+      language: 'en',
+      returnTo: '/',
+      state: { kind: 'not-enrolled', hasPassword: true, recent: false, turnedOff: true },
+    });
+    expect(justOff).toContain('Two-step sign-in is now off.');
+    const company = recoveryCodesPage({
+      language: 'en',
+      returnTo: '/',
+      state: { kind: 'not-enrolled', hasPassword: false, recent: false },
+    });
+    expect(company).toContain('Sign in again');
+    expect(company).not.toContain('turn-on');
     expect(
       recoveryCodesPage({ language: 'en', returnTo: '/', state: { kind: 'unavailable' } }),
     ).toContain('temporarily unavailable');
+  });
+
+  it('offers to turn two-step off with the password and a code, unless the organisation requires it', () => {
+    const optional = recoveryCodesPage({ language: 'en', returnTo: '/', state: enrolled(5) });
+    expect(optional).toContain('Two-step sign-in is on');
+    expect(optional).toContain('action="/api/auth/mfa/recovery-codes/turn-off"');
+    expect(optional).toContain('Turn off two-step sign-in');
+    const required = recoveryCodesPage({
+      language: 'en',
+      returnTo: '/',
+      state: enrolled(5, true, false, true),
+    });
+    expect(required).not.toContain('turn-off');
+    expect(required).toContain('Your organisation requires two-step sign-in');
+    const arabic = recoveryCodesPage({ language: 'ar', returnTo: '/', state: enrolled(5) });
+    expect(arabic).toContain('إيقاف التحقق بخطوتين');
+    expect(arabic).not.toMatch(/منكسا|مُناخة|موناكسا/);
   });
 
   it('shows a refusal, and escapes the destination', () => {

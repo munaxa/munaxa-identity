@@ -227,11 +227,15 @@ describe('the organisation role routes (ADR-0009)', () => {
     const plain = await person();
     const plainToken = await tokenFor(plain.identifier);
     const passwordOnly = await tokenFor(admin.identifier, false);
+    // Two-step is optional (ADR-0014): a password session administers until the administrator
+    // turns two-step on; then it must have been used.
+    expect((await call('GET', `${ROUTES}/roles`, passwordOnly)).status).toBe(200);
+    await asOwner('update identity_account set mfa_enrolled = true where id = $1', [admin.id]);
 
     const expectations: [Response, number, string][] = [
       [await call('GET', `${ROUTES}/roles`), 401, 'AUTH_UNAUTHENTICATED'],
       [await call('GET', `${ROUTES}/roles`, plainToken), 403, 'AUTH_FORBIDDEN'],
-      // MFA_POLICY is off in this deployment, and still: no second factor, no administration (H-1).
+      // Two-step turned on, and this session did not use it: no administration (H-1, ADR-0014).
       [await call('GET', `${ROUTES}/roles`, passwordOnly), 403, 'AUTH_MFA_REQUIRED'],
       [
         await call('PUT', `${ROUTES}/members/${admin.id}/roles/work-employee`, token),
