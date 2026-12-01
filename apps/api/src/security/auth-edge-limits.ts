@@ -62,10 +62,21 @@ export const NATIVE_LOGIN_ROUTE = '/api/auth/native/password';
  * JSON one, so no visitor's browser can be made to guess passwords or spend someone's sign-in
  * budget from its own address. A browser that says the request is cross-site is refused outright.
  */
+/** A forgotten password reset on the app's own screens (ADR-0014). */
+export const NATIVE_RESET_ROUTES: readonly string[] = [
+  '/api/auth/native/password-reset',
+  '/api/auth/native/password-reset/code',
+  '/api/auth/native/password-reset/new-password',
+];
+
+/** Two-step settings from the app's own session (ADR-0014). */
+export const NATIVE_ACCOUNT_PREFIX = '/api/auth/native/account/';
+
 const NATIVE_FORM_ROUTES: ReadonlySet<string> = new Set([
   NATIVE_LOGIN_ROUTE,
   '/api/auth/native/organization',
   '/api/auth/native/two-step',
+  ...NATIVE_RESET_ROUTES,
 ]);
 
 /** Whether this request to the native sign-in form is one the form refuses before anything else. */
@@ -75,7 +86,12 @@ export const isRefusedNativeForm = (
   contentType: string | undefined,
   fetchSite: string | undefined,
 ): boolean => {
-  if (method.toUpperCase() !== 'POST' || !NATIVE_FORM_ROUTES.has(route)) return false;
+  if (
+    method.toUpperCase() !== 'POST' ||
+    !(NATIVE_FORM_ROUTES.has(route) || route.startsWith(NATIVE_ACCOUNT_PREFIX))
+  ) {
+    return false;
+  }
   const mediaType = (contentType ?? '').split(';')[0]?.trim().toLowerCase();
   return mediaType !== 'application/json' || fetchSite?.toLowerCase() === 'cross-site';
 };
@@ -95,6 +111,8 @@ export const PASSWORD_ROUTES: ReadonlySet<string> = new Set([
   '/api/auth/password/reset',
   // Joining an organisation with an existing account, from an invitation link (ADR-0010).
   '/api/auth/password/join',
+  // The same reset, on the app's own screens (ADR-0014): asking for a code, typing it, the password.
+  ...NATIVE_RESET_ROUTES,
 ]);
 /**
  * Company sign-in: starting one (a cache write and a redirect) and finishing one (a token exchange
@@ -133,7 +151,16 @@ export const MFA_ROUTES: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ['/api/auth/mfa/recovery-codes', new Set(['POST'])],
   // The recovery-codes page's form: a password and a code, then a new set.
   ['/api/auth/mfa/recovery-codes/new', new Set(['POST'])],
+  // The "Two-step sign-in" page's forms: turning it on (a password) and off (a password and code).
+  ['/api/auth/mfa/recovery-codes/turn-on', new Set(['POST'])],
+  ['/api/auth/mfa/recovery-codes/turn-off', new Set(['POST'])],
   ['/api/auth/mfa', new Set(['DELETE'])],
+  // The same changes from the app's own session (ADR-0014).
+  ['/api/auth/native/account/confirm', new Set(['POST'])],
+  ['/api/auth/native/account/two-step/setup', new Set(['POST'])],
+  ['/api/auth/native/account/two-step/confirm', new Set(['POST'])],
+  ['/api/auth/native/account/two-step/off', new Set(['POST'])],
+  ['/api/auth/native/account/two-step/recovery-codes', new Set(['POST'])],
 ]);
 
 /**

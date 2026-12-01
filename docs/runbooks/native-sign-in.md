@@ -145,3 +145,44 @@ step is single use, short lived and inside the attempt budgets. Refresh and revo
 Rate limits: the three routes are in the sign-in budget per address (`SSO_ROUTES` in
 `auth-edge-limits.ts`). Token and revoke skip the origin check (no browser calls them, and neither
 reads a cookie).
+
+## Two-step settings, company sign-in and password reset in the app (ADR-0014)
+
+All JSON (`content-type: application/json`, anything else is `415`), `cache-control: no-store`.
+
+**Two-step settings** — the device's own session: `Authorization: Bearer <access token>` and the
+app's `client_id` (in the body, or the query for `GET`). A token whose session this client does not
+hold (a browser sign-in, another app) is `401 invalid_token`.
+
+| Route                                                   | Body                                              | Answer                                                                           |
+| ------------------------------------------------------- | ------------------------------------------------- | -------------------------------------------------------------------------------- |
+| `GET  /api/auth/native/account/two-step?client_id=`     |                                                   | `{ available, enabled, required, recovery_codes_left, confirmed, has_password }` |
+| `POST /api/auth/native/account/confirm`                 | `password`, and `code` or `recovery_code` when on | `{ ok, expires_in }`; `400 invalid_credentials`; `429 locked`                    |
+| `POST /api/auth/native/account/two-step/setup`          |                                                   | `{ secret, uri }` (shown once; `uri` is `otpauth://`)                            |
+| `POST /api/auth/native/account/two-step/confirm`        | `code` (six digits)                               | `{ recovery_codes }` (shown once)                                                |
+| `POST /api/auth/native/account/two-step/off`            |                                                   | `{ ok }`; `403 required_by_organization`                                         |
+| `POST /api/auth/native/account/two-step/recovery-codes` |                                                   | `{ recovery_codes }`                                                             |
+
+`setup`, `off` and `recovery-codes` need `confirmed`: a sign-in or a `confirm` within the step-up
+window (5 minutes); otherwise `403 confirm_required`. Turning it on or off ends every other session
+of the person.
+
+**Company sign-in with the address typed in the app**: open the system browser at
+`/api/auth/native/authorize?…&login_hint=<address>&sign_in=company[&lang=ar]`. It goes straight to
+the company's Microsoft or Google page with the address filled in, then back to the app with a
+code. `error=access_denied` with `error_description=company_sign_in_not_offered` (the company does
+not use it) or `company_sign_in_failed`: the app says so on its own screen.
+
+**Forgotten password**, no session:
+
+1. `POST /api/auth/native/password-reset` `{ client_id, identifier, organization?, lang? }` →
+   `200 { ok, expires_in }` whatever the address; `429 slow_down`; `400 reset_not_offered`.
+   The person gets an email with an eight-digit code.
+2. `POST /api/auth/native/password-reset/code` `{ client_id, identifier, organization?, code }` →
+   `200 { reset_token, organization, expires_in }`; `400 invalid_code`; `400 expired` (fifth wrong
+   guess: ask for a new code). Send the same `identifier` and `organization` as in step 1.
+3. `POST /api/auth/native/password-reset/new-password` `{ client_id, organization, reset_token,
+password }` → `200 { ok }`; `400 password_rejected { reason, violations }` (the token stays
+   usable, try another password); `400 expired`. Every session of the person ends; sign in again.
+
+Keep `reset_token` in memory only, never in storage or logs.

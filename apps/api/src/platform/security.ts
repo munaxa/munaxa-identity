@@ -313,6 +313,8 @@ export const buildSecurityStack = async (
     },
     // Its own limiter, so its rules and its fail-closed handling are its own. Same shared cache.
     limiter: createResetLimiter(cache, environment.PASSWORD_RESET_REQUESTS_PER_IP),
+    // Reset codes typed in Munaxa's own apps (`request` with a code, `redeemCode`): HMACs only.
+    codes: cache,
     audit,
     transport: emailTransportFor(environment),
     enabled: environment.IDENTITY_PASSWORD_RESET === 'enabled',

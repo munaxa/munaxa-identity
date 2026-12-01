@@ -1,6 +1,8 @@
 /**
- * "Recovery codes": where a signed-in person sees how many of their recovery codes are left and
- * makes a new set (owner request, 1 Dec 2026). Until this, a new set was an API call only.
+ * "Two-step sign-in": where a signed-in person turns two-step sign-in on or off, sees how many of
+ * their recovery codes are left and makes a new set (owner requests, 1 Dec 2026: recovery codes;
+ * two-step optional and the person's own choice, ADR-0014). The address stays the recovery-codes
+ * one, so every existing link keeps working.
  *
  * Making a new set needs the person to prove it is them *now*, on this page: their password and a
  * code from their authenticator app (or one of their recovery codes). The new codes are then shown
@@ -16,15 +18,25 @@ import { SHIELD } from './shield.js';
 
 export const RECOVERY_CODES_PATH = '/api/auth/mfa/recovery-codes';
 export const NEW_RECOVERY_CODES_PATH = '/api/auth/mfa/recovery-codes/new';
+export const TURN_ON_PATH = '/api/auth/mfa/recovery-codes/turn-on';
+export const TURN_OFF_PATH = '/api/auth/mfa/recovery-codes/turn-off';
 
 /** How many codes a set has (`MfaFlowService.regenerateRecoveryCodes`). */
 const SET_SIZE = 10;
 
 export type RecoveryCodesPageState =
   | { readonly kind: 'unavailable' }
-  | { readonly kind: 'not-enrolled' }
+  | {
+      readonly kind: 'not-enrolled';
+      readonly hasPassword: boolean;
+      readonly recent: boolean;
+      /** Just turned off on this page. */
+      readonly turnedOff?: boolean;
+    }
   | {
       readonly kind: 'enrolled';
+      /** The person's organisation requires it: it cannot be turned off here. */
+      readonly required: boolean;
       readonly remaining: number;
       /** False for an account that signs in only with Microsoft or Google (no password here). */
       readonly hasPassword: boolean;
@@ -42,8 +54,20 @@ export interface RecoveryCodesPageOptions {
 
 const COPY = {
   en: {
-    title: 'Recovery codes',
+    title: 'Two-step sign-in',
     lead: 'Recovery codes let you sign in if you lose your phone. Each code works once.',
+    onLead: 'Two-step sign-in is on: signing in asks for your password and a code from your phone.',
+    offLead:
+      'Two-step sign-in is off. Turn it on so that a stolen password alone cannot open your account: signing in will also ask for a code from an authenticator app on your phone.',
+    turnedOff: 'Two-step sign-in is now off.',
+    turnOnConfirm: 'To turn it on, confirm it is you.',
+    turnOn: 'Turn on two-step sign-in',
+    turnOffTitle: 'Turn off two-step sign-in',
+    turnOffLead:
+      'Signing in will ask only for your password. Your recovery codes stop working. Confirm it is you to turn it off.',
+    turnOff: 'Turn off two-step sign-in',
+    required: 'Your organisation requires two-step sign-in, so it stays on.',
+    codesHeading: 'Recovery codes',
     remaining: (left: number) =>
       left === 1
         ? `You have 1 of ${String(SET_SIZE)} recovery codes left.`
@@ -67,8 +91,20 @@ const COPY = {
     back: 'Back',
   },
   ar: {
-    title: 'رموز الاسترداد',
+    title: 'التحقق بخطوتين',
     lead: 'تتيح لك رموز الاسترداد تسجيل الدخول إذا فقدت هاتفك. كل رمز يعمل مرة واحدة.',
+    onLead: 'التحقق بخطوتين مُفعّل: يطلب تسجيل الدخول كلمة مرورك ورمزًا من هاتفك.',
+    offLead:
+      'التحقق بخطوتين غير مُفعّل. فعّله حتى لا تكفي كلمة مرور مسروقة وحدها لفتح حسابك: سيطلب تسجيل الدخول أيضًا رمزًا من تطبيق مصادقة على هاتفك.',
+    turnedOff: 'تم إيقاف التحقق بخطوتين.',
+    turnOnConfirm: 'لتفعيله، أكّد أنك أنت.',
+    turnOn: 'تفعيل التحقق بخطوتين',
+    turnOffTitle: 'إيقاف التحقق بخطوتين',
+    turnOffLead:
+      'سيطلب تسجيل الدخول كلمة مرورك فقط، وتتوقف رموز الاسترداد عن العمل. أكّد أنك أنت لإيقافه.',
+    turnOff: 'إيقاف التحقق بخطوتين',
+    required: 'تشترط مؤسستك التحقق بخطوتين، لذا يبقى مُفعّلًا.',
+    codesHeading: 'رموز الاسترداد',
     remaining: (left: number) =>
       left === 1
         ? `بقي لديك رمز استرداد واحد من ${String(SET_SIZE)}.`
@@ -114,27 +150,79 @@ export const recoveryCodesPage = (options: RecoveryCodesPageOptions): string => 
 
   let lead: string = copy.lead;
   let body: string;
-  switch (options.state.kind) {
-    case 'unavailable':
-      body = `${alert('info', 'status', copy.unavailable)}\n  ${back}`;
-      break;
-    case 'not-enrolled':
-      body = `${alert('info', 'status', copy.notEnrolled)}\n  ${back}`;
-      break;
-    case 'enrolled': {
-      const { remaining, hasPassword, recent } = options.state;
-      lead = `${copy.lead} ${remaining === 0 ? copy.none : copy.remaining(remaining)}`;
-      const hidden = `<input type="hidden" name="returnTo" value="${escape(options.returnTo)}">
+  const hidden = `<input type="hidden" name="returnTo" value="${escape(options.returnTo)}">
     <input type="hidden" name="lang" value="${options.language}">${
       options.product === undefined
         ? ''
         : `\n    <input type="hidden" name="product" value="${options.product}">`
     }`;
+  const again = `/api/auth/login?lang=${options.language}${options.product === undefined ? '' : `&product=${options.product}`}&returnTo=${encodeURIComponent(recoveryCodesHref(options.language, options.returnTo, options.product))}`;
+  const passwordField = field(
+    'password',
+    copy.password,
+    '<input id="password" name="password" type="password" autocomplete="current-password" required>',
+    true,
+  );
+  switch (options.state.kind) {
+    case 'unavailable':
+      body = `${alert('info', 'status', copy.unavailable)}\n  ${back}`;
+      break;
+    case 'not-enrolled': {
+      const { hasPassword, recent, turnedOff } = options.state;
+      lead = copy.offLead;
+      const done = turnedOff === true ? alert('info', 'status', copy.turnedOff) : '';
+      if (hasPassword) {
+        body = `${done}<form method="post" action="${TURN_ON_PATH}">
+    ${hidden}
+    <p class="lead">${escape(copy.turnOnConfirm)}</p>
+    ${passwordField}
+    <button type="submit">${escape(copy.turnOn)}</button>
+  </form>
+  ${back}`;
+      } else if (recent) {
+        body = `${done}<form method="post" action="${TURN_ON_PATH}">
+    ${hidden}
+    <button type="submit">${escape(copy.turnOn)}</button>
+  </form>
+  ${back}`;
+      } else {
+        body = `${done}${alert('info', 'status', copy.noPassword)}
+  <div class="actions"><a class="button" href="${escape(again)}">${escape(copy.signInAgain)}</a></div>
+  ${back}`;
+      }
+      break;
+    }
+    case 'enrolled': {
+      const { remaining, hasPassword, recent, required } = options.state;
+      lead = `${copy.onLead} ${copy.lead} ${remaining === 0 ? copy.none : copy.remaining(remaining)}`;
+      const turnOff = required
+        ? alert('info', 'status', copy.required)
+        : hasPassword
+          ? `<form method="post" action="${TURN_OFF_PATH}">
+    ${hidden}
+    <h2>${escape(copy.turnOffTitle)}</h2>
+    <p class="lead">${escape(copy.turnOffLead)}</p>
+    ${field('offPassword', copy.password, '<input id="offPassword" name="password" type="password" autocomplete="current-password" required>', true)}
+    ${field('offCode', copy.code, '<input id="offCode" name="code" dir="ltr" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" spellcheck="false">', false)}
+    <details class="alt">
+      <summary>${escape(copy.useRecovery)}</summary>
+      ${field('offRecoveryCode', copy.recovery, '<input id="offRecoveryCode" name="recoveryCode" autocomplete="off" spellcheck="false">', false)}
+    </details>
+    <button type="submit" class="secondary">${escape(copy.turnOff)}</button>
+  </form>`
+          : recent
+            ? `<form method="post" action="${TURN_OFF_PATH}">
+    ${hidden}
+    <h2>${escape(copy.turnOffTitle)}</h2>
+    <button type="submit" class="secondary">${escape(copy.turnOff)}</button>
+  </form>`
+            : '';
       if (hasPassword) {
         body = `<form method="post" action="${NEW_RECOVERY_CODES_PATH}">
     ${hidden}
+    <h2>${escape(copy.codesHeading)}</h2>
     <p class="lead">${escape(copy.replace)} ${escape(copy.confirm)}</p>
-    ${field('password', copy.password, '<input id="password" name="password" type="password" autocomplete="current-password" required>', true)}
+    ${passwordField}
     ${codeField(copy.code, false)}
     <details class="alt">
       <summary>${escape(copy.useRecovery)}</summary>
@@ -142,6 +230,7 @@ export const recoveryCodesPage = (options: RecoveryCodesPageOptions): string => 
     </details>
     <button type="submit">${escape(copy.submit)}</button>
   </form>
+  ${turnOff}
   ${back}`;
       } else if (recent) {
         body = `<form method="post" action="${NEW_RECOVERY_CODES_PATH}">
@@ -149,9 +238,9 @@ export const recoveryCodesPage = (options: RecoveryCodesPageOptions): string => 
     <p class="lead">${escape(copy.replace)}</p>
     <button type="submit">${escape(copy.submit)}</button>
   </form>
+  ${turnOff}
   ${back}`;
       } else {
-        const again = `/api/auth/login?lang=${options.language}${options.product === undefined ? '' : `&product=${options.product}`}&returnTo=${encodeURIComponent(recoveryCodesHref(options.language, options.returnTo, options.product))}`;
         body = `${alert('info', 'status', copy.noPassword)}
   <div class="actions"><a class="button" href="${escape(again)}">${escape(copy.signInAgain)}</a></div>
   ${back}`;

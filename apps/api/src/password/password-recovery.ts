@@ -5,6 +5,8 @@ import {
   type PasswordPolicyService,
   type PasswordResetServiceOptions,
 } from '@munaxa/auth';
+import { createHmac, randomInt, timingSafeEqual } from 'node:crypto';
+
 import { prefixedId, sha256Hex, type PasswordHasher } from '@munaxa/crypto';
 import type {
   NotificationMessage,
@@ -31,6 +33,7 @@ import {
   joinInvitationEmail,
   passwordChangedEmail,
   twoStepResetEmail,
+  passwordResetCodeEmail,
   passwordResetEmail,
   type EmailLocale,
   type InvitingProduct,
@@ -104,6 +107,50 @@ export interface PasswordRecoveryOptions {
   readonly maxInFlight?: number;
   /** For tests: delivery retry pacing. */
   readonly retryDelayMs?: number;
+  /**
+   * The shared cache, for reset codes typed in a native app (`requestCode`, `redeemCode`). Absent:
+   * the apps' in-app reset answers `unavailable` and only links are sent.
+   */
+  readonly codes?: CachePort;
+}
+
+/**
+ * How a reset reaches the person. A link (the web page), or a short code they type in Munaxa's own
+ * app, which keeps the whole reset on the app's screens (owner request, 1 Dec 2026).
+ */
+export type ResetDelivery =
+  { readonly kind: 'link' } | { readonly kind: 'code'; readonly clientId: string };
+
+/** What typing a reset code did (`redeemCode`). Only `redeemed` carries a reset token. */
+export type RedeemCodeOutcome =
+  | {
+      readonly kind: 'redeemed';
+      readonly token: string;
+      readonly organisation: string;
+      readonly expiresInSeconds: number;
+    }
+  /** Wrong code, no code for that address, a used or expired code: one answer. */
+  | { readonly kind: 'invalid-code' }
+  /** Too many wrong codes for this request: the code is gone, ask for a new one. */
+  | { readonly kind: 'locked' }
+  | { readonly kind: 'unavailable' }
+  | { readonly kind: 'disabled' };
+
+/** Eight digits: what a person can read from an email and type on a phone. */
+export const RESET_CODE_DIGITS = 8;
+/** Wrong guesses one code survives. With 3 requests an hour per address, at most 15 guesses an hour. */
+export const RESET_CODE_MAX_ATTEMPTS = 5;
+const RESET_CODE = /^\d{8}$/;
+
+interface ResetCodeRecord {
+  readonly v: 1;
+  readonly tenantId: TenantId;
+  readonly userId: UserId;
+  /** The organisation key the code resets a password in (the credential's home). */
+  readonly organisation: string;
+  /** HMAC-SHA256(pepper, handle || code): the code itself is never stored. */
+  readonly mac: string;
+  readonly expiresAt: number;
 }
 
 export type RequestOutcome =
@@ -257,9 +304,14 @@ export class PasswordRecovery {
     readonly correlationId: CorrelationId;
     /** The language the request was made in; the account's own language wins (L-4). */
     readonly language?: EmailLocale | undefined;
+    /** A link (default) or a code for a native app's own reset screens. */
+    readonly delivery?: ResetDelivery | undefined;
   }): Promise<RequestOutcome> {
     const availability = this.availability;
     if (availability !== 'available') return { kind: availability };
+    const delivery: ResetDelivery = input.delivery ?? { kind: 'link' };
+    if (delivery.kind === 'code' && this.#options.codes === undefined)
+      return { kind: 'unavailable' };
 
     const organisation = input.organisation.trim();
     const identifier = input.identifier.trim();
@@ -297,10 +349,119 @@ export class PasswordRecovery {
           input.ipAddress,
           input.correlationId,
           input.language,
+          delivery,
         ),
       );
     }
     return { kind: 'accepted' };
+  }
+
+  /**
+   * A reset code typed in a native app, for the address (and organisation) typed when it was asked
+   * for. Right: the code is spent and a reset token is issued for the app to set the new password
+   * with (`complete`, exactly as a link's token). The token is Platform's ordinary one: hashed at
+   * rest, single use, bound to the password in force, and it lives the reset TTL.
+   *
+   * Every wrong guess counts before the code is compared (as two-step answers do), and the fifth
+   * ends the code. No code, a spent one and a wrong one are the same answer, so this says nothing
+   * about which addresses have accounts.
+   */
+  public async redeemCode(input: {
+    readonly clientId: string;
+    readonly organisation: string;
+    readonly identifier: string;
+    readonly code: string;
+    readonly correlationId: CorrelationId;
+  }): Promise<RedeemCodeOutcome> {
+    const availability = this.availability;
+    if (availability !== 'available') return { kind: availability };
+    const cache = this.#options.codes;
+    if (cache === undefined) return { kind: 'unavailable' };
+    const code = input.code.replaceAll(/\s/g, '');
+    const identifier = input.identifier.trim();
+    if (
+      !RESET_CODE.test(code) ||
+      identifier.length === 0 ||
+      identifier.length > MAX_IDENTIFIER ||
+      (input.organisation.trim() !== '' && !ORGANISATION_SHAPE.test(input.organisation.trim()))
+    ) {
+      return { kind: 'invalid-code' };
+    }
+    const handle = this.#codeHandle(input.clientId, input.organisation, identifier);
+    const attempts = await cache.increment(this.#codeKey('attempts', handle), 1, {
+      ttl: this.#options.ttl,
+    });
+    if (attempts > RESET_CODE_MAX_ATTEMPTS) {
+      await cache.delete(this.#codeKey('code', handle)).catch(() => false);
+      return { kind: 'locked' };
+    }
+    const record = await cache.get<ResetCodeRecord>(this.#codeKey('code', handle));
+    if (record?.v !== 1 || Date.now() >= record.expiresAt) return { kind: 'invalid-code' };
+    const expected = Buffer.from(record.mac, 'hex');
+    const given = Buffer.from(this.#codeMac(handle, code), 'hex');
+    if (expected.length !== given.length || !timingSafeEqual(expected, given)) {
+      if (attempts >= RESET_CODE_MAX_ATTEMPTS) {
+        await cache.delete(this.#codeKey('code', handle)).catch(() => false);
+        return { kind: 'locked' };
+      }
+      return { kind: 'invalid-code' };
+    }
+    // Spent before anything is issued, by exactly one of any concurrent right answers.
+    if (!(await cache.delete(this.#codeKey('code', handle)))) return { kind: 'invalid-code' };
+    await cache.delete(this.#codeKey('attempts', handle)).catch(() => false);
+
+    const account = await this.#options.directory.findById(record.tenantId, record.userId);
+    if (account === undefined || account.status === 'disabled' || account.passwordHash === null) {
+      return { kind: 'invalid-code' };
+    }
+    // A fresh Platform token for the app: never emailed, never logged, handed over once.
+    let token: string | undefined;
+    const issuer = this.#service(async (delivery) => {
+      if (delivery.userId === record.userId) token = delivery.token;
+    });
+    try {
+      await issuer.request(record.tenantId, account.identifier);
+    } catch (error) {
+      this.#log('error', 'auth.password_reset.code_issue_failed', {
+        correlationId: input.correlationId,
+        error: (error as Error).name,
+      });
+      return { kind: 'unavailable' };
+    }
+    if (token === undefined) return { kind: 'invalid-code' };
+    await this.#audit(
+      record.tenantId,
+      input.correlationId,
+      'auth.password.reset.requested',
+      'success',
+      record.userId,
+      { kind: 'app-code-confirmed', client: input.clientId },
+    );
+    return {
+      kind: 'redeemed',
+      token,
+      organisation: record.organisation,
+      expiresInSeconds: Math.floor(this.#options.ttl / 1_000),
+    };
+  }
+
+  /** What the app typed, folded as the directory folds it, for this client only. */
+  #codeHandle(clientId: string, organisation: string, identifier: string): string {
+    return sha256Hex(
+      `native-reset\u0000${clientId}\u0000${organisation.trim().toLowerCase()}\u0000${identifier
+        .trim()
+        .toLowerCase()}`,
+    );
+  }
+
+  #codeKey(kind: 'code' | 'attempts', handle: string): string {
+    return `identity:native-reset-${kind}:${handle}`;
+  }
+
+  #codeMac(handle: string, code: string): string {
+    return createHmac('sha256', this.#options.pepper)
+      .update(`reset-code\u0000${handle}\u0000${code}`)
+      .digest('hex');
   }
 
   /**
@@ -642,7 +803,9 @@ export class PasswordRecovery {
     ipAddress: string | undefined,
     correlationId: CorrelationId,
     language: EmailLocale | undefined,
+    delivery: ResetDelivery = { kind: 'link' },
   ): Promise<void> {
+    const typedOrganisation = organisation;
     const homes = this.#options.homes;
     let tenantId: TenantId | undefined;
     if (organisation === '') {
@@ -682,15 +845,29 @@ export class PasswordRecovery {
     // A service per request, so the delivery callback knows which organisation the link is for and
     // who it went to. Construction is free; every rule still lives in Platform.
     let recipient: UserId | undefined;
-    const reset = this.#service(async (delivery) => {
-      recipient = delivery.userId;
-      await this.#deliver(organisation, delivery, language);
+    const reset = this.#service(async (issued) => {
+      recipient = issued.userId;
+      if (delivery.kind === 'code') {
+        await this.#deliverCode(
+          this.#codeHandle(delivery.clientId, typedOrganisation, identifier),
+          organisation,
+          issued,
+          language,
+        );
+        return;
+      }
+      await this.#deliver(organisation, issued, language);
     });
 
     try {
       await reset.request(tenantId, identifier, {
         ...(ipAddress === undefined ? {} : { ipAddress }),
       });
+      if (recipient !== undefined && delivery.kind === 'code') {
+        // The link token Platform issued alongside was never sent anywhere: the code stands in for
+        // it, and a token is issued only when the right code comes back (`redeemCode`).
+        await reset.revokeAll(tenantId, recipient);
+      }
       if (recipient !== undefined) {
         await this.#audit(
           tenantId,
@@ -698,6 +875,7 @@ export class PasswordRecovery {
           'auth.password.reset.requested',
           'success',
           recipient,
+          delivery.kind === 'code' ? { kind: 'app-code', client: delivery.clientId } : undefined,
         );
       }
     } catch (error) {
@@ -757,6 +935,47 @@ export class PasswordRecovery {
       minutes,
     });
     await this.#send(transport, input, rendered, 'security.password-reset-requested');
+  }
+
+  /**
+   * A reset code for a native app: eight digits, kept only as an HMAC in the shared cache under what
+   * the app typed, with a fresh attempt budget. A new request replaces an earlier code.
+   */
+  async #deliverCode(
+    handle: string,
+    organisation: string,
+    input: DeliverResetInput,
+    language: EmailLocale | undefined,
+  ): Promise<void> {
+    const transport = this.#options.transport;
+    const cache = this.#options.codes;
+    if (transport === undefined || cache === undefined) throw new Error('no delivery transport');
+    if (!EMAIL.test(input.identifier)) throw new Error('identifier is not an email address');
+    const code = String(randomInt(0, 10 ** RESET_CODE_DIGITS)).padStart(RESET_CODE_DIGITS, '0');
+    const record: ResetCodeRecord = {
+      v: 1,
+      tenantId: input.tenantId,
+      userId: input.userId,
+      organisation,
+      mac: this.#codeMac(handle, code),
+      expiresAt: input.expiresAt,
+    };
+    const ttl = Math.max(1_000, input.expiresAt - Date.now());
+    await cache.set(this.#codeKey('code', handle), record, { ttl });
+    await cache.delete(this.#codeKey('attempts', handle)).catch(() => false);
+    const locale = (await this.#localeOf(input.tenantId, input.userId)) ?? language ?? 'en';
+    const minutes = Math.max(1, Math.round(ttl / 60_000));
+    try {
+      await this.#send(
+        transport,
+        input,
+        passwordResetCodeEmail({ locale, code, minutes }),
+        'security.password-reset-requested',
+      );
+    } catch (error) {
+      await cache.delete(this.#codeKey('code', handle)).catch(() => false);
+      throw error;
+    }
   }
 
   /**
