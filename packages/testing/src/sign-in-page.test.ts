@@ -40,7 +40,7 @@ describe('the product a sign-in is for', () => {
     expect(school).toContain('<div class="lockup" role="img" aria-label="Munaxa School">');
     expect(school).not.toContain('<div class="brand"');
     const group = signInPage(base);
-    expect(group).not.toContain('data-product');
+    expect(group).toContain('<html lang="en" dir="ltr">');
     expect(group).toContain('<div class="brand" role="img" aria-label="Munaxa">');
   });
 
@@ -48,17 +48,17 @@ describe('the product a sign-in is for', () => {
     const request = (client: string): string =>
       `/api/auth/oidc/authorize?response_type=code&client_id=${client}&state=s`;
     expect(signInPage({ ...base, returnTo: request('school-nonprod') })).toContain(
-      'data-product="school"',
+      '<html lang="en" dir="ltr" data-product="school">',
     );
     expect(signInPage({ ...base, returnTo: request('docs-munaxa-group') })).toContain(
-      'data-product="docs"',
+      '<html lang="en" dir="ltr" data-product="docs">',
     );
     for (const returnTo of [
       request('control-x'),
       request('schoolx'),
       '/school?client_id=school-a',
     ]) {
-      expect(signInPage({ ...base, returnTo })).not.toContain('data-product');
+      expect(signInPage({ ...base, returnTo })).not.toMatch(/<html[^>]*data-product/);
     }
   });
 
