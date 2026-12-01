@@ -236,12 +236,12 @@ export class NativeSignInService {
       if (!company || typedHint === undefined) return signInPage();
       // Back from the company's page and still not signed in here (another organisation than the
       // app named, or the sign-in did not finish): to the app, never round the loop again.
-      if (query.sso_returned === '1') {
+      if (query.sso_returned !== undefined) {
         return back({ error: 'access_denied', error_description: 'company_sign_in_failed' });
       }
       const started = await this.sso.start({
         email: typedHint,
-        returnTo: safeReturnTo(`${requestPath}&sso_returned=1`),
+        returnTo: safeReturnTo(`${withoutParameter(requestPath, 'sso_returned')}&sso_returned=1`),
         language: query.lang === 'ar' ? 'ar' : 'en',
         context: {
           origin: context.origin ?? '',
@@ -748,3 +748,15 @@ export class NativeSignInService {
     this.logger[level]({ event, correlationId: context.correlationId, ...fields }, event);
   }
 }
+
+/**
+ * [path] without any [name] parameter, so a value a crafted link carried cannot sit before the one
+ * this provider appends and defeat the loop guard (review L3).
+ */
+const withoutParameter = (path: string, name: string): string => {
+  const [pathname = '', search = ''] = path.split('?', 2);
+  const params = new URLSearchParams(search);
+  params.delete(name);
+  const rest = params.toString();
+  return rest === '' ? `${pathname}?` : `${pathname}?${rest}`;
+};

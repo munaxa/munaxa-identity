@@ -452,6 +452,20 @@ describe('a forgotten password, reset on the app’s own screens (ADR-0014)', ()
     expect(late.status).toBe(400);
   });
 
+  it('answers five guesses the same whether or not the address has an account (review M1)', async () => {
+    const answers: string[] = [];
+    for (let i = 0; i < 5; i += 1) {
+      const answer = await call('POST', 'password-reset/code', {
+        client_id: CLIENT,
+        identifier: 'nobody@nowhere.example.test',
+        code: '00000000',
+      });
+      answers.push(String(answer.body.error));
+    }
+    expect(answers.slice(0, 4)).toEqual(Array(4).fill('invalid_code'));
+    expect(answers[4]).toBe('expired');
+  });
+
   it('takes JSON only, and refuses an unknown client', async () => {
     const form = await fetch(`${base}/api/auth/native/password-reset`, {
       method: 'POST',
@@ -508,6 +522,16 @@ describe('company sign-in from the address typed in the app (ADR-0014)', () => {
     });
     expect(
       new URL(looped.headers.get('location') ?? '').searchParams.get('error_description'),
+    ).toBe('company_sign_in_failed');
+  });
+
+  it('a repeated sso_returned still ends the round trip (review L3)', async () => {
+    const answer = await fetch(
+      `${base}/api/auth/native/authorize?${new URLSearchParams({ ...common, sign_in: 'company', login_hint: 'person@example.test' }).toString()}&sso_returned=0&sso_returned=1`,
+      { redirect: 'manual' },
+    );
+    expect(
+      new URL(answer.headers.get('location') ?? '').searchParams.get('error_description'),
     ).toBe('company_sign_in_failed');
   });
 

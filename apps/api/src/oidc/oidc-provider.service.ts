@@ -276,12 +276,12 @@ export class OidcProviderService {
     clientId: string,
     back: (params: Record<string, string>) => AuthorizeOutcome,
   ): Promise<AuthorizeOutcome> {
-    if (query.sso_returned === '1') {
+    if (query.sso_returned !== undefined) {
       return back({ error: 'access_denied', error_description: 'company_sign_in_failed' });
     }
     const started = await this.sso.start({
       email,
-      returnTo: safeReturnTo(`${requestPath}&sso_returned=1`),
+      returnTo: safeReturnTo(`${withoutParameter(requestPath, 'sso_returned')}&sso_returned=1`),
       language: query.lang === 'ar' ? 'ar' : 'en',
       context: {
         origin: context.origin ?? '',
@@ -846,3 +846,15 @@ export class OidcProviderService {
     this.logger[level]({ event, correlationId: context.correlationId, ...fields }, event);
   }
 }
+
+/**
+ * [path] without any [name] parameter, so a value a crafted link carried cannot sit before the one
+ * this provider appends and defeat the loop guard (review L3).
+ */
+const withoutParameter = (path: string, name: string): string => {
+  const [pathname = '', search = ''] = path.split('?', 2);
+  const params = new URLSearchParams(search);
+  params.delete(name);
+  const rest = params.toString();
+  return rest === '' ? `${pathname}?` : `${pathname}?${rest}`;
+};

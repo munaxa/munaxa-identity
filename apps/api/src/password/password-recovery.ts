@@ -396,10 +396,13 @@ export class PasswordRecovery {
       return { kind: 'locked' };
     }
     const record = await cache.get<ResetCodeRecord>(this.#codeKey('code', handle));
-    if (record?.v !== 1 || Date.now() >= record.expiresAt) return { kind: 'invalid-code' };
-    const expected = Buffer.from(record.mac, 'hex');
+    const live = record?.v === 1 && Date.now() < record.expiresAt;
     const given = Buffer.from(this.#codeMac(handle, code), 'hex');
-    if (expected.length !== given.length || !timingSafeEqual(expected, given)) {
+    const expected = live ? Buffer.from(record.mac, 'hex') : given;
+    const right = live && expected.length === given.length && timingSafeEqual(expected, given);
+    if (!live || !right) {
+      // The fifth wrong guess ends the code whether or not there was one, so the answers to five
+      // guesses are the same for an address with an account and one without (review M1).
       if (attempts >= RESET_CODE_MAX_ATTEMPTS) {
         await cache.delete(this.#codeKey('code', handle)).catch(() => false);
         return { kind: 'locked' };
@@ -834,6 +837,19 @@ export class PasswordRecovery {
             select: { key: true },
           })
         )?.key ?? organisation;
+    }
+
+    // Codes are counted per account too, whichever way its organisation was spelled (blank or its
+    // key), so one account never gets more than 3 codes (15 guesses) an hour (review L2). Off the
+    // request path: the caller already had the uniform answer.
+    if (delivery.kind === 'code' && holder !== undefined) {
+      const perAccount = await this.#options.limiter.check({
+        method: 'POST',
+        path: '/auth/password/forgot/app-code',
+        tenantId: ROOT_TENANT_ID,
+        userId: sha256Hex(`${tenantId}\u0000${holder.userId}`),
+      });
+      if (perAccount.degraded === true || !perAccount.allowed) return;
     }
 
     // An account with no password signs in through its company's directory, and its password is

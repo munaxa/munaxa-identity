@@ -44,7 +44,9 @@ eight-digit code instead of a link (`PasswordRecovery.request` with `delivery: c
 uniform answer, request limits (3 an hour per address, per client address), and no lookup on the
 request path. The code is kept only as `HMAC-SHA256(pepper, handle ‖ code)` in the shared cache,
 under a digest of the client, organisation and address as typed. `POST …/password-reset/code` counts
-every guess before comparing; the fifth wrong guess ends the code. A right code is spent once and
+every guess before comparing; the fifth wrong guess ends the code, and answers the same whether or
+not there was one. Codes are also counted per account (3 an hour), whichever way the
+organisation was typed. A right code is spent once and
 exchanged for Platform's ordinary reset token, which `POST …/password-reset/new-password` spends
 exactly as the web page spends a link's: one transaction, every session ended, "password changed"
 email. Every route is JSON only and refuses `Sec-Fetch-Site: cross-site`.

@@ -89,6 +89,8 @@ export class OidcProviderController {
       const value = query[key];
       params[key] = typeof value === 'string' ? value : undefined;
     }
+    // Any `sso_returned`, repeated ones included, means "back from the company's page" (review L3).
+    if (query.sso_returned !== undefined) params.sso_returned = '1';
     const jar = (request as Request & { cookies?: Record<string, string> }).cookies ?? {};
     const outcome = await this.oidc.authorize(
       params as AuthorizeQuery,
