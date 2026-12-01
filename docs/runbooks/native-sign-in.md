@@ -19,10 +19,10 @@ MFA reset or a disablement end it like any other.
 
 ## Configuration
 
-| Variable                  | Value                                                                                            |
-| ------------------------- | ------------------------------------------------------------------------------------------------ |
-| `IDENTITY_NATIVE_SIGN_IN` | `enabled` or `disabled` (default). Disabled, every route answers 404.                            |
-| `IDENTITY_NATIVE_CLIENTS` | `work-mobile\|https://work.example.com/app/signed-in` (`;` between clients; spaces between URIs) |
+| Variable                  | Value                                                                                                                                                     |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `IDENTITY_NATIVE_SIGN_IN` | `enabled` or `disabled` (default). Disabled, every route answers 404.                                                                                     |
+| `IDENTITY_NATIVE_CLIENTS` | `work-mobile\|https://work.example.com/app/signed-in` (`;` between clients; spaces between URIs; an optional third part names exchange clients, ADR-0013) |
 
 There is **no client secret**: an app cannot keep one, and pretending otherwise only moves the
 secret into every copy of the app. A code is bound to the app by the PKCE verifier only the app
@@ -109,6 +109,16 @@ Send `content-type: application/json`; anything else is `415 invalid_request`. A
 choice is finished only by the client that received it and with the same `user-agent` (as on the
 web). That keeps apps and devices apart; it is not secret, so the real protection is that each
 step is single use, short lived and inside the attempt budgets. Refresh and revoke are unchanged.
+
+## A product that keeps its own session (ADR-0013)
+
+Munaxa School's API accepts only its own session. The School apps sign in with the form above, then
+send the access token to School's server **at once**; School exchanges it at
+`POST /api/auth/oidc/token` (RFC 8693, School's client secret) for the id token its browser callback
+gets, and opens its own session. The exchange works once, only for a sign-in of an app that names
+School's client as an exchange client (`IDENTITY_NATIVE_CLIENTS`, third part:
+`school-mobile|https://school.example.com/app/signed-in|school-nonprod`), only within the step-up
+window, and it ends the app's Identity session. The app keeps School's tokens only.
 
 ## What the app must do
 
