@@ -387,6 +387,12 @@ export const sendEmail = async (
   message: NotificationMessage,
   options: { readonly maxAttempts?: number; readonly retryDelayMs?: number } = {},
 ): Promise<DeliveryResult> => {
+  // A login with no email address (ADR-0015) has the identifier `employee:<id>`: never a
+  // recipient, whatever flow got here.
+  const recipient = message.recipient.email;
+  if (recipient === undefined || !recipient.includes('@')) {
+    return { delivered: false, error: 'NoRecipient', retryable: false };
+  }
   const maxAttempts = options.maxAttempts ?? 3;
   const retryDelay = options.retryDelayMs ?? 250;
   let last: DeliveryResult = { delivered: false, error: 'not attempted' };

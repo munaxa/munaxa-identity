@@ -5,7 +5,7 @@ import {
   type IdentityEnvironment,
 } from '@identity/config';
 import { anonymousAuditEvent } from '@munaxa/audit';
-import { toCorrelationId, type TenantId, type UserId } from '@munaxa/types';
+import { cacheKey, toCorrelationId, type TenantId, type UserId } from '@munaxa/types';
 import type { Logger } from 'pino';
 
 import { PrismaService } from '../persistence/prisma.service.js';
@@ -16,6 +16,11 @@ import {
   unusedInvitation,
 } from '../account/account-invitations.js';
 import type { InvitingProduct } from '../delivery/messages.js';
+import {
+  employeeNumberOf,
+  isWithoutEmail,
+  type EmployeeNumber,
+} from '../account/employee-numbers.js';
 import { ENVIRONMENT, LOGGER, SECURITY_STACK } from '../tokens.js';
 import { OidcProviderService, type OidcRequestContext } from './oidc-provider.service.js';
 
@@ -50,9 +55,18 @@ import { OidcProviderService, type OidcRequestContext } from './oidc-provider.se
  *   organisation's connection is refused.
  * - **Grants nothing.** No role is assigned here: what the person may do is decided by the product
  *   that invited them.
+ * - **Staff with no email address (ADR-0015).** With `employeeNumber` and no `email`, a login with no
+ *   address is made (`without-email`): nothing is emailed, and the person signs in with the
+ *   organisation and that number once they set a password with a setup code
+ *   (`OidcSetupCodeService`). A retry answers the same login, if this client made it. With an
+ *   `email`, the number is given only to an account this request made or invited again.
  */
 
-export type InviteResult = 'invited' | 'reinvited' | 'exists' | 'company-sign-in' | 'disabled';
+export type InviteResult =
+  'invited' | 'reinvited' | 'exists' | 'company-sign-in' | 'disabled' | 'without-email';
+
+/** At most this many logins with no email address per organisation per UTC day, per client. */
+export const WITHOUT_EMAIL_PER_DAY = 200;
 
 export type AccountInviteOutcome =
   | {
@@ -104,8 +118,18 @@ export class OidcAccountsService {
       return { ok: false, status: 403, error: 'invitations_not_allowed' };
     }
 
-    const address = invitableAddress(body['email']);
-    if (address === undefined) return { ok: false, status: 400, error: 'invalid_email' };
+    const rawNumber = body['employeeNumber'];
+    const number = employeeNumberOf(rawNumber);
+    if (rawNumber !== undefined && rawNumber !== null && number === undefined) {
+      return { ok: false, status: 400, error: 'invalid_employee_number' };
+    }
+    const rawEmail = body['email'];
+    const withoutEmail =
+      (rawEmail === undefined || rawEmail === null || rawEmail === '') && number !== undefined;
+    const address = withoutEmail ? undefined : invitableAddress(rawEmail);
+    if (!withoutEmail && address === undefined) {
+      return { ok: false, status: 400, error: 'invalid_email' };
+    }
 
     const named = typeof body['organisation'] === 'string' ? body['organisation'] : undefined;
     if (servesManyOrganisations(client) && named === undefined) {
@@ -126,6 +150,22 @@ export class OidcAccountsService {
     const organisation = served.key;
     const correlationId = toCorrelationId(context.correlationId);
     const invitedBy = `oidc-client:${client.clientId}`;
+    if (address === undefined) {
+      return this.inviteWithoutEmail(
+        tenantId,
+        number as EmployeeNumber,
+        invitedBy,
+        client,
+        context,
+      );
+    }
+    // The number must be free, or already this address's, before anything is made or sent.
+    if (number !== undefined) {
+      const holder = await this.invitations.findByEmployeeNumber(tenantId, number);
+      if (holder !== undefined && holder.identifier?.trim().toLowerCase() !== address.email) {
+        return { ok: false, status: 409, error: 'employee_number_taken' };
+      }
+    }
     const delivery = {
       tenantId,
       organisation,
@@ -154,6 +194,9 @@ export class OidcAccountsService {
       if (!unusedInvitation(existing)) return this.done(200, 'exists', undefined, client, context);
       const sent = await this.invitations.send(delivery);
       if (sent !== 'sent') return this.undelivered(sent, client, context);
+      if (!(await this.numbered(tenantId, existing.id, number, invitedBy))) {
+        return { ok: false, status: 409, error: 'employee_number_taken' };
+      }
       return this.done(200, 'reinvited', existing.id, client, context);
     }
 
@@ -181,12 +224,77 @@ export class OidcAccountsService {
     if (!this.invitations.deliverable) return this.undelivered('unavailable', client, context);
     const id = await this.invitations.createLocal({ tenantId, address, createdBy: invitedBy });
     if (id === undefined) return { ok: false, status: 409, error: 'try_again' };
+    if (!(await this.numbered(tenantId, id, number, invitedBy))) {
+      return { ok: false, status: 409, error: 'employee_number_taken' };
+    }
     const sent = await this.invitations.send(delivery);
     if (sent !== 'sent') {
       // Keep the account (an unchecked local account can be invited again), report the failure.
       return this.undelivered(sent, client, context);
     }
     return this.done(201, 'invited', id, client, context);
+  }
+
+  /**
+   * A login with no email address (ADR-0015): the one this client already made for this number (a
+   * retry), or a new one. A number another login holds, or one another product made, is refused.
+   */
+  private async inviteWithoutEmail(
+    tenantId: TenantId,
+    number: EmployeeNumber,
+    invitedBy: string,
+    client: { readonly clientId: string },
+    context: OidcRequestContext,
+  ): Promise<AccountInviteOutcome> {
+    const existing = await this.invitations.findByEmployeeNumber(tenantId, number);
+    if (existing !== undefined) {
+      if (
+        existing.identifier === undefined ||
+        !isWithoutEmail(existing.identifier) ||
+        existing.createdBy !== invitedBy
+      ) {
+        return { ok: false, status: 409, error: 'employee_number_taken' };
+      }
+      if (existing.status !== 'active') {
+        return this.done(200, 'disabled', undefined, client, context);
+      }
+      return this.done(200, 'without-email', existing.id, client, context);
+    }
+    if (!(await this.withinDailyAllowance(tenantId, client.clientId))) {
+      return { ok: false, status: 429, error: 'too_many_new_accounts' };
+    }
+    const id = await this.invitations.createWithoutEmail({
+      tenantId,
+      employeeNumber: number,
+      createdBy: invitedBy,
+    });
+    if (id === undefined) return { ok: false, status: 409, error: 'employee_number_taken' };
+    await this.audit(tenantId, context, id, 'config.changed', {
+      change: 'account.created-without-email',
+      invitedBy: client.clientId,
+    });
+    return this.done(201, 'without-email', id, client, context);
+  }
+
+  /** Gives an account this request made or invited the number; false when another login holds it. */
+  private async numbered(
+    tenantId: TenantId,
+    id: UserId,
+    number: EmployeeNumber | undefined,
+    by: string,
+  ): Promise<boolean> {
+    if (number === undefined) return true;
+    return (await this.invitations.setEmployeeNumber(tenantId, id, number, by)) !== 'taken';
+  }
+
+  private async withinDailyAllowance(tenantId: TenantId, clientId: string): Promise<boolean> {
+    const day = new Date().toISOString().slice(0, 10);
+    const used = await this.security.cache.increment(
+      cacheKey('oidc', 'accounts-without-email', `${tenantId}:${clientId}:${day}`),
+      1,
+      { ttl: 26 * 60 * 60 * 1_000 },
+    );
+    return used <= WITHOUT_EMAIL_PER_DAY;
   }
 
   private done(
@@ -216,7 +324,7 @@ export class OidcAccountsService {
     tenantId: TenantId,
     context: OidcRequestContext,
     userId: UserId,
-    name: 'auth.provider.linked',
+    name: 'auth.provider.linked' | 'config.changed',
     payload: Readonly<Record<string, unknown>>,
   ): Promise<void> {
     await this.security.audit

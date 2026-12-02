@@ -122,13 +122,51 @@ type Decision =
   | { readonly kind: 'reset'; readonly sessions: number; readonly requestedBy?: string }
   | { readonly kind: 'pending'; readonly at: number; readonly first: boolean };
 
+/**
+ * Whether an account holds a product's administration grant or a privileged role, or lost any role
+ * in the last `DEMOTION_MEMORY_MS`. Used by the two-step reset and by setup codes, at issue and at
+ * redemption (ADR-0015, review M-1).
+ */
+export const privilegedAccount = async (
+  security: Pick<SecurityStack, 'productGrants' | 'roles' | 'mfaPolicy'>,
+  prisma: PrismaService,
+  tenantId: TenantId,
+  userId: UserId,
+): Promise<boolean> => {
+  const grants = await security.productGrants.current(tenantId, userId);
+  if (ADMINISTERED_PRODUCTS.some((product) => grants.includes(product.administrationGrant))) {
+    return true;
+  }
+  const held = await security.roles.listAssignments(tenantId, userId);
+  if (held.some((assignment) => security.mfaPolicy.isPrivilegedRole(assignment.roleId))) {
+    return true;
+  }
+  const revoked = await prisma.withTenant(tenantId, (tx) =>
+    tx.identityAuditEvent.findFirst({
+      where: {
+        tenantId,
+        eventName: 'authz.role.revoked',
+        occurredAt: { gte: new Date(Date.now() - DEMOTION_MEMORY_MS) },
+        event: { path: ['target', 'id'], equals: userId },
+      },
+      select: { sequence: true },
+    }),
+  );
+  return revoked !== null;
+};
+
 @Injectable()
 export class OrganisationTwoStepService {
   public constructor(
     @Inject(SECURITY_STACK) private readonly security: SecurityStack,
     @Inject(PrismaService) private readonly prisma: PrismaService,
     private readonly roles: OrganisationRolesService,
-  ) {}
+  ) {
+    // Setup codes are refused at redemption for an account that became privileged since (M-1).
+    this.security.recovery.usePrivilegedCheck((tenantId, userId) =>
+      this.privileged(tenantId, userId),
+    );
+  }
 
   public async reset(
     admin: Administrator,
@@ -313,27 +351,8 @@ export class OrganisationTwoStepService {
    * administrator alone may not reset it. The last is what stops "demote, then reset" (H1); it
    * counts every revocation, by an administrator or by Munaxa staff, whatever the role was.
    */
-  private async privileged(tenantId: TenantId, userId: UserId): Promise<boolean> {
-    const grants = await this.security.productGrants.current(tenantId, userId);
-    if (ADMINISTERED_PRODUCTS.some((product) => grants.includes(product.administrationGrant))) {
-      return true;
-    }
-    const held = await this.security.roles.listAssignments(tenantId, userId);
-    if (held.some((assignment) => this.security.mfaPolicy.isPrivilegedRole(assignment.roleId))) {
-      return true;
-    }
-    const revoked = await this.prisma.withTenant(tenantId, (tx) =>
-      tx.identityAuditEvent.findFirst({
-        where: {
-          tenantId,
-          eventName: 'authz.role.revoked',
-          occurredAt: { gte: new Date(Date.now() - DEMOTION_MEMORY_MS) },
-          event: { path: ['target', 'id'], equals: userId },
-        },
-        select: { sequence: true },
-      }),
-    );
-    return revoked !== null;
+  public async privileged(tenantId: TenantId, userId: UserId): Promise<boolean> {
+    return privilegedAccount(this.security, this.prisma, tenantId, userId);
   }
 
   /**

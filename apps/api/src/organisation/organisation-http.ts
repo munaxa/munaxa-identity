@@ -43,13 +43,26 @@ export const ROLES_STATUS: Record<RolesRefusal, readonly [number, string]> = {
   'reset-unavailable': [503, 'TWO_STEP_RESET_UNAVAILABLE'],
   // The approving administrator was made one by the administrator who asked, or after the request.
   'second-administrator-required': [403, 'SECOND_ADMINISTRATOR_REQUIRED'],
+  'invalid-employee-number': [400, 'INVALID_EMPLOYEE_NUMBER'],
+  // Another sign-in of this organisation has the number.
+  'employee-number-taken': [409, 'EMPLOYEE_NUMBER_TAKEN'],
+  // A login with no email address signs in only by its number, so it keeps one.
+  'employee-number-required': [409, 'EMPLOYEE_NUMBER_REQUIRED'],
+  // A setup code is for a login with no email address; one with an address resets by email.
+  'has-email': [409, 'ACCOUNT_HAS_EMAIL'],
+  // Administrators and holders of privileged roles get their setup code from Munaxa.
+  'privileged-account': [409, 'PRIVILEGED_ACCOUNT'],
+  'setup-code-limit': [429, 'SETUP_CODE_DAILY_LIMIT'],
+  'setup-code-unavailable': [503, 'SETUP_CODE_UNAVAILABLE'],
 };
 
 export const refuse = (response: Response, refusal: RolesRefusal): void => {
   const [status, code] = ROLES_STATUS[refusal];
   if (refusal === 'rate-limited') response.setHeader('retry-after', '60');
   if (refusal === 'invited-recently') response.setHeader('retry-after', '600');
-  if (refusal === 'reset-limit') response.setHeader('retry-after', '3600');
+  if (refusal === 'reset-limit' || refusal === 'setup-code-limit') {
+    response.setHeader('retry-after', '3600');
+  }
   response.status(status).json({ code });
 };
 

@@ -751,10 +751,12 @@ export class OidcProviderService {
       nonce: claims.nonce,
       amr: claims.amr,
       ...(claims.mfa ? { acr: 'mfa' } : {}),
-      email: claims.email,
+      // A login with no email address (ADR-0015) has no address to give: its placeholder
+      // identifier is never an `email` claim, and the product finds it by `sub` alone.
+      ...(claims.email.includes('@') ? { email: claims.email } : {}),
       // The truth, not a promise: Docs and School find their user by this address, and only
       // trust it when it is checked (review L-2 of identity#33).
-      email_verified: claims.emailVerified,
+      email_verified: claims.email.includes('@') && claims.emailVerified,
       tid: claims.tenantId,
       org: claims.organisation,
     });

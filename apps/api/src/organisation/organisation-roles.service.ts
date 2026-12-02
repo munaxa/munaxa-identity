@@ -106,7 +106,15 @@ export type RolesRefusal =
   | 'account-elsewhere'
   | 'reset-limit'
   | 'reset-unavailable'
-  | 'second-administrator-required';
+  | 'second-administrator-required'
+  // Employee numbers and setup codes (ADR-0015).
+  | 'invalid-employee-number'
+  | 'employee-number-taken'
+  | 'employee-number-required'
+  | 'has-email'
+  | 'privileged-account'
+  | 'setup-code-limit'
+  | 'setup-code-unavailable';
 
 export type RolesOutcome<T> =
   { readonly ok: true; readonly value: T } | { readonly ok: false; readonly refusal: RolesRefusal };

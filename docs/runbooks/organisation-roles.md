@@ -107,7 +107,7 @@ second factor, because that is what the product's member list shows them.
 | `POST /accounts/{accountId}/invitation`   | administrator | `200`: `{ "accountId", "result": "reinvited" }`                                                                                                   |
 | `DELETE /accounts/{accountId}/invitation` | administrator | `200`: `{ "accountId", "revoked": true, "rolesRemoved": [<role key>] }`                                                                           |
 
-`POST /accounts` body: `{ "email", "displayName"?, "locale"?: "en" | "ar", "role"?: "<product role key>" }`.
+`POST /accounts` body: `{ "email", "employeeNumber"?, "displayName"?, "locale"?: "en" | "ar", "role"?: "<product role key>" }` (`email` may be left out when `employeeNumber` is given, ADR-0015).
 `result` is one of:
 
 - `invited`: a new account was made with a password nobody knows, and the person was emailed a link
@@ -217,6 +217,38 @@ receives says "join with your existing account", which tells the person, not the
 Nobody can make a second account in a colleague's name: the invitation joins the one account the
 address has, only when its owner uses the link, and gives that person only the role this
 organisation chose, here.
+
+## Employee numbers and logins with no email address (ADR-0015, 2 Dec 2026)
+
+Staff sign in with their organisation, their employee number and their password. A product sends the
+number; Identity keeps it unique per organisation and decides.
+
+| Method and path                             | Caller        | Success                                                                                  |
+| ------------------------------------------- | ------------- | ---------------------------------------------------------------------------------------- |
+| `POST /accounts` with `employeeNumber`      | administrator | as above, plus `"employeeNumber"`; with no `email`, `"result": "without-email"`          |
+| `PUT /accounts/{accountId}/employee-number` | administrator | `200 { "accountId", "employeeNumber" \| null, "changed" }`                               |
+| `POST /accounts/{accountId}/setup-code`     | administrator | `200 { "accountId", "code", "expiresAt", "organisation", "employeeNumber" }`, `no-store` |
+
+- **Number shape:** a letter or digit, then up to 63 letters, digits, `.`, `_`, `/`, `-` (never an
+  `@`); matched without case. Anything else is `400 INVALID_EMPLOYEE_NUMBER`.
+- **`POST /accounts` without `email`** adds a login with no address: identifier
+  `employee:<account id>`, a password nobody knows, nothing emailed. A retry with the same number
+  answers the same account. A number held by a login with an address, or by another address, is
+  `409 EMPLOYEE_NUMBER_TAKEN`; nothing is made.
+- **`PUT …/employee-number`** `{ "employeeNumber": "<number>" | null }` sets, changes or removes it.
+  A login with no address keeps one always (`409 EMPLOYEE_NUMBER_REQUIRED`).
+- **The setup code** is a password reset by the administrator, for the person to choose their own
+  password: same caller rules as the two-step reset below (second factor and a fresh confirmation
+  spent by this call). Refused for a login with an address (`409 ACCOUNT_HAS_EMAIL`), the caller's own
+  (`SELF_ASSIGNMENT`), an administrator, privileged holder or anyone who lost a role in the last 30
+  days (`409 PRIVILEGED_ACCOUNT`), more than 100 per organisation per UTC day
+  (`429 SETUP_CODE_DAILY_LIMIT`, `retry-after`), or with password reset switched off
+  (`503 SETUP_CODE_UNAVAILABLE`). Eight digits, 72 hours, five wrong answers, one live code per
+  person; the code is never stored in clear, logged or shown again. The person types it with their
+  organisation and number on the sign-in page ("First time? Use a setup code", Munaxa Work only) or
+  in the app (`docs/runbooks/native-sign-in.md`).
+- The directory answers `"email": null` for a login with no address, and `"employeeNumber"` for
+  every login (null when none).
 
 ## Two-step reset (lost device, 1 Dec 2026)
 

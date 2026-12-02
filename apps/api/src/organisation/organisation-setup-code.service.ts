@@ -1,0 +1,237 @@
+import { Inject, Injectable } from '@nestjs/common';
+import { anonymousAuditEvent } from '@munaxa/audit';
+import { cacheKey, toCorrelationId, type UserId } from '@munaxa/types';
+
+import { SECURITY_STACK } from '../tokens.js';
+import type { SecurityStack } from '../platform/security.js';
+import { PrismaService } from '../persistence/prisma.service.js';
+import { isWithoutEmail } from '../account/employee-numbers.js';
+
+import {
+  OrganisationRolesService,
+  type Administrator,
+  type RolesOutcome,
+  type RolesRefusal,
+} from './organisation-roles.service.js';
+import { OrganisationTwoStepService } from './organisation-two-step.service.js';
+
+/**
+ * A setup code for a member with no email address (ADR-0015, owner decision 2 Dec 2026): their
+ * organisation's administrator asks for it in the product, hands it to the person, and the person
+ * types it with their organisation and employee number to choose their own password, for the first
+ * time or after forgetting it. The administrator never chooses, sees or knows the password.
+ *
+ *     POST …/products/:product/accounts/:accountId/setup-code
+ *     → 200 { accountId, code, expiresAt, organisation, employeeNumber }
+ *
+ * **Who may ask** is the two-step reset's administrator: the product's credential, the
+ * administrator's own token, the administration grant held now, a session that passed a second
+ * factor, and a fresh confirmation (`MFA_REAUTH_WINDOW`), spent by this one request.
+ *
+ * **For whom:**
+ *
+ * - only a login of their own organisation with **no email address** (`ACCOUNT_HAS_EMAIL`
+ *   otherwise: a person with an address resets by email, with nobody in between), active, and made
+ *   through this product (`ACCOUNT_NOT_FOUND` otherwise: one product's administrator cannot reset a
+ *   sign-in another product gave);
+ * - never their own (`SELF_ASSIGNMENT`);
+ * - never an administrator or a holder of a privileged role, or anyone who lost a role in the last
+ *   30 days (`PRIVILEGED_ACCOUNT`): a code is a password reset, and one administrator alone must not
+ *   be able to take over another's sign-in. Munaxa staff help those people (`operator-cli`).
+ *
+ * **Limits:** `SETUP_CODES_PER_DAY` per organisation per UTC day. The code itself: eight digits,
+ * 72 hours, five wrong answers, one live code per person (`PasswordRecovery.issueSetupCode`).
+ * Every request and refusal is in the chained audit trail.
+ */
+
+/** At most this many setup codes per organisation per UTC day: a busy onboarding day. */
+export const SETUP_CODES_PER_DAY = 100;
+
+const ACCOUNT_ID = /^[A-Za-z0-9_-]{1,64}$/;
+
+/**
+ * Counts one setup code against the organisation's UTC day, whichever product asked (the
+ * organisation API or a product's client, `OidcSetupCodeService`); the count after this one.
+ */
+export const countSetupCode = async (
+  security: SecurityStack,
+  tenantId: string,
+): Promise<number> => {
+  const day = new Date().toISOString().slice(0, 10);
+  return security.cache.increment(
+    cacheKey('organisation', 'setup-codes', `${tenantId}:${day}`),
+    1,
+    {
+      ttl: 26 * 60 * 60 * 1_000,
+    },
+  );
+};
+
+/** Who made an account through a product: only that product may give it a setup code. */
+export const madeBy = (createdBy: string | null, prefix: string): boolean =>
+  createdBy !== null && createdBy.startsWith(prefix);
+
+/** Made by exactly this OIDC client (`school` must not match `school-mobile`: review L-7). */
+export const madeByClient = (createdBy: string | null, clientId: string): boolean =>
+  createdBy === `oidc-client:${clientId}`;
+
+export interface SetupCodeAnswer {
+  readonly accountId: string;
+  /** Eight digits, shown once to the administrator; never stored, logged or shown again. */
+  readonly code: string;
+  readonly expiresAt: string;
+  /** What the person types with the code: their organisation and their employee number. */
+  readonly organisation: string;
+  readonly employeeNumber: string;
+}
+
+const refuse = <T>(refusal: RolesRefusal): RolesOutcome<T> => ({ ok: false, refusal });
+
+@Injectable()
+export class OrganisationSetupCodeService {
+  public constructor(
+    @Inject(SECURITY_STACK) private readonly security: SecurityStack,
+    @Inject(PrismaService) private readonly prisma: PrismaService,
+    private readonly roles: OrganisationRolesService,
+    private readonly twoStep: OrganisationTwoStepService,
+  ) {}
+
+  public async issue(
+    admin: Administrator,
+    accountId: string,
+  ): Promise<RolesOutcome<SetupCodeAnswer>> {
+    if (!ACCOUNT_ID.test(accountId)) return refuse('invalid-request');
+    if (this.security.recovery.availability !== 'available') {
+      return this.refused(admin, 'setup-code-unavailable', accountId);
+    }
+    if (accountId === admin.userId) return this.refused(admin, 'self-assignment', accountId);
+    const reauthentication = this.security.reauthentication;
+    const confirmed = await reauthentication.confirmedAt(
+      admin.tenantId,
+      admin.sessionId,
+      admin.sessionCreatedAt,
+    );
+    if (confirmed === undefined) return this.refused(admin, 'reauthentication-required', accountId);
+
+    const userId = accountId as UserId;
+    const row = await this.prisma.withTenant(admin.tenantId, (tx) =>
+      tx.identityAccount.findFirst({
+        where: { tenantId: admin.tenantId, id: userId },
+        select: {
+          identifier: true,
+          employeeNumber: true,
+          status: true,
+          passwordHash: true,
+          createdBy: true,
+        },
+      }),
+    );
+    if (row === null) return this.refused(admin, 'account-not-found', accountId);
+    if (row.status !== 'active' || row.passwordHash === null) {
+      return this.refused(admin, 'account-disabled', accountId);
+    }
+    if (!isWithoutEmail(row.identifier) || row.employeeNumber === null) {
+      return this.refused(admin, 'has-email', accountId);
+    }
+    // Only a login this product made: another product's staff are that product's to help.
+    if (!madeBy(row.createdBy, `organisation-api:${admin.product.key}:`)) {
+      return this.refused(admin, 'account-not-found', accountId);
+    }
+    if (!(await this.administers(admin))) return this.refused(admin, 'forbidden', accountId);
+    if (await this.twoStep.privileged(admin.tenantId, userId)) {
+      return this.refused(admin, 'privileged-account', accountId);
+    }
+    // One confirmation, one code, however many requests arrive at once.
+    const claimed = await this.security.cache.setIfAbsent(
+      cacheKey(
+        'organisation',
+        'setup-code-step-up',
+        admin.tenantId,
+        admin.sessionId,
+        String(confirmed),
+      ),
+      1,
+      { ttl: reauthentication.windowMs },
+    );
+    if (!claimed) return this.refused(admin, 'reauthentication-required', accountId);
+    if (!(await this.withinDailyAllowance(admin))) {
+      return this.refused(admin, 'setup-code-limit', accountId);
+    }
+    const organisation = await this.prisma.identityTenant.findUnique({
+      where: { id: admin.tenantId },
+      select: { key: true },
+    });
+    if (organisation === null) return this.refused(admin, 'account-not-found', accountId);
+    const issued = await this.security.recovery.issueSetupCode({
+      tenantId: admin.tenantId,
+      userId,
+      organisation: organisation.key,
+      employeeNumber: row.employeeNumber,
+    });
+    if (issued === undefined) return this.refused(admin, 'setup-code-unavailable', accountId);
+    await reauthentication.clear(admin.tenantId, admin.sessionId).catch(() => {});
+    await this.security.audit.write(
+      anonymousAuditEvent(admin.tenantId, toCorrelationId(admin.correlationId), {
+        name: 'config.changed',
+        outcome: 'success',
+        actor: { kind: 'user', id: admin.userId },
+        target: { type: 'account', id: userId },
+        payload: {
+          change: 'account.setup-code.issued',
+          product: admin.product.key,
+          via: 'organisation-api',
+          expiresAt: new Date(issued.expiresAt).toISOString(),
+        },
+      }),
+    );
+    return {
+      ok: true,
+      value: {
+        accountId,
+        code: issued.code,
+        expiresAt: new Date(issued.expiresAt).toISOString(),
+        organisation: organisation.key,
+        employeeNumber: row.employeeNumber,
+      },
+    };
+  }
+
+  private async administers(admin: Administrator): Promise<boolean> {
+    const grants = await this.security.productGrants.current(admin.tenantId, admin.userId);
+    return grants.includes(admin.product.administrationGrant);
+  }
+
+  /** Counts this code against the organisation's day; false once spent. */
+  private async withinDailyAllowance(admin: Administrator): Promise<boolean> {
+    const used = await countSetupCode(this.security, admin.tenantId);
+    if (used === SETUP_CODES_PER_DAY + 1) {
+      process.stderr.write(
+        `${JSON.stringify({
+          level: 'warn',
+          event: 'organisation.setup_code_limit_reached',
+          alert: true,
+          tenantId: admin.tenantId,
+          product: admin.product.key,
+          correlationId: admin.correlationId,
+        })}\n`,
+      );
+    }
+    return used <= SETUP_CODES_PER_DAY;
+  }
+
+  private async refused<T>(
+    admin: Administrator,
+    refusal: RolesRefusal,
+    accountId: string,
+  ): Promise<RolesOutcome<T>> {
+    await this.roles.recordRefusal(
+      admin.tenantId,
+      admin.userId,
+      admin.correlationId,
+      admin.product,
+      refusal,
+      { change: 'account.setup-code', account: ACCOUNT_ID.test(accountId) ? accountId : '-' },
+    );
+    return refuse(refusal);
+  }
+}

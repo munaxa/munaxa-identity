@@ -357,6 +357,7 @@ describe('adding a login for a new person (C-1)', () => {
         {
           accountId: body.accountId,
           email,
+          employeeNumber: null,
           displayName: 'Samir Haddad',
           status: 'active',
           emailVerified: false,

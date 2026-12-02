@@ -56,6 +56,8 @@ const SERVER_TO_SERVER_ROUTES: ReadonlySet<string> = new Set([
   '/api/auth/oidc/token',
   // A product inviting a member of its organisation (`OidcAccountsService`): client secret only.
   '/api/auth/oidc/accounts',
+  // The same product asking a setup code for a login with no email it made (ADR-0015).
+  '/api/auth/oidc/accounts/setup-code',
   // A product creating a new customer's organisation (`OidcOrganisationsService`): client secret only.
   '/api/auth/oidc/organisations',
   // A native app redeeming a code (PKCE verifier) or a refresh token, or signing its device out

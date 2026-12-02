@@ -19,6 +19,7 @@ import { oidcErrorPage } from '../ui/oidc-error.page.js';
 import { NativeExchangeService, TOKEN_EXCHANGE_GRANT } from './native-exchange.service.js';
 import { OidcAccountsService } from './oidc-accounts.service.js';
 import { OidcOrganisationsService } from './oidc-organisations.service.js';
+import { OidcSetupCodeService } from './oidc-setup-code.service.js';
 import {
   OidcProviderService,
   type AuthorizeQuery,
@@ -34,6 +35,7 @@ import {
  *     POST /api/auth/oidc/token                              client: the code for an id token, or
  *                                                            a native app's sign-in for one (ADR-0013)
  *     POST /api/auth/oidc/accounts                           client: invite a member of its organisation
+ *     POST /api/auth/oidc/accounts/setup-code                client: setup code for its no-email login
  *     POST /api/auth/oidc/organisations                      client: a new customer's own organisation
  *
  * All five answer 404 unless `IDENTITY_OIDC_PROVIDER=enabled`; `accounts` also needs
@@ -44,6 +46,7 @@ export class OidcProviderController {
   public constructor(
     private readonly oidc: OidcProviderService,
     private readonly accounts: OidcAccountsService,
+    private readonly setupCodes: OidcSetupCodeService,
     private readonly organisations: OidcOrganisationsService,
     private readonly exchange: NativeExchangeService,
   ) {}
@@ -194,6 +197,26 @@ export class OidcProviderController {
       return;
     }
     if (outcome.status === 401) response.setHeader('www-authenticate', 'Basic realm="identity"');
+    response.status(outcome.status).json({ error: outcome.error });
+  }
+
+  /** A setup code for a login with no email address this client made (ADR-0015). */
+  @Post('accounts/setup-code')
+  public async setupCode(
+    @Body() body: Record<string, unknown>,
+    @Headers('authorization') authorization: string | undefined,
+    @Req() request: Request,
+    @Res() response: Response,
+  ): Promise<void> {
+    if (!this.setupCodes.enabled) throw new NotFoundException();
+    const outcome = await this.setupCodes.issue(body ?? {}, authorization, contextOf(request));
+    response.setHeader('cache-control', 'no-store');
+    if (outcome.ok) {
+      response.status(200).json(outcome.body);
+      return;
+    }
+    if (outcome.status === 401) response.setHeader('www-authenticate', 'Basic realm="identity"');
+    if (outcome.status === 429) response.setHeader('retry-after', '3600');
     response.status(outcome.status).json({ error: outcome.error });
   }
 

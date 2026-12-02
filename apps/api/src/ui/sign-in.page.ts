@@ -66,6 +66,12 @@ export interface SignInPageOptions {
    * did not use it (walkthrough H-2). Said up front, so signing in again does not look like a loop.
    */
   readonly reason?: 'mfa' | undefined;
+  /**
+   * Sign in with the organisation, an employee number and the password instead of an address
+   * (ADR-0015, `?with=number`). Offered on Munaxa Work's page only, the product that knows staff by
+   * their number.
+   */
+  readonly employeeNumber?: boolean | undefined;
 }
 
 export type SignInProduct = Product;
@@ -102,6 +108,12 @@ const COPY = {
       'Please sign in again. You will be asked for the code from your authenticator app, which this service needs.',
     // Munaxa Work H-2. The details were right; the account holds more access than one browser
     // sign-in can carry. Only an administrator can fix it, so the message says who to ask.
+    organisation: 'Organisation',
+    organisationHint: 'The short name of your workplace on Munaxa, as your manager gave it to you.',
+    employeeNumber: 'Employee number',
+    withNumber: 'Sign in with your employee number',
+    withEmail: 'Sign in with your email address',
+    setupCode: 'First time, or have a setup code from your manager?',
     tooLarge:
       'Your details were accepted, but your account holds more access than a browser sign-in can carry, so you were not signed in. Ask your administrator to review your roles (reference: session too large).',
   },
@@ -123,6 +135,12 @@ const COPY = {
     sso: 'تعذّر إكمال تسجيل الدخول بحساب مؤسستك. حاول مرة أخرى أو تواصل مع المسؤول.',
     stepUp:
       'يرجى تسجيل الدخول مجددًا. سيُطلب منك الرمز من تطبيق المصادقة، وهو ما تحتاجه هذه الخدمة.',
+    organisation: 'المؤسسة',
+    organisationHint: 'الاسم المختصر لجهة عملك على Munaxa، كما أعطاك إياه مديرك.',
+    employeeNumber: 'الرقم الوظيفي',
+    withNumber: 'تسجيل الدخول بالرقم الوظيفي',
+    withEmail: 'تسجيل الدخول بالبريد الإلكتروني',
+    setupCode: 'أول مرة، أو لديك رمز إعداد من مديرك؟',
     tooLarge:
       'قُبلت بياناتك، لكن حسابك يحمل صلاحيات أكثر مما يتّسع له تسجيل الدخول في المتصفح، لذا لم يتم تسجيل دخولك. اطلب من المسؤول مراجعة أدوارك (المرجع: الجلسة كبيرة جدًا).',
   },
@@ -171,11 +189,41 @@ const organisationField = (options: SignInPageOptions): string => {
   return `<input type="hidden" name="organisation" value="${escape(options.organisation)}"><input type="hidden" name="organisation_fixed" value="1">`;
 };
 
+/**
+ * The organisation, then the employee number (ADR-0015). The organisation is typed, as the person's
+ * manager gave it, or prefilled from the last sign-in on this browser; Identity checks it, and an
+ * unknown one is refused exactly like a wrong password.
+ */
+const numberFields = (options: SignInPageOptions, copy: Copy): string =>
+  `<input type="hidden" name="with" value="number">
+    ${field(
+      'organisation',
+      copy.organisation,
+      `<input id="organisation" name="organisation" type="text" autocomplete="organization" autocapitalize="none" spellcheck="false" maxlength="128" required${
+        options.organisation === undefined
+          ? ' autofocus'
+          : ` value="${escape(options.organisation)}"`
+      } aria-describedby="organisation-hint"><p class="hint" id="organisation-hint">${escape(copy.organisationHint)}</p>`,
+      true,
+    )}
+    ${field(
+      'identifier',
+      copy.employeeNumber,
+      `<input id="identifier" name="identifier" type="text" autocomplete="username" autocapitalize="characters" spellcheck="false" maxlength="64" required${
+        options.organisation === undefined ? '' : ' autofocus'
+      }>`,
+      true,
+    )}`;
+
 export const signInPage = (options: SignInPageOptions): string => {
   const copy = COPY[options.language];
   const other = options.language === 'en' ? 'ar' : 'en';
   const product = pageProduct(options.product, options.returnTo);
   const title = product === undefined ? copy.title : productTitle(product, options.language);
+  // Employee numbers are Munaxa Work's (ADR-0015): offered on its page only.
+  // Staff of Munaxa Work and Munaxa School (drivers, office staff) may have no email (ADR-0015).
+  const numberOffered = product === 'work' || product === 'school';
+  const byNumber = numberOffered && options.employeeNumber === true;
   const carried = `${options.product === undefined ? '' : `&amp;product=${options.product}`}${
     options.organisation === undefined
       ? ''
@@ -189,7 +237,7 @@ export const signInPage = (options: SignInPageOptions): string => {
     // `returnTo` reaches this from the query string: escaped where it is an attribute, encoded
     // where it is part of a URL.
     languageSwitch: {
-      href: `?lang=${other}&amp;returnTo=${encodeURIComponent(options.returnTo)}${carried}`,
+      href: `?lang=${other}${byNumber ? '&amp;with=number' : ''}&amp;returnTo=${encodeURIComponent(options.returnTo)}${carried}`,
     },
     body: `    <header>
       <h1>${escape(title)}</h1>
@@ -205,22 +253,36 @@ export const signInPage = (options: SignInPageOptions): string => {
         : `
     <input type="hidden" name="product" value="${options.product}">`
     }
-    ${field(
-      'identifier',
-      copy.identifier,
-      '<input id="identifier" name="identifier" type="email" autocomplete="username" required autofocus>',
-      true,
-    )}
+    ${
+      byNumber
+        ? numberFields(options, copy)
+        : `${field(
+            'identifier',
+            copy.identifier,
+            '<input id="identifier" name="identifier" type="email" autocomplete="username" required autofocus>',
+            true,
+          )}`
+    }
     ${field(
       'password',
       copy.password,
       '<input id="password" name="password" type="password" autocomplete="current-password" required>',
       true,
     )}
-    ${organisationField(options)}
+    ${byNumber ? '' : organisationField(options)}
     <button type="submit">${escape(copy.submit)}</button>
     </form>${
-      options.passwordRecovery === true
+      numberOffered
+        ? `
+    <a class="link" href="/api/auth/login?lang=${options.language}${byNumber ? '' : '&amp;with=number'}&amp;returnTo=${encodeURIComponent(options.returnTo)}${carried}">${escape(byNumber ? copy.withEmail : copy.withNumber)}</a>`
+        : ''
+    }${
+      byNumber && options.passwordRecovery === true
+        ? `
+    <a class="link" href="/api/auth/password/setup-code?lang=${options.language}&amp;product=${product ?? 'work'}${options.organisation === undefined ? '' : `&amp;organisation=${encodeURIComponent(options.organisation)}`}">${escape(copy.setupCode)}</a>`
+        : ''
+    }${
+      options.passwordRecovery === true && !byNumber
         ? `
     <a class="link" href="/api/auth/password/forgot?lang=${options.language}">${escape(copy.forgot)}</a>`
         : ''

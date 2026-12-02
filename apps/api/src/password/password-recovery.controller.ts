@@ -17,12 +17,17 @@ import {
   joinRefusedPage,
   joinedPage,
   resetPage,
+  setupCodePage,
   unavailablePage,
   type ForgotNotice,
   type Language,
 } from '../ui/password-recovery.page.js';
 import type { PasswordRecovery } from './password-recovery.js';
 import { withPageCsp } from '../ui/layout.js';
+
+/** The products whose staff may have no email address (ADR-0015); anything else is Work. */
+const setupProductOf = (value: string | undefined): 'work' | 'school' =>
+  value === 'school' ? 'school' : 'work';
 
 /**
  * The password-recovery API and pages.
@@ -132,6 +137,100 @@ export class PasswordRecoveryController {
           return;
         }
         response.status(202).json({ ok: true });
+    }
+  }
+
+  /** A setup code from the person's administrator (ADR-0015): the form. */
+  @Get('setup-code')
+  public setupCodeForm(
+    @Query('lang') lang: string | undefined,
+    @Query('organisation') organisation: string | undefined,
+    @Query('product') product: string | undefined,
+    @Res() response: Response,
+  ): void {
+    const language = languageOf(lang);
+    if (this.recovery.availability === 'disabled') {
+      notFound(response);
+      return;
+    }
+    if (this.recovery.availability === 'unavailable') {
+      withPageCsp(response).status(503).type('html').send(unavailablePage(language));
+      return;
+    }
+    withPageCsp(response)
+      .status(200)
+      .type('html')
+      .send(
+        setupCodePage({
+          language,
+          organisation:
+            organisation !== undefined && ORGANISATION_KEY_SHAPE.test(organisation)
+              ? organisation
+              : undefined,
+          product: setupProductOf(product),
+        }),
+      );
+  }
+
+  /**
+   * The setup code typed with the organisation and employee number. Right: the new-password form,
+   * with the reset token in a hidden field (never a URL). Anything else: the same form again with
+   * one message, whatever was wrong.
+   */
+  @Post('setup-code')
+  @HttpCode(200)
+  public async redeemSetupCode(
+    @Body() body: Record<string, unknown>,
+    @Req() request: Request,
+    @Res() response: Response,
+  ): Promise<void> {
+    const language = languageOf(text(body.lang));
+    const product = setupProductOf(text(body.product));
+    const typed = text(body.organisation).trim().toLowerCase();
+    const organisation = ORGANISATION_KEY_SHAPE.test(typed) ? typed : undefined;
+    const outcome = await this.recovery.redeemSetupCode({
+      organisation: typed,
+      employeeNumber: text(body.employee_number),
+      code: text(body.code),
+      via: 'web',
+      correlationId: toCorrelationId(correlation(request)),
+    });
+    switch (outcome.kind) {
+      case 'redeemed':
+        withPageCsp(response)
+          .status(200)
+          .type('html')
+          .send(
+            resetPage({
+              language,
+              organisation: outcome.organisation,
+              token: outcome.token,
+              product,
+            }),
+          );
+        return;
+      case 'disabled':
+        notFound(response);
+        return;
+      case 'unavailable':
+        response.setHeader('retry-after', '60');
+        withPageCsp(response)
+          .status(503)
+          .type('html')
+          .send(setupCodePage({ language, organisation, product, error: 'unavailable' }));
+        return;
+      default:
+        withPageCsp(response)
+          .status(400)
+          .type('html')
+          .send(
+            setupCodePage({
+              language,
+              organisation,
+              product,
+              error: outcome.kind === 'locked' ? 'locked' : 'invalid',
+            }),
+          );
     }
   }
 

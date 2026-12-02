@@ -41,6 +41,7 @@ import {
 } from '../delivery/messages.js';
 import type { PrismaService } from '../persistence/prisma.service.js';
 import { unusedInvitation } from '../account/account-invitations.js';
+import { isWithoutEmail } from '../account/employee-numbers.js';
 import type { CredentialHomes } from '../account/credential-homes.js';
 
 /**
@@ -141,6 +142,10 @@ export const RESET_CODE_DIGITS = 8;
 /** Wrong guesses one code survives. With 3 requests an hour per address, at most 15 guesses an hour. */
 export const RESET_CODE_MAX_ATTEMPTS = 5;
 const RESET_CODE = /^\d{8}$/;
+/** How long an administrator's setup code lives (ADR-0015): long enough to reach a shift worker. */
+export const SETUP_CODE_TTL_MS = 72 * 60 * 60 * 1_000;
+/** Wrong answers one setup code survives; the administrator asks for a new one after that. */
+export const SETUP_CODE_MAX_ATTEMPTS = 5;
 
 interface ResetCodeRecord {
   readonly v: 1;
@@ -317,10 +322,13 @@ export class PasswordRecovery {
     const identifier = input.identifier.trim();
     // Malformed input gets the same answer as well-formed input. It is simply not processed.
     // No organisation (and no default): the address finds its own credential (ADR-0010).
+    // A login with no email address resets with its administrator's setup code only (ADR-0015,
+    // review L-1): its placeholder identifier is never processed here.
     const processable =
       (organisation === '' || ORGANISATION_SHAPE.test(organisation)) &&
       identifier.length > 0 &&
-      identifier.length <= MAX_IDENTIFIER;
+      identifier.length <= MAX_IDENTIFIER &&
+      !isWithoutEmail(identifier);
 
     const decision = await this.#options.limiter.check({
       method: 'POST',
@@ -383,6 +391,7 @@ export class PasswordRecovery {
       !RESET_CODE.test(code) ||
       identifier.length === 0 ||
       identifier.length > MAX_IDENTIFIER ||
+      isWithoutEmail(identifier) ||
       (input.organisation.trim() !== '' && !ORGANISATION_SHAPE.test(input.organisation.trim()))
     ) {
       return { kind: 'invalid-code' };
@@ -446,6 +455,172 @@ export class PasswordRecovery {
       organisation: record.organisation,
       expiresInSeconds: Math.floor(this.#options.ttl / 1_000),
     };
+  }
+
+  /**
+   * A setup code for a login with no email address (ADR-0015): the person's administrator asked for
+   * it, hands it to the person, and the person types it with their organisation and employee
+   * number to choose their own password. Nobody but the person ever knows the password.
+   *
+   * Eight digits, at most `SETUP_CODE_MAX_ATTEMPTS` wrong answers, then it is gone; one live code
+   * per person (a new one replaces the last); `SETUP_CODE_TTL_MS` to use it. Only its MAC is kept,
+   * in the shared cache, under a digest of the organisation and number.
+   */
+  public async issueSetupCode(input: {
+    readonly tenantId: TenantId;
+    readonly userId: UserId;
+    readonly organisation: string;
+    readonly employeeNumber: string;
+  }): Promise<{ readonly code: string; readonly expiresAt: number } | undefined> {
+    const cache = this.#options.codes;
+    if (this.availability !== 'available' || cache === undefined) return undefined;
+    const handle = this.#setupHandle(input.organisation, input.employeeNumber);
+    const code = String(randomInt(0, 10 ** RESET_CODE_DIGITS)).padStart(RESET_CODE_DIGITS, '0');
+    const expiresAt = Date.now() + SETUP_CODE_TTL_MS;
+    await cache.set(
+      this.#setupKey('code', handle),
+      {
+        v: 1,
+        tenantId: input.tenantId,
+        userId: input.userId,
+        organisation: input.organisation.trim().toLowerCase(),
+        mac: this.#codeMac(handle, code),
+        expiresAt,
+      } satisfies ResetCodeRecord,
+      { ttl: SETUP_CODE_TTL_MS },
+    );
+    // A new code starts with a full set of answers.
+    await cache.delete(this.#setupKey('attempts', handle)).catch(() => false);
+    return { code, expiresAt };
+  }
+
+  #privileged: ((tenantId: TenantId, userId: UserId) => Promise<boolean>) | undefined;
+
+  /**
+   * Whether an account is an administrator, holds a privileged role, or lost one recently
+   * (`privilegedAccount`, wired by `OrganisationTwoStepService`): such an account's setup code is
+   * refused at redemption (ADR-0015, review M-1). Until it is wired, every setup code is refused.
+   */
+  public usePrivilegedCheck(check: (tenantId: TenantId, userId: UserId) => Promise<boolean>): void {
+    this.#privileged = check;
+  }
+
+  /**
+   * The setup code typed with the organisation and employee number. Right: the code is spent and a
+   * reset token is issued (as for an app's reset code), with which the new password is set
+   * (`complete`). Wrong, unknown organisation, unknown number, no code, a spent or expired one: one
+   * answer, and every guess counts against the number typed, whether or not anybody has it.
+   */
+  public async redeemSetupCode(input: {
+    readonly organisation: string;
+    readonly employeeNumber: string;
+    readonly code: string;
+    readonly via: string;
+    readonly correlationId: CorrelationId;
+  }): Promise<RedeemCodeOutcome> {
+    const availability = this.availability;
+    if (availability !== 'available') return { kind: availability };
+    const cache = this.#options.codes;
+    if (cache === undefined) return { kind: 'unavailable' };
+    const code = input.code.replaceAll(/[\s-]/g, '');
+    const organisation = input.organisation.trim();
+    const number = input.employeeNumber.trim();
+    if (
+      !RESET_CODE.test(code) ||
+      !ORGANISATION_SHAPE.test(organisation) ||
+      number.length === 0 ||
+      number.length > 64
+    ) {
+      return { kind: 'invalid-code' };
+    }
+    const handle = this.#setupHandle(organisation, number);
+    const attempts = await cache.increment(this.#setupKey('attempts', handle), 1, {
+      ttl: SETUP_CODE_TTL_MS,
+    });
+    if (attempts > SETUP_CODE_MAX_ATTEMPTS) {
+      await cache.delete(this.#setupKey('code', handle)).catch(() => false);
+      return { kind: 'locked' };
+    }
+    const record = await cache.get<ResetCodeRecord>(this.#setupKey('code', handle));
+    const live = record?.v === 1 && Date.now() < record.expiresAt;
+    const given = Buffer.from(this.#codeMac(handle, code), 'hex');
+    const expected = live ? Buffer.from(record.mac, 'hex') : given;
+    const right = live && expected.length === given.length && timingSafeEqual(expected, given);
+    if (!live || !right) {
+      if (attempts >= SETUP_CODE_MAX_ATTEMPTS) {
+        await cache.delete(this.#setupKey('code', handle)).catch(() => false);
+        return { kind: 'locked' };
+      }
+      return { kind: 'invalid-code' };
+    }
+    if (!(await cache.delete(this.#setupKey('code', handle)))) return { kind: 'invalid-code' };
+    await cache.delete(this.#setupKey('attempts', handle)).catch(() => false);
+
+    // Still this organisation's login with no address, still holding this number, still usable.
+    const account = await this.#options.directory.findById(record.tenantId, record.userId);
+    const current = await this.#options.prisma.withTenant(record.tenantId, (tx) =>
+      tx.identityAccount.findFirst({
+        where: { tenantId: record.tenantId, id: record.userId },
+        select: { employeeNumberNormalized: true, identifier: true },
+      }),
+    );
+    if (
+      account === undefined ||
+      account.status !== 'active' ||
+      account.passwordHash === null ||
+      current === null ||
+      current.employeeNumberNormalized !== number.toLowerCase() ||
+      current.identifier.includes('@')
+    ) {
+      return { kind: 'invalid-code' };
+    }
+    // Made an administrator, or given a privileged role, since the code was issued (review M-1):
+    // the code no longer works. Fails closed when the check is not wired.
+    const privileged = this.#privileged;
+    if (privileged === undefined || (await privileged(record.tenantId, record.userId))) {
+      this.#log('warn', 'auth.setup_code.privileged', { correlationId: input.correlationId });
+      return { kind: 'invalid-code' };
+    }
+    let token: string | undefined;
+    const issuer = this.#service(async (delivery) => {
+      if (delivery.userId === record.userId) token = delivery.token;
+    });
+    try {
+      await issuer.request(record.tenantId, account.identifier);
+    } catch (error) {
+      this.#log('error', 'auth.setup_code.issue_failed', {
+        correlationId: input.correlationId,
+        error: (error as Error).name,
+      });
+      return { kind: 'unavailable' };
+    }
+    if (token === undefined) return { kind: 'invalid-code' };
+    await this.#audit(
+      record.tenantId,
+      input.correlationId,
+      'auth.password.reset.requested',
+      'success',
+      record.userId,
+      { kind: 'setup-code-confirmed', via: input.via },
+    );
+    return {
+      kind: 'redeemed',
+      token,
+      organisation: record.organisation,
+      expiresInSeconds: Math.floor(this.#options.ttl / 1_000),
+    };
+  }
+
+  #setupHandle(organisation: string, employeeNumber: string): string {
+    return sha256Hex(
+      `setup-code\u0000${organisation.trim().toLowerCase()}\u0000${employeeNumber
+        .trim()
+        .toLowerCase()}`,
+    );
+  }
+
+  #setupKey(kind: 'code' | 'attempts', handle: string): string {
+    return `identity:setup-code-${kind}:${handle}`;
   }
 
   /** What the app typed, folded as the directory folds it, for this client only. */
@@ -626,9 +801,15 @@ export class PasswordRecovery {
         await this.#reset.complete(tenantId, input.token, input.password);
         // The link reached this person's mailbox and came back: the address is theirs. Docs and
         // School find their user by it, so the id token may now say it is checked.
+        // A login with no email address (ADR-0015) has no address to check.
         await this.#options.prisma.withTenant(tenantId, (tx) =>
           tx.identityAccount.updateMany({
-            where: { tenantId, id: ticket.userId, emailVerifiedAt: null },
+            where: {
+              tenantId,
+              id: ticket.userId,
+              emailVerifiedAt: null,
+              identifierNormalized: { contains: '@' },
+            },
             data: { emailVerifiedAt: new Date() },
           }),
         );

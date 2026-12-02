@@ -31,6 +31,7 @@ import { NativeSignInController } from './oidc/native-sign-in.controller.js';
 import { NativeExchangeService } from './oidc/native-exchange.service.js';
 import { NativeSignInService } from './oidc/native-sign-in.service.js';
 import { OidcAccountsService } from './oidc/oidc-accounts.service.js';
+import { OidcSetupCodeService } from './oidc/oidc-setup-code.service.js';
 import { OidcOrganisationsService } from './oidc/oidc-organisations.service.js';
 import { OidcProviderService } from './oidc/oidc-provider.service.js';
 import { SsoController } from './sso/sso.controller.js';
@@ -38,6 +39,8 @@ import { OrganisationAccountsController } from './organisation/organisation-acco
 import { OrganisationAccountsService } from './organisation/organisation-accounts.service.js';
 import { OrganisationRolesController } from './organisation/organisation-roles.controller.js';
 import { OrganisationRolesService } from './organisation/organisation-roles.service.js';
+import { OrganisationSetupCodeController } from './organisation/organisation-setup-code.controller.js';
+import { OrganisationSetupCodeService } from './organisation/organisation-setup-code.service.js';
 import { OrganisationTwoStepController } from './organisation/organisation-two-step.controller.js';
 import { OrganisationTwoStepService } from './organisation/organisation-two-step.service.js';
 import { SsoService } from './sso/sso.service.js';
@@ -67,6 +70,7 @@ import { ENVIRONMENT, LOGGER, SECURITY_STACK } from './tokens.js';
     OrganisationRolesController,
     OrganisationAccountsController,
     OrganisationTwoStepController,
+    OrganisationSetupCodeController,
   ],
   providers: [
     PrismaService,
@@ -79,10 +83,12 @@ import { ENVIRONMENT, LOGGER, SECURITY_STACK } from './tokens.js';
     NativeAccountService,
     NativeExchangeService,
     OidcAccountsService,
+    OidcSetupCodeService,
     OidcOrganisationsService,
     OrganisationRolesService,
     OrganisationAccountsService,
     OrganisationTwoStepService,
+    OrganisationSetupCodeService,
     EdgeMiddleware,
     RequestLogMiddleware,
     { provide: ENVIRONMENT, useFactory: (): IdentityEnvironment => loadEnvironment() },

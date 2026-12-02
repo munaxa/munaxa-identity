@@ -394,6 +394,56 @@ export class NativeAccountService {
     }
   }
 
+  /**
+   * A setup code from the person's administrator, with their organisation and employee number
+   * (ADR-0015): a reset token for the new-password step, once. The same answers as an emailed code.
+   */
+  public async setupCode(
+    body: Readonly<Record<string, unknown>>,
+    context: OidcRequestContext,
+  ): Promise<NativeFormOutcome> {
+    const client = this.client(body.client_id, context);
+    if (client === undefined) return UNKNOWN_CLIENT;
+    const { organization, employee_number: number, code } = body;
+    if (
+      typeof organization !== 'string' ||
+      !ORGANISATION.test(organization.trim()) ||
+      typeof number !== 'string' ||
+      number.trim() === '' ||
+      number.length > 64 ||
+      typeof code !== 'string' ||
+      code.length > 32
+    ) {
+      return INVALID;
+    }
+    const outcome = await this.security.recovery.redeemSetupCode({
+      organisation: organization,
+      employeeNumber: number,
+      code,
+      via: `native:${client.clientId}`,
+      correlationId: toCorrelationId(context.correlationId),
+    });
+    switch (outcome.kind) {
+      case 'redeemed':
+        return {
+          status: 200,
+          body: {
+            reset_token: outcome.token,
+            organization: outcome.organisation,
+            expires_in: outcome.expiresInSeconds,
+          },
+        };
+      case 'invalid-code':
+        return { status: 400, body: { error: 'invalid_code' } };
+      case 'locked':
+        return { status: 400, body: { error: 'expired' } };
+      case 'disabled':
+        return { status: 400, body: { error: 'reset_not_offered' } };
+      default:
+        return { status: 503, body: { error: 'temporarily_unavailable' } };
+    }
+  }
+
   /** The new password. Every session of the account ends, this device's included. */
   public async resetPassword(
     body: Readonly<Record<string, unknown>>,

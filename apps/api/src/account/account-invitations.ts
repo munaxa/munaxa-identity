@@ -8,6 +8,7 @@ import type { SecurityStack } from '../platform/security.js';
 import { SsoDirectory } from '../sso/sso-directory.js';
 import { domainOf } from '../sso/providers.js';
 import type { EmailLocale, InvitingProduct } from '../delivery/messages.js';
+import { isWithoutEmail, withoutEmailIdentifier, type EmployeeNumber } from './employee-numbers.js';
 
 /**
  * Inviting a person into an organisation's Munaxa sign-in: the building blocks every inviter uses
@@ -77,6 +78,9 @@ export const localeOf = (raw: unknown): EmailLocale | undefined =>
 
 export interface ExistingAccount {
   readonly id: UserId;
+  /** The address, or `employee:<id>` for an account with no email address (ADR-0015). */
+  readonly identifier?: string | undefined;
+  readonly employeeNumber?: string | null | undefined;
   readonly status: string;
   readonly identitySource: string;
   readonly passwordHash: string | null;
@@ -168,6 +172,14 @@ export class AccountInvitations {
     return this.findWhere(tenantId, { id });
   }
 
+  /** The account holding this employee number here (ADR-0015). */
+  public async findByEmployeeNumber(
+    tenantId: TenantId,
+    number: EmployeeNumber,
+  ): Promise<ExistingAccount | undefined> {
+    return this.findWhere(tenantId, { employeeNumberNormalized: number.normalized });
+  }
+
   /**
    * Whether this address signs in to another organisation already. One boolean from a function
    * that reads nothing else (migration 20261130120000); never which organisation.
@@ -231,6 +243,90 @@ export class AccountInvitations {
   }
 
   /**
+   * A local account with no email address (ADR-0015): its identifier is `employee:<id>`, it signs in
+   * only with its organisation and `employeeNumber`, and its password is one nobody knows until the
+   * person sets theirs with a setup code from their administrator. `undefined` when another
+   * request took the number first (unique key).
+   */
+  public async createWithoutEmail(account: {
+    readonly tenantId: TenantId;
+    readonly employeeNumber: EmployeeNumber;
+    readonly createdBy: string;
+    readonly displayName?: string | undefined;
+    readonly locale?: EmailLocale | undefined;
+  }): Promise<UserId | undefined> {
+    const id = randomUUID() as UserId;
+    const identifier = withoutEmailIdentifier(id);
+    const unusable = await defaultPasswordHasher.hash(randomBytes(48).toString('base64url'));
+    const made = await createOnce(() =>
+      this.prisma.withTenant(account.tenantId, (tx) =>
+        tx.identityAccount.create({
+          data: {
+            ...this.common(
+              {
+                tenantId: account.tenantId,
+                address: { identifier, email: identifier },
+                createdBy: account.createdBy,
+                displayName: account.displayName,
+                locale: account.locale,
+              },
+              id,
+            ),
+            employeeNumber: account.employeeNumber.number,
+            employeeNumberNormalized: account.employeeNumber.normalized,
+            passwordHash: unusable,
+            passwordAlgorithm: unusable.split('$')[1] ?? 'unknown',
+            identitySource: 'local',
+          },
+        }),
+      ),
+    );
+    return made ? id : undefined;
+  }
+
+  /**
+   * Give an account of this organisation an employee number, change it, or (`undefined`) take it
+   * away. `taken`: another account here has it. An account with no email address keeps one always.
+   */
+  public async setEmployeeNumber(
+    tenantId: TenantId,
+    id: UserId,
+    number: EmployeeNumber | undefined,
+    updatedBy: string,
+  ): Promise<'set' | 'unchanged' | 'taken' | 'required' | 'not-found'> {
+    return this.prisma.withTenant(tenantId, async (tx) => {
+      const row = await tx.identityAccount.findFirst({
+        where: { tenantId, id },
+        select: { identifier: true, employeeNumber: true },
+      });
+      if (row === null) return 'not-found';
+      if (number === undefined && isWithoutEmail(row.identifier)) return 'required';
+      if ((row.employeeNumber ?? undefined) === number?.number) return 'unchanged';
+      if (number !== undefined) {
+        const holder = await tx.identityAccount.findFirst({
+          where: { tenantId, employeeNumberNormalized: number.normalized, NOT: { id } },
+          select: { id: true },
+        });
+        if (holder !== null) return 'taken';
+      }
+      try {
+        await tx.identityAccount.updateMany({
+          where: { tenantId, id },
+          data: {
+            employeeNumber: number?.number ?? null,
+            employeeNumberNormalized: number?.normalized ?? null,
+            updatedBy,
+          },
+        });
+      } catch (error) {
+        if ((error as { code?: string }).code === 'P2002') return 'taken';
+        throw error;
+      }
+      return 'set';
+    });
+  }
+
+  /**
    * Fill in a name or language an account does not have yet. Never overwrites one: what the person
    * or an earlier inviter recorded stands.
    */
@@ -281,13 +377,18 @@ export class AccountInvitations {
 
   private async findWhere(
     tenantId: TenantId,
-    where: { readonly identifierNormalized: string } | { readonly id: string },
+    where:
+      | { readonly identifierNormalized: string }
+      | { readonly id: string }
+      | { readonly employeeNumberNormalized: string },
   ): Promise<ExistingAccount | undefined> {
     const row = await this.prisma.withTenant(tenantId, (tx) =>
       tx.identityAccount.findFirst({
         where: { tenantId, ...where },
         select: {
           id: true,
+          identifier: true,
+          employeeNumber: true,
           status: true,
           identitySource: true,
           passwordHash: true,
