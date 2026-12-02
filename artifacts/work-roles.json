@@ -446,9 +446,7 @@
     "key": "work-company-doctor",
     "name": "Munaxa Work - company doctor",
     "description": "For the company doctor: sees the sick leave requests waiting on the doctor’s step, with the employee’s note, and approves or rejects that step. Sees nothing else of anybody’s leave or records. Combine with work-employee for the doctor’s own records. Requires two-step verification.",
-    "grants": [
-      "work:leave:approve-medical"
-    ]
+    "grants": ["work:leave:approve-medical"]
   },
   {
     "key": "work-employee",
