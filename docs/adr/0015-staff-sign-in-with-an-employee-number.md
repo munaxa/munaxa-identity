@@ -55,9 +55,35 @@ their own password. The administrator never sets or sees a password.
    origin check) take the organisation, number and code, and answer as the emailed-code reset does:
    a one-time reset token, then the existing "choose a new password" step. A redeemed code is
    re-checked against the account: still active, still this number, still without an address.
-7. **The web page offers it for Munaxa Work only.** The sign-in page shows "Sign in with your employee
-   number" and the setup-code link when the product is `work`; the organisation field is prefilled
-   from the remembered organisation hint. Other products' pages are unchanged.
+7. **The web page offers it for Munaxa Work and School.** The sign-in page shows "Sign in with your
+   employee number" and the setup-code link when the product is `work` or `school`; the
+   organisation field is prefilled from the remembered organisation hint. Other products' pages are
+   unchanged.
+8. **School (OIDC client) too** (owner request, 2 Dec 2026: "the driver does not have work email or
+   the office boy"). `POST /api/auth/oidc/accounts` takes `employeeNumber` with no `email` and adds a
+   login with no address (`result: "without-email"`, with `sub`); the same client asking again gets
+   the same account, another holder of the number is `409 employee_number_taken`, and at most 200 a
+   day per client. `POST /api/auth/oidc/accounts/setup-code` (`{sub}`) gives the school's
+   administrator a code, only for an account that client created, under the same rules and daily
+   limit as rule 5. School checks its own roles first (School ADR-0003). The id token carries
+   `email` only when the account has an address (`email_verified: false` otherwise); School matches
+   such a person by subject.
+
+## Security review (2 Dec 2026) and what changed
+
+An independent review of identity#64 and work#97 found 0 Critical, 0 High:
+
+- **M-1**: redeeming a setup code now re-checks that the account is not an administrator or other
+  privileged holder (the check is late-bound into password recovery; it fails closed when unset).
+- **M-2**: failed attempts are counted per typed number. Past `min(5, MUNAXA_LOGIN_MAX_ATTEMPTS - 1)`
+  failures in the lockout window a number no longer reaches its account (it becomes the
+  `employee-number:<typed>` sentinel), so walking sequential numbers cannot lock people out of their
+  address sign-in. Work sends a number with a new login only when it has no email.
+- **L-1**: the emailed reset paths skip `employee:` identifiers. **L-2**: unused code removed.
+  **L-3** (Work): the flash cookie that carries a code is cleared. **L-5**: a login with no address
+  cannot be added with a privileged role.
+- **L-4** (notify on issue): not done. The person has no address to notify; every issue and
+  refusal is in the chained audit trail.
 
 ## Why
 
@@ -75,8 +101,7 @@ their own password. The administrator never sets or sees a password.
 - People with an address can also sign in with their number once a product gives them one; their
   password reset stays by email.
 - A person with no address who forgets their password asks their administrator for a new code.
-- School staff are not offered number sign-in yet; the same routes would serve them if School sends
-  numbers.
+- School staff with no email sign in the same way (rule 8).
 - Migration `20261204090000_identity_employee_numbers` adds two nullable columns, two checks and a
   partial index; existing rows are untouched.
 

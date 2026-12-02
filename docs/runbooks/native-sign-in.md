@@ -202,7 +202,9 @@ Keep `reset_token` in memory only, never in storage or logs.
 **Sign-in by number:** `POST /api/auth/native/password` with `identifier` set to the employee number
 and `organization` set to the organisation's sign-in name. Anything without `@` is treated as a
 number in that organisation; the answers are exactly those of an address (`invalid_credentials` for a
-wrong number or password, the same lockout and limits, then two-step or tokens).
+wrong number or password, the same lockout and limits, then two-step or tokens). After a few wrong
+tries on one number in the lockout window that number stops reaching its account (security review
+M-2), so walking numbers cannot lock people out; it clears when the window ends.
 
 **Setup code** (a person with no email address, first password or a forgotten one), no session:
 
@@ -211,5 +213,6 @@ wrong number or password, the same lockout and limits, then two-step or tokens).
    or was guessed wrong five times: ask the administrator for a new one); `400 reset_not_offered`.
 2. Then step 3 of the forgotten password above (`password-reset/new-password`) with that token.
 
-The administrator gets the code in the product (Munaxa Work: People, the job's login). Keep
-`reset_token` in memory only.
+The administrator gets the code in the product (Munaxa Work: People, the job's login; School: Users,
+"Give setup code", through `POST /api/auth/oidc/accounts/setup-code` with the school's client).
+Keep `reset_token` in memory only. An administrator or privileged account can never redeem a code.
