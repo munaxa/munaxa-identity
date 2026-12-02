@@ -273,7 +273,7 @@ export class AuthService {
 
   private async countNumberFailure(tenantId: TenantId, typed: string): Promise<void> {
     await this.security.cache
-      .increment(this.numberKey(tenantId, typed), 1, { ttl: this.environment.MUNAXA_LOGIN_LOCKOUT })
+      .increment(this.numberKey(tenantId, typed), 1, { ttl: this.numberWindow })
       .catch(() => 0);
   }
 
@@ -285,9 +285,17 @@ export class AuthService {
     return cacheKey('auth', 'number-failures', tenantId, sha256Hex(typed.toLowerCase()));
   }
 
-  /** Below the account lockout, so number guesses alone never lock an account. */
+  /**
+   * At most half the account lockout, so number guesses alone, even with the person's own typos in
+   * the same window, never lock an account (security review L-6).
+   */
   private get numberCap(): number {
-    return Math.max(1, Math.min(5, this.environment.MUNAXA_LOGIN_MAX_ATTEMPTS - 1));
+    return Math.max(1, Math.floor(this.environment.MUNAXA_LOGIN_MAX_ATTEMPTS / 2));
+  }
+
+  /** At least Platform's 15-minute attempt window, however short the lockout (review L-6). */
+  private get numberWindow(): number {
+    return Math.max(this.environment.MUNAXA_LOGIN_LOCKOUT, 15 * 60 * 1000);
   }
 
   private async signInAs(

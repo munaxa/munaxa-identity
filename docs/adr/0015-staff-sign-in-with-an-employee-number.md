@@ -82,6 +82,9 @@ An independent review of identity#64 and work#97 found 0 Critical, 0 High:
 - **L-1**: the emailed reset paths skip `employee:` identifiers. **L-2**: unused code removed.
   **L-3** (Work): the flash cookie that carries a code is cleared. **L-5**: a login with no address
   cannot be added with a privileged role.
+- **Addendum (same day)**: L-6 the number cap is half the account lockout and its window at least
+  15 minutes; L-7 a client's setup code needs the account made by exactly that client; L-10 School
+  passes its administrator's id (`requested_by`), recorded in the audit event.
 - **L-4** (notify on issue): not done. The person has no address to notify; every issue and
   refusal is in the chained audit trail.
 

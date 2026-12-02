@@ -71,6 +71,10 @@ export const countSetupCode = async (
 export const madeBy = (createdBy: string | null, prefix: string): boolean =>
   createdBy !== null && createdBy.startsWith(prefix);
 
+/** Made by exactly this OIDC client (`school` must not match `school-mobile`: review L-7). */
+export const madeByClient = (createdBy: string | null, clientId: string): boolean =>
+  createdBy === `oidc-client:${clientId}`;
+
 export interface SetupCodeAnswer {
   readonly accountId: string;
   /** Eight digits, shown once to the administrator; never stored, logged or shown again. */

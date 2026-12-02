@@ -8,7 +8,7 @@ import { isWithoutEmail } from '../account/employee-numbers.js';
 import {
   SETUP_CODES_PER_DAY,
   countSetupCode,
-  madeBy,
+  madeByClient,
 } from '../organisation/organisation-setup-code.service.js';
 import { OrganisationTwoStepService } from '../organisation/organisation-two-step.service.js';
 import { PrismaService } from '../persistence/prisma.service.js';
@@ -21,7 +21,8 @@ import { OidcProviderService, type OidcRequestContext } from './oidc-provider.se
  * A setup code for a member with no email address, asked by the product that made their login
  * with its own client (ADR-0015): Munaxa School, whose administrators sign in to School.
  *
- *     POST /api/auth/oidc/accounts/setup-code   client_id + client_secret, { sub, organisation? }
+ *     POST /api/auth/oidc/accounts/setup-code   client_id + client_secret,
+ *       { sub, organisation?, requested_by? (the product's own user id, audit only) }
  *     → 200 { sub, code, expires_at, organisation, employee_number }
  *
  * The product decides which of its administrators may ask (School: user administration, with the
@@ -85,6 +86,10 @@ export class OidcSetupCodeService {
     if (typeof sub !== 'string' || !SUBJECT.test(sub)) {
       return { ok: false, status: 400, error: 'invalid_request' };
     }
+    // The product's own user who asked (School's administrator), for the audit trail only (L-10).
+    const asked = body['requested_by'];
+    const requestedBy =
+      typeof asked === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(asked) ? asked : undefined;
     const named = typeof body['organisation'] === 'string' ? body['organisation'] : undefined;
     const served = await this.oidc.organisationFor(client, named);
     if (served === undefined) return { ok: false, status: 403, error: 'organisation_not_served' };
@@ -106,7 +111,7 @@ export class OidcSetupCodeService {
       }),
     );
     // Not this client's login, or not one at all: one answer.
-    if (row === null || !madeBy(row.createdBy, `oidc-client:${client.clientId}`)) {
+    if (row === null || !madeByClient(row.createdBy, client.clientId)) {
       return this.refused('account_not_found', 404, client.clientId, context);
     }
     if (!isWithoutEmail(row.identifier) || row.employeeNumber === null) {
@@ -137,6 +142,7 @@ export class OidcSetupCodeService {
         payload: {
           change: 'account.setup-code.issued',
           via: `oidc-client:${client.clientId}`,
+          ...(requestedBy === undefined ? {} : { requestedBy }),
           expiresAt,
         },
       }),
