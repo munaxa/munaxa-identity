@@ -459,13 +459,6 @@ describe('adding a login for a new person (C-1)', () => {
     expect(tooSoon.headers.get('retry-after')).toBe('600');
     expect(await tooSoon.json()).toMatchObject({ code: 'INVITED_RECENTLY' });
     expect(await invitationsTo(email)).toHaveLength(1);
-    // Owner decision of 2 Dec 2026: the administrators are told who gave it, to whom, for which job.
-    const notices = (await noticesTo(admin.email)).filter((mail) => mail.body.includes(email));
-    expect(notices).toHaveLength(1);
-    expect(notices[0]?.body).toContain(hr.email);
-    expect(notices[0]?.body).toContain('Omar Nour');
-    expect(notices[0]?.body).toContain('E-0042');
-    expect(notices[0]?.body).not.toMatch(/https?:\/\//);
 
     await windowPassed(email);
     const resent = await call(
@@ -1342,6 +1335,13 @@ describe('an employee-login caller (F5)', () => {
     });
     expect(await rolesOf(body.accountId)).toEqual(['work-employee']);
     expect(await invitationsTo(email)).toHaveLength(1);
+    // Owner decision of 2 Dec 2026: the administrators are told who gave it, to whom, for which job.
+    const notices = (await noticesTo(admin.email)).filter((mail) => mail.body.includes(email));
+    expect(notices).toHaveLength(1);
+    expect(notices[0]?.body).toContain(hr.email);
+    expect(notices[0]?.body).toContain('Omar Nour');
+    expect(notices[0]?.body).toContain('E-0042');
+    expect(notices[0]?.body).not.toMatch(/https?:\/\//);
 
     await windowPassed(email);
     const resent = await call('POST', `${ROUTES}/accounts/${body.accountId}/invitation`, hr.token);
