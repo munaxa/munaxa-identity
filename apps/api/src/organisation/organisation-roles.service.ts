@@ -136,8 +136,7 @@ export type RolesRefusal =
   | 'setup-code-unavailable';
 
 export type RolesOutcome<T> =
-  | { readonly ok: true; readonly value: T }
-  | { readonly ok: false; readonly refusal: RolesRefusal };
+  { readonly ok: true; readonly value: T } | { readonly ok: false; readonly refusal: RolesRefusal };
 
 export interface Administrator {
   readonly tenantId: TenantId;
