@@ -446,7 +446,8 @@ export const workRoles = (catalogue = workCatalogue()) => {
         'and placements, documents, letters, onboarding tasks, and raising leave and attendance ' +
         'records, and gives new hires their employee login. Reads the organisation structure so ' +
         'staff can be placed in departments and positions. Approves leave at the HR step, after ' +
-        'checking the balance, and approves nothing else. Cannot import, export, merge or end ' +
+        'checking the balance, and overtime and reimbursement claims at the HR step, and ' +
+        'approves nothing else. Cannot import, export, merge or end ' +
         'employments, and gives no role but the employee role. Requires two-step verification.',
       grants: [
         ...module_('people').filter(

@@ -271,7 +271,7 @@
   {
     "key": "work-hr-officer",
     "name": "Munaxa Work - HR officer",
-    "description": "Keeps the HR records day to day: people (including identifiers), employments, contracts and placements, documents, letters, onboarding tasks, and raising leave and attendance records, and gives new hires their employee login. Reads the organisation structure so staff can be placed in departments and positions. Approves leave at the HR step, after checking the balance, and approves nothing else. Cannot import, export, merge or end employments, and gives no role but the employee role. Requires two-step verification.",
+    "description": "Keeps the HR records day to day: people (including identifiers), employments, contracts and placements, documents, letters, onboarding tasks, and raising leave and attendance records, and gives new hires their employee login. Reads the organisation structure so staff can be placed in departments and positions. Approves leave at the HR step, after checking the balance, and overtime and reimbursement claims at the HR step, and approves nothing else. Cannot import, export, merge or end employments, and gives no role but the employee role. Requires two-step verification.",
     "grants": [
       "work:attendance:correct:request",
       "work:attendance:event:read",
