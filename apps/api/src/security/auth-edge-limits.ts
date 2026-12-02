@@ -71,7 +71,7 @@ export const NATIVE_RESET_ROUTES: readonly string[] = [
   '/api/auth/native/setup-code',
 ];
 
-/** Two-step settings from the app's own session (ADR-0014). */
+/** Two-step settings, my devices and my password, from the app's own session (ADR-0014). */
 export const NATIVE_ACCOUNT_PREFIX = '/api/auth/native/account/';
 
 const NATIVE_FORM_ROUTES: ReadonlySet<string> = new Set([

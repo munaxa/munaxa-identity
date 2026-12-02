@@ -177,6 +177,18 @@ hold (a browser sign-in, another app) is `401 invalid_token`.
 window (5 minutes); otherwise `403 confirm_required`. Turning it on or off ends every other session
 of the person.
 
+**My devices and my password** — the same session and `client_id` (owner request, 2 Dec 2026):
+
+| Route                                                    | Body                               | Answer                                                                                                                                   |
+| -------------------------------------------------------- | ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET  /api/auth/native/account/sessions?client_id=`      |                                    | `{ sessions: [{ id, current, device, signed_in_at, last_active_at }] }`, this device first; `device` is a coarse name, never an address  |
+| `POST /api/auth/native/account/sessions/sign-out-others` |                                    | `{ ok, signed_out }`                                                                                                                     |
+| `POST /api/auth/native/account/password`                 | `current_password`, `new_password` | `{ ok, signed_out }`; `400 invalid_credentials`; `400 password_rejected { reason, violations }`; `403 confirm_required`; `429 slow_down` |
+
+A password change ends every session of the person, this device's included: the app signs in again
+with the new password. With two-step on it needs `confirmed` as above (`confirm` with a code, then
+retry). Five wrong current passwords per account per 15 minutes, as on the web.
+
 **Company sign-in with the address typed in the app**: open the system browser at
 `/api/auth/native/authorize?…&login_hint=<address>&sign_in=company[&lang=ar]`. It goes straight to
 the company's Microsoft or Google page with the address filled in, then back to the app with a

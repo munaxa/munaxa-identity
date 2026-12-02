@@ -42,6 +42,13 @@ const { PrismaService } = load<{ PrismaService: new (...args: never[]) => unknow
   'persistence/prisma.service.js',
 );
 const { SECURITY_STACK } = load<{ SECURITY_STACK: symbol }>('tokens.js');
+const { AccountSessionsService } = load<{
+  AccountSessionsService: new (...args: never[]) => {
+    list(token: string): Promise<{ ok: boolean; sessions?: { id: string; current: boolean }[] }>;
+    revokeOthers(token: string): Promise<{ ok: boolean; revoked?: number }>;
+    revoke(token: string, sessionId: string): Promise<{ ok: boolean }>;
+  };
+}>('account/account-sessions.service.js');
 
 const signingKey = generateKeyPairSync('ec', {
   namedCurve: 'prime256v1',
@@ -1128,6 +1135,35 @@ describe('one account, many organisations (ADR-0010)', () => {
     const after = await security.directory.findById(org.id, memberId);
     expect(after?.tokenVersion).toBe((before?.tokenVersion ?? 0) + 1);
     expect(await auth.organisations(here.access)).toBeUndefined();
+  });
+
+  it('my devices and "sign out every other device" cover every organisation I belong to', async () => {
+    const { home } = await joined();
+    const here = await signIn(home.email, PASSWORD, org.key);
+    const there = await signIn(home.email, PASSWORD, other.key);
+    if (!here.ok || !there.ok) throw new Error('sign-in failed');
+    const devices = app.get(AccountSessionsService);
+
+    const listed = await devices.list(here.access);
+    expect(listed.ok).toBe(true);
+    const ids = (listed.sessions ?? []).map((session) => session.id);
+    expect(ids).toContain(claimsOf(here.access).sid);
+    expect(ids).toContain(claimsOf(there.access).sid);
+    expect((listed.sessions ?? []).filter((session) => session.current)).toHaveLength(1);
+
+    // One device in the other organisation, signed out by its own row.
+    const third = await signIn(home.email, PASSWORD, other.key);
+    if (!third.ok) throw new Error('sign-in failed');
+    expect(await devices.revoke(here.access, claimsOf(third.access).sid)).toMatchObject({
+      ok: true,
+    });
+    expect(await auth.organisations(third.access)).toBeUndefined();
+
+    const signedOut = await devices.revokeOthers(here.access);
+    expect(signedOut).toMatchObject({ ok: true });
+    expect(signedOut.revoked).toBeGreaterThanOrEqual(1);
+    expect(await auth.organisations(there.access)).toBeUndefined();
+    expect(await auth.organisations(here.access)).toBeDefined();
   });
 
   it('a linked membership has no password of its own, and names only its own person', async () => {
