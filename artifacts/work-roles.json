@@ -220,6 +220,7 @@
       "work:people:person:read-sensitive",
       "work:people:preference:manage",
       "work:people:preference:read",
+      "work:people:read-own",
       "work:people:tag:manage",
       "work:people:tag:read",
       "work:performance:configure:read",
@@ -363,6 +364,7 @@
       "work:people:person:read-sensitive",
       "work:people:preference:manage",
       "work:people:preference:read",
+      "work:people:read-own",
       "work:people:tag:manage",
       "work:people:tag:read"
     ]
@@ -457,6 +459,7 @@
       "work:letter:request-own",
       "work:onboarding:task:complete-own",
       "work:payroll:read-own",
+      "work:people:read-own",
       "work:performance:feedback:give",
       "work:performance:feedback:read-about-self",
       "work:performance:review:read-own",

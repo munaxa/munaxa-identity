@@ -339,6 +339,145 @@ describe('two-step sign-in is the person’s choice, from the app (ADR-0014)', (
   });
 });
 
+describe('my devices and my password, from the app (owner request, 2 Dec 2026)', () => {
+  it('lists where I am signed in, this phone first, with a coarse device name only', async () => {
+    const who = await person();
+    await appToken(who.email);
+    const access = await appToken(who.email);
+
+    const listed = await call('GET', `account/sessions?client_id=${CLIENT}`, undefined, access);
+    expect(listed.status).toBe(200);
+    expect(listed.headers.get('cache-control')).toBe('no-store');
+    const sessions = (listed.body as { sessions: Record<string, unknown>[] }).sessions;
+    expect(sessions).toHaveLength(2);
+    expect(sessions[0]).toMatchObject({ current: true, device: 'Android' });
+    expect(sessions[1]).toMatchObject({ current: false });
+    for (const session of sessions) {
+      expect(Object.keys(session).sort()).toEqual(
+        ['current', 'device', 'id', 'last_active_at', 'signed_in_at'].sort(),
+      );
+    }
+  });
+
+  it('signs out every other device and keeps this one', async () => {
+    const who = await person();
+    const other = await appToken(who.email);
+    const access = await appToken(who.email);
+
+    const done = await call(
+      'POST',
+      'account/sessions/sign-out-others',
+      { client_id: CLIENT },
+      access,
+    );
+    expect(done).toMatchObject({ status: 200, body: { ok: true, signed_out: 1 } });
+
+    const gone = await call('GET', `account/sessions?client_id=${CLIENT}`, undefined, other);
+    expect(gone.status).toBe(401);
+    const still = await call('GET', `account/sessions?client_id=${CLIENT}`, undefined, access);
+    expect((still.body as { sessions: unknown[] }).sessions).toHaveLength(1);
+  });
+
+  it('changes my password with the current one, and every session ends', async () => {
+    const who = await person();
+    const access = await appToken(who.email);
+    const next = `New-Horse-${randomUUID()}`;
+
+    const wrong = await call(
+      'POST',
+      'account/password',
+      { client_id: CLIENT, current_password: 'not-it', new_password: next },
+      access,
+    );
+    expect(wrong).toMatchObject({ status: 400, body: { error: 'invalid_credentials' } });
+
+    const weak = await call(
+      'POST',
+      'account/password',
+      { client_id: CLIENT, current_password: PASSWORD, new_password: 'short' },
+      access,
+    );
+    expect(weak).toMatchObject({ status: 400, body: { error: 'password_rejected' } });
+
+    const changed = await call(
+      'POST',
+      'account/password',
+      { client_id: CLIENT, current_password: PASSWORD, new_password: next },
+      access,
+    );
+    expect(changed).toMatchObject({ status: 200, body: { ok: true } });
+
+    // This phone's session ended too: the app signs in again with the new password.
+    const after = await call('GET', `account/sessions?client_id=${CLIENT}`, undefined, access);
+    expect(after.status).toBe(401);
+    expect((await signIn(who.email)).status).not.toBe(200);
+    expect((await signIn(who.email, next)).status).toBe(200);
+  });
+
+  it('with two-step on, a fresh sign-in with the code is the confirmation it needs', async () => {
+    const who = await person();
+    const access = await appToken(who.email);
+    const setup = await call('POST', 'account/two-step/setup', { client_id: CLIENT }, access);
+    const secret = (setup.body as { secret: string }).secret;
+    const enrolledAt = await steadyNow();
+    const on = await call(
+      'POST',
+      'account/two-step/confirm',
+      { client_id: CLIENT, code: totpCode(secret, enrolledAt) },
+      access,
+    );
+    expect(on.status).toBe(200);
+
+    const first = await signIn(who.email);
+    expect(first.body.next).toBe('two_step');
+    // The next time step: the enrolment just used this one, and a code is accepted once.
+    const signedIn = await call('POST', 'two-step', {
+      client_id: CLIENT,
+      challenge: first.body.challenge,
+      code: totpCode(secret, enrolledAt + 30_000),
+    });
+    expect(signedIn.status).toBe(200);
+    const fresh = (signedIn.body as { access_token: string }).access_token;
+
+    const changed = await call(
+      'POST',
+      'account/password',
+      { client_id: CLIENT, current_password: PASSWORD, new_password: `Two-Step-${randomUUID()}` },
+      fresh,
+    );
+    expect(changed).toMatchObject({ status: 200, body: { ok: true } });
+  });
+
+  it('refuses another app’s token and a browser’s, and takes JSON only', async () => {
+    const who = await person();
+    const access = await appToken(who.email);
+    const otherApp = await call(
+      'GET',
+      `account/sessions?client_id=${OTHER_CLIENT}`,
+      undefined,
+      access,
+    );
+    expect(otherApp).toMatchObject({ status: 401, body: { error: 'invalid_token' } });
+    const none = await call('POST', 'account/password', {
+      client_id: CLIENT,
+      current_password: PASSWORD,
+      new_password: `X-${randomUUID()}`,
+    });
+    expect(none.status).toBe(401);
+    const form = await fetch(`${base}/api/auth/native/account/password`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        authorization: `Bearer ${access}`,
+      },
+      body: `client_id=${CLIENT}&current_password=x&new_password=y`,
+    });
+    expect(form.status).toBe(415);
+    // Nothing above changed the password.
+    expect((await signIn(who.email)).status).toBe(200);
+  });
+});
+
 describe('a forgotten password, reset on the app’s own screens (ADR-0014)', () => {
   it('emails a code, exchanges it once for a reset token, and sets the new password', async () => {
     const who = await person();
