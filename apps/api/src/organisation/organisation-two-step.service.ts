@@ -313,7 +313,7 @@ export class OrganisationTwoStepService {
    * administrator alone may not reset it. The last is what stops "demote, then reset" (H1); it
    * counts every revocation, by an administrator or by Munaxa staff, whatever the role was.
    */
-  private async privileged(tenantId: TenantId, userId: UserId): Promise<boolean> {
+  public async privileged(tenantId: TenantId, userId: UserId): Promise<boolean> {
     const grants = await this.security.productGrants.current(tenantId, userId);
     if (ADMINISTERED_PRODUCTS.some((product) => grants.includes(product.administrationGrant))) {
       return true;

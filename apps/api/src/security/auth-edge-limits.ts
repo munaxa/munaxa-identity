@@ -67,6 +67,8 @@ export const NATIVE_RESET_ROUTES: readonly string[] = [
   '/api/auth/native/password-reset',
   '/api/auth/native/password-reset/code',
   '/api/auth/native/password-reset/new-password',
+  // A setup code from the person's administrator (ADR-0015), on the app's screens.
+  '/api/auth/native/setup-code',
 ];
 
 /** Two-step settings from the app's own session (ADR-0014). */
@@ -111,6 +113,9 @@ export const PASSWORD_ROUTES: ReadonlySet<string> = new Set([
   '/api/auth/password/reset',
   // Joining an organisation with an existing account, from an invitation link (ADR-0010).
   '/api/auth/password/join',
+  // A setup code from the person's administrator, on the web page (ADR-0015). A browser form post:
+  // never server-to-server, so the origin check applies.
+  '/api/auth/password/setup-code',
   // The same reset, on the app's own screens (ADR-0014): asking for a code, typing it, the password.
   ...NATIVE_RESET_ROUTES,
 ]);

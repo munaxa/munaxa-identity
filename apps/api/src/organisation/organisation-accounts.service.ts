@@ -17,6 +17,11 @@ import {
   type InvitedAddress,
 } from '../account/account-invitations.js';
 import type { InvitingProduct } from '../delivery/messages.js';
+import {
+  employeeNumberOf,
+  isWithoutEmail,
+  type EmployeeNumber,
+} from '../account/employee-numbers.js';
 
 import {
   OrganisationRolesService,
@@ -59,7 +64,13 @@ import {
  */
 
 export type AccountResult =
-  'invited' | 'reinvited' | 'already-invited' | 'exists' | 'company-sign-in';
+  | 'invited'
+  | 'reinvited'
+  | 'already-invited'
+  | 'exists'
+  | 'company-sign-in'
+  /** A login with no email address (ADR-0015): the person sets a password with a setup code. */
+  | 'without-email';
 
 export interface AddedAccount {
   readonly accountId: string;
@@ -69,11 +80,16 @@ export interface AddedAccount {
   readonly role?: { readonly key: string; readonly changed: boolean };
   /** 201 when this request created the account. */
   readonly created: boolean;
+  /** The number the person signs in with, with the organisation (ADR-0015), when they have one. */
+  readonly employeeNumber?: string;
 }
 
 export interface DirectoryEntry {
   readonly accountId: string;
-  readonly email: string;
+  /** Null for a login with no email address (ADR-0015). */
+  readonly email: string | null;
+  /** The number the person signs in with, with the organisation; null when none. */
+  readonly employeeNumber: string | null;
   readonly displayName: string | null;
   readonly status: string;
   readonly emailVerified: boolean;
@@ -127,8 +143,18 @@ export class OrganisationAccountsService {
     admin: Administrator,
     body: Readonly<Record<string, unknown>>,
   ): Promise<RolesOutcome<AddedAccount>> {
-    const address = invitableAddress(body['email']);
-    if (address === undefined) return this.refused(admin, 'invalid-email', 'add');
+    // ADR-0015: `employeeNumber` (optional) lets the person sign in with it and the organisation;
+    // without an `email`, it is the only way they sign in.
+    const rawNumber = body['employeeNumber'];
+    const number = employeeNumberOf(rawNumber);
+    if (rawNumber !== undefined && rawNumber !== null && number === undefined) {
+      return this.refused(admin, 'invalid-employee-number', 'add');
+    }
+    const rawEmail = body['email'];
+    const withoutEmail =
+      (rawEmail === undefined || rawEmail === null || rawEmail === '') && number !== undefined;
+    const address = withoutEmail ? undefined : invitableAddress(rawEmail);
+    if (!withoutEmail && address === undefined) return this.refused(admin, 'invalid-email', 'add');
     const role = typeof body['role'] === 'string' ? body['role'] : undefined;
     if (role !== undefined && !role.startsWith(admin.product.rolePrefix)) {
       return this.refused(admin, 'role-not-found', 'add');
@@ -137,14 +163,34 @@ export class OrganisationAccountsService {
       displayName: displayNameOf(body['displayName']),
       locale: localeOf(body['locale']),
     };
-
+    if (address === undefined) {
+      // `withoutEmail`, so `number` is set (checked above).
+      return this.addWithoutEmail(admin, number as EmployeeNumber, profile, role);
+    }
+    // The number must be free, or already this address's, before anything is made or sent.
+    if (number !== undefined) {
+      const holder = await this.invitations.findByEmployeeNumber(admin.tenantId, number);
+      const same = holder?.identifier?.trim().toLowerCase() === address.email;
+      if (holder !== undefined && !same) {
+        return this.refused(admin, 'employee-number-taken', 'add', holder.id);
+      }
+    }
     const found = await this.accountFor(admin, address, profile);
     if (!found.ok) return this.refused(admin, found.refusal, 'add');
     const { account, created } = found.value;
     // Audited when made, whatever happens next: a refused role must not leave an account nobody
     // recorded (Work security review 02, S2-5).
     if (created) await this.record(admin, 'account.created', account.id);
-
+    if (number !== undefined) {
+      const set = await this.invitations.setEmployeeNumber(
+        admin.tenantId,
+        account.id,
+        number,
+        `organisation-api:${admin.product.key}:${admin.userId}`,
+      );
+      if (set === 'taken') return this.refused(admin, 'employee-number-taken', 'add', account.id);
+      if (set === 'set') await this.record(admin, 'account.employee-number.set', account.id);
+    }
     // An existing unused invitation is emailed again only through the same gate as a resend, and
     // before the role, so an address in use elsewhere gets no role here either (Addendum 2, L-1).
     const again =
@@ -177,6 +223,118 @@ export class OrganisationAccountsService {
       emailVerified: verified(account),
       created,
       ...(given === undefined ? {} : { role: roleOf(given.value) }),
+      ...(number === undefined ? {} : { employeeNumber: number.number }),
+    });
+  }
+
+  /**
+   * A login with no email address (ADR-0015). The account this number already has here when it is
+   * one with no address (a retry), or a new one; a number an account with an address holds is
+   * refused. Nothing is emailed: the person sets a password with a setup code the administrator
+   * asks for (`OrganisationSetupCodeService`).
+   */
+  private async addWithoutEmail(
+    admin: Administrator,
+    number: EmployeeNumber,
+    profile: {
+      readonly displayName?: string | undefined;
+      readonly locale?: 'en' | 'ar' | undefined;
+    },
+    role: string | undefined,
+  ): Promise<RolesOutcome<AddedAccount>> {
+    const tenantId = admin.tenantId;
+    let account = await this.invitations.findByEmployeeNumber(tenantId, number);
+    let created = false;
+    if (account !== undefined) {
+      if (account.id === admin.userId) return this.refused(admin, 'self-assignment', 'add');
+      if (account.identifier === undefined || !isWithoutEmail(account.identifier)) {
+        return this.refused(admin, 'employee-number-taken', 'add', account.id);
+      }
+      if (account.status !== 'active') return this.refused(admin, 'account-unavailable', 'add');
+      await this.invitations.completeProfile(tenantId, account.id, profile);
+    } else {
+      if (!(await this.withinDailyAllowance(admin))) {
+        return this.refused(admin, 'new-account-limit', 'add');
+      }
+      const id = await this.invitations.createWithoutEmail({
+        tenantId,
+        employeeNumber: number,
+        createdBy: `organisation-api:${admin.product.key}:${admin.userId}`,
+        ...profile,
+      });
+      // Another request took the number a moment ago: that one, if it is a login with no address.
+      account = await this.invitations.findByEmployeeNumber(tenantId, number);
+      if (
+        account === undefined ||
+        account.identifier === undefined ||
+        !isWithoutEmail(account.identifier)
+      ) {
+        return this.refused(admin, 'employee-number-taken', 'add');
+      }
+      created = id !== undefined && account.id === id;
+      if (created) await this.record(admin, 'account.created-without-email', account.id);
+    }
+    const given = role === undefined ? undefined : await this.roles.assign(admin, account.id, role);
+    if (given !== undefined && !given.ok) return given;
+    return ok({
+      accountId: account.id,
+      result: 'without-email',
+      emailVerified: false,
+      created,
+      ...(given === undefined ? {} : { role: roleOf(given.value) }),
+      employeeNumber: number.number,
+    });
+  }
+
+  /**
+   * Give a login of this organisation an employee number, change it, or (`null`) take it away
+   * (ADR-0015). A login with no email address keeps one always.
+   */
+  public async setEmployeeNumber(
+    admin: Administrator,
+    accountId: string,
+    body: Readonly<Record<string, unknown>>,
+  ): Promise<
+    RolesOutcome<{
+      readonly accountId: string;
+      readonly employeeNumber: string | null;
+      readonly changed: boolean;
+    }>
+  > {
+    const raw = body['employeeNumber'];
+    const number = raw === null ? undefined : employeeNumberOf(raw);
+    if (raw !== null && number === undefined) {
+      return this.refused(admin, 'invalid-employee-number', 'employee-number', accountId);
+    }
+    const account = await this.ownAccount(admin, accountId);
+    if (!account.ok) return account;
+    const set = await this.invitations.setEmployeeNumber(
+      admin.tenantId,
+      account.value.id,
+      number,
+      `organisation-api:${admin.product.key}:${admin.userId}`,
+    );
+    switch (set) {
+      case 'not-found':
+        return refuse('account-not-found');
+      case 'taken':
+        return this.refused(admin, 'employee-number-taken', 'employee-number', accountId);
+      case 'required':
+        return this.refused(admin, 'employee-number-required', 'employee-number', accountId);
+      case 'set':
+        await this.record(
+          admin,
+          number === undefined ? 'account.employee-number.removed' : 'account.employee-number.set',
+          account.value.id,
+        );
+        break;
+      case 'unchanged':
+        break;
+    }
+    return ok({
+      accountId: account.value.id,
+      employeeNumber: number?.number ?? null,
+      changed: set === 'set',
     });
   }
 
@@ -259,6 +417,7 @@ export class OrganisationAccountsService {
         select: {
           id: true,
           identifier: true,
+          employeeNumber: true,
           status: true,
           identitySource: true,
           passwordHash: true,
@@ -277,7 +436,8 @@ export class OrganisationAccountsService {
           const account: ExistingAccount = { ...row, id: row.id as UserId };
           return {
             accountId: row.id,
-            email: row.identifier,
+            email: isWithoutEmail(row.identifier) ? null : row.identifier,
+            employeeNumber: row.employeeNumber,
             displayName: row.displayName,
             status: row.status,
             emailVerified: verified(account),

@@ -6,6 +6,7 @@ import { isPlatformError } from '@munaxa/types';
 import type { AuthMethod, CorrelationId, SessionId, TenantId, UserId } from '@munaxa/types';
 import type { IdentityEnvironment } from '@identity/config';
 
+import { isAddress, signInIdentifier } from '../account/employee-numbers.js';
 import { ENVIRONMENT, SECURITY_STACK } from '../tokens.js';
 import { PrismaService } from '../persistence/prisma.service.js';
 import type { SecurityStack } from '../platform/security.js';
@@ -220,7 +221,8 @@ export class AuthService {
     }
   }
 
-  private async attemptLogin(request: LoginRequest): Promise<LoginResult> {
+  private async attemptLogin(typed: LoginRequest): Promise<LoginResult> {
+    let request = typed;
     const named = (
       request.organisation ??
       (request.withoutDefaultOrganisation === true
@@ -237,10 +239,14 @@ export class AuthService {
       return { ok: false, failure: { kind: 'unknown-organisation' } };
     }
 
+    // An employee number signs in as its account (ADR-0015): from here on this is that account's
+    // sign-in, with its own password check, lockout counter and two-step, exactly as if its address
+    // had been typed. A number nobody here has becomes an identifier no account has.
     // Trimmed here, because the directory finds the account by the trimmed, lowercased identifier
     // while Platform 2.4.1 keys the lockout by the lowercased one only: `" victim@x"` found the same
     // account under a fresh lockout counter, so every respelling handed back a full set of guesses.
-    const identifier = request.identifier.trim();
+    const identifier = await signInIdentifier(this.prisma, tenantId, request.identifier);
+    request = { ...request, identifier };
 
     // A linked membership (ADR-0010) has no password of its own: the person's home credential is
     // checked, with the home's lockout counter, and the session is this organisation's.
@@ -445,7 +451,11 @@ export class AuthService {
    */
   private async signInWithoutOrganisation(request: LoginRequest): Promise<LoginResult> {
     const identifier = request.identifier.trim();
-    const home = await this.security.homes.signInHome(identifier);
+    // An employee number means nothing without its organisation (ADR-0015), and an account with no
+    // address is reached only through its number: neither is looked up here.
+    const home = isAddress(identifier)
+      ? await this.security.homes.signInHome(identifier)
+      : undefined;
     if (home === undefined) {
       await defaultPasswordHasher.verify(
         request.password,

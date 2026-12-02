@@ -17,6 +17,7 @@ import {
   joinRefusedPage,
   joinedPage,
   resetPage,
+  setupCodePage,
   unavailablePage,
   type ForgotNotice,
   type Language,
@@ -132,6 +133,96 @@ export class PasswordRecoveryController {
           return;
         }
         response.status(202).json({ ok: true });
+    }
+  }
+
+  /** A setup code from the person's administrator (ADR-0015): the form. */
+  @Get('setup-code')
+  public setupCodeForm(
+    @Query('lang') lang: string | undefined,
+    @Query('organisation') organisation: string | undefined,
+    @Res() response: Response,
+  ): void {
+    const language = languageOf(lang);
+    if (this.recovery.availability === 'disabled') {
+      notFound(response);
+      return;
+    }
+    if (this.recovery.availability === 'unavailable') {
+      withPageCsp(response).status(503).type('html').send(unavailablePage(language));
+      return;
+    }
+    withPageCsp(response)
+      .status(200)
+      .type('html')
+      .send(
+        setupCodePage({
+          language,
+          organisation:
+            organisation !== undefined && ORGANISATION_KEY_SHAPE.test(organisation)
+              ? organisation
+              : undefined,
+        }),
+      );
+  }
+
+  /**
+   * The setup code typed with the organisation and employee number. Right: the new-password form,
+   * with the reset token in a hidden field (never a URL). Anything else: the same form again with
+   * one message, whatever was wrong.
+   */
+  @Post('setup-code')
+  @HttpCode(200)
+  public async redeemSetupCode(
+    @Body() body: Record<string, unknown>,
+    @Req() request: Request,
+    @Res() response: Response,
+  ): Promise<void> {
+    const language = languageOf(text(body.lang));
+    const typed = text(body.organisation).trim().toLowerCase();
+    const organisation = ORGANISATION_KEY_SHAPE.test(typed) ? typed : undefined;
+    const outcome = await this.recovery.redeemSetupCode({
+      organisation: typed,
+      employeeNumber: text(body.employee_number),
+      code: text(body.code),
+      via: 'web',
+      correlationId: toCorrelationId(correlation(request)),
+    });
+    switch (outcome.kind) {
+      case 'redeemed':
+        withPageCsp(response)
+          .status(200)
+          .type('html')
+          .send(
+            resetPage({
+              language,
+              organisation: outcome.organisation,
+              token: outcome.token,
+              product: 'work',
+            }),
+          );
+        return;
+      case 'disabled':
+        notFound(response);
+        return;
+      case 'unavailable':
+        response.setHeader('retry-after', '60');
+        withPageCsp(response)
+          .status(503)
+          .type('html')
+          .send(setupCodePage({ language, organisation, error: 'unavailable' }));
+        return;
+      default:
+        withPageCsp(response)
+          .status(400)
+          .type('html')
+          .send(
+            setupCodePage({
+              language,
+              organisation,
+              error: outcome.kind === 'locked' ? 'locked' : 'invalid',
+            }),
+          );
     }
   }
 

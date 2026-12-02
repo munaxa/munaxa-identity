@@ -105,6 +105,18 @@ export class NativeAccountController {
     );
   }
 
+  /** A setup code from the person's administrator (ADR-0015). */
+  @Post('setup-code')
+  public async setupCode(
+    @Body() body: Record<string, unknown>,
+    @Req() request: Request,
+    @Res() response: Response,
+  ): Promise<void> {
+    await this.anonymous(request, response, (context) =>
+      this.account.setupCode(body ?? {}, context),
+    );
+  }
+
   @Post('password-reset/new-password')
   public async resetPassword(
     @Body() body: Record<string, unknown>,

@@ -14,6 +14,7 @@ import {
   issueChallengeCookie,
   issueCookies,
   ORGANISATION_CHOICE_COOKIE,
+  ORGANISATION_HINT_COOKIE,
   ORGANISATION_KEY_SHAPE,
   clearOrganisationChoiceCookie,
   issueOrganisationChoiceCookie,
@@ -91,9 +92,19 @@ export class AuthController {
     @Query('organisation') organisation: string | undefined,
     @Query('reason') reason: string | undefined,
     @Query('product') product: string | undefined,
+    @Query('with') signInWith: string | undefined,
     @Req() request: Request,
     @Res() response: Response,
   ): void {
+    const byNumber = signInWith === 'number';
+    // By number, the organisation is a box the person fills in; this browser's last one fills it.
+    const remembered = byNumber ? cookie(request, ORGANISATION_HINT_COOKIE) : undefined;
+    const known =
+      organisation !== undefined && ORGANISATION_KEY_SHAPE.test(organisation)
+        ? organisation
+        : remembered !== undefined && ORGANISATION_KEY_SHAPE.test(remembered)
+          ? remembered
+          : undefined;
     withPageCsp(response)
       .status(200)
       .type('html')
@@ -103,11 +114,9 @@ export class AuthController {
           returnTo: safeReturnTo(returnTo),
           error: knownError(error),
           organisationRequired: !this.auth.hasDefaultOrganisation,
-          organisation:
-            organisation !== undefined && ORGANISATION_KEY_SHAPE.test(organisation)
-              ? organisation
-              : undefined,
+          organisation: known,
           product: signInProductOf(product),
+          employeeNumber: byNumber,
           companySignIn: this.auth.companySignInEnabled,
           passwordRecovery: this.auth.passwordRecoveryAvailable,
           reason: reason === 'mfa' ? 'mfa' : undefined,
@@ -202,12 +211,13 @@ export class AuthController {
         // A product named the organisation (hidden on the page): keep it on the retry page, or the
         // person is asked for one and may type another they belong to (Testing B-3). Only the
         // validated key shape is carried, and Identity still checks it on the next attempt.
-        const fixed = fixedOrganisation(body);
+        // By employee number (ADR-0015) the organisation was typed: kept for the retry, as typed.
+        const fixed = fixedOrganisation(body) ?? typedOrganisation(body);
         response.redirect(
           303,
           `/api/auth/login?lang=${language}&error=${reasonCode(result.failure)}${
-            fixed === undefined ? '' : `&organisation=${encodeURIComponent(fixed)}`
-          }&returnTo=${encodeURIComponent(form)}${product === undefined ? '' : `&product=${product}`}`,
+            body.with === 'number' ? '&with=number' : ''
+          }${fixed === undefined ? '' : `&organisation=${encodeURIComponent(fixed)}`}&returnTo=${encodeURIComponent(form)}${product === undefined ? '' : `&product=${product}`}`,
         );
         return;
       }
@@ -537,6 +547,13 @@ const productRequestWithoutOrganisation = (
 ): boolean =>
   optional(body.organisation) === undefined &&
   (wantsHtml(request, body) ?? '').startsWith('/api/auth/oidc/authorize?');
+
+/** The organisation typed on the employee-number page, when it is shaped like one. */
+const typedOrganisation = (body: Record<string, unknown>): string | undefined => {
+  if (body.with !== 'number') return undefined;
+  const organisation = typeof body.organisation === 'string' ? body.organisation.trim() : '';
+  return ORGANISATION_KEY_SHAPE.test(organisation) ? organisation.toLowerCase() : undefined;
+};
 
 /** The reasons the sign-in page can render. Everything credential-shaped is `invalid`. */
 const fixedOrganisation = (body: Record<string, unknown>): string | undefined => {

@@ -115,8 +115,13 @@ model IdentityAccount {
   /// no password and no factor of its own, and can only name the person with its own address
   /// (migration `20261202090000_identity_person_memberships`).
   linkedPersonId       String?        @map("linked_person_id") @db.Uuid
+  /// The number this person's employer knows them by (ADR-0015), as the product sent it. With the
+  /// organisation, it signs the person in instead of an address. Null: no sign-in by number.
+  employeeNumber           String?    @map("employee_number") @db.VarChar(64)
+  /// Lower-cased and trimmed. Unique per organisation; the only form ever matched.
+  employeeNumberNormalized String?    @map("employee_number_normalized") @db.VarChar(64)
 
-  tenant           IdentityTenant            @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  tenant        IdentityTenant            @relation(fields: [tenantId], references: [id], onDelete: Restrict)
   /// The company directory a federated account signs in through; null for a local account.
   ssoConnection    IdentitySsoConnection?    @relation(fields: [identityProviderId, tenantId], references: [id, tenantId], onDelete: Restrict)
   assignments      IdentityRoleAssignment[]

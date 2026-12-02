@@ -115,6 +115,7 @@ const STYLES = `
   h1 { font-size: 1.5rem; line-height: 2rem; font-weight: 600; margin: 0; }
   p { margin: 0; }
   .lead { color: var(--muted-foreground); font-size: .875rem; }
+  .hint { color: var(--muted-foreground); font-size: .8125rem; margin: 0; }
   form { display: flex; flex-direction: column; gap: 1.5rem; margin: 0; }
   .field { display: flex; flex-direction: column; gap: .375rem; }
   label { font: 500 .75rem/1rem ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;

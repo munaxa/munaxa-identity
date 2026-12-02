@@ -196,3 +196,20 @@ password }` → `200 { ok }`; `400 password_rejected { reason, violations }` (th
    usable, try another password); `400 expired`. Every session of the person ends; sign in again.
 
 Keep `reset_token` in memory only, never in storage or logs.
+
+## Employee number sign-in and setup codes (ADR-0015)
+
+**Sign-in by number:** `POST /api/auth/native/password` with `identifier` set to the employee number
+and `organization` set to the organisation's sign-in name. Anything without `@` is treated as a
+number in that organisation; the answers are exactly those of an address (`invalid_credentials` for a
+wrong number or password, the same lockout and limits, then two-step or tokens).
+
+**Setup code** (a person with no email address, first password or a forgotten one), no session:
+
+1. `POST /api/auth/native/setup-code` `{ client_id, organization, employee_number, code }` →
+   `200 { reset_token, organization, expires_in }`; `400 invalid_code`; `400 expired` (the code ended
+   or was guessed wrong five times: ask the administrator for a new one); `400 reset_not_offered`.
+2. Then step 3 of the forgotten password above (`password-reset/new-password`) with that token.
+
+The administrator gets the code in the product (Munaxa Work: People, the job's login). Keep
+`reset_token` in memory only.

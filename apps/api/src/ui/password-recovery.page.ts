@@ -310,3 +310,96 @@ export const joinRefusedPage = (
   <a class="link" href="/api/auth/login?lang=${language}">${escape(copy.signIn)}</a>`,
   );
 };
+
+const SETUP_COPY = {
+  en: {
+    title: 'Set your password',
+    lead: 'Type your organisation, your employee number and the setup code your manager gave you. Then choose your own password.',
+    organisation: 'Organisation',
+    employeeNumber: 'Employee number',
+    code: 'Setup code',
+    codeHint: 'Eight digits. It works once, for 3 days.',
+    submit: 'Continue',
+    invalid:
+      'Those details were not accepted. Check them, or ask your manager for a new setup code.',
+    locked: 'That setup code no longer works. Ask your manager for a new one.',
+    limited: 'Too many attempts. Wait a few minutes before trying again.',
+    signIn: 'Back to sign in',
+  },
+  ar: {
+    title: 'تعيين كلمة المرور',
+    lead: 'اكتب مؤسستك ورقمك الوظيفي ورمز الإعداد الذي أعطاك إياه مديرك، ثم اختر كلمة المرور الخاصة بك.',
+    organisation: 'المؤسسة',
+    employeeNumber: 'الرقم الوظيفي',
+    code: 'رمز الإعداد',
+    codeHint: 'ثمانية أرقام. يعمل مرة واحدة خلال 3 أيام.',
+    submit: 'متابعة',
+    invalid: 'لم تُقبل هذه البيانات. تحقّق منها، أو اطلب من مديرك رمز إعداد جديدًا.',
+    locked: 'لم يعد رمز الإعداد هذا صالحًا. اطلب من مديرك رمزًا جديدًا.',
+    limited: 'محاولات كثيرة. انتظر بضع دقائق قبل المحاولة مجددًا.',
+    signIn: 'العودة إلى تسجيل الدخول',
+  },
+} as const;
+
+export type SetupCodeError = 'invalid' | 'locked' | 'limited' | 'unavailable' | undefined;
+
+/**
+ * A setup code from the person's administrator (ADR-0015): organisation, employee number, code.
+ * Right, and the next page is `resetPage` with the reset token in a hidden field, never in a URL.
+ */
+export const setupCodePage = (options: {
+  readonly language: Language;
+  readonly organisation?: string | undefined;
+  readonly error?: SetupCodeError;
+}): string => {
+  const copy = SETUP_COPY[options.language];
+  const text =
+    options.error === 'invalid'
+      ? copy.invalid
+      : options.error === 'locked'
+        ? copy.locked
+        : options.error === 'limited'
+          ? copy.limited
+          : options.error === 'unavailable'
+            ? COPY[options.language].unavailable
+            : undefined;
+  return shell(
+    options.language,
+    copy.title,
+    `  <header>
+    <h1>${escape(copy.title)}</h1>
+    <p class="lead">${escape(copy.lead)}</p>
+  </header>
+  ${alert('danger', 'alert', text)}
+  <form method="post" action="/api/auth/password/setup-code">
+    <input type="hidden" name="lang" value="${options.language}">
+    ${field(
+      'organisation',
+      copy.organisation,
+      `<input id="organisation" name="organisation" type="text" autocomplete="organization" autocapitalize="none" spellcheck="false" maxlength="128" required${
+        options.organisation === undefined
+          ? ' autofocus'
+          : ` value="${escape(options.organisation)}"`
+      }>`,
+      true,
+    )}
+    ${field(
+      'employee_number',
+      copy.employeeNumber,
+      `<input id="employee_number" name="employee_number" type="text" autocomplete="username" autocapitalize="characters" spellcheck="false" maxlength="64" required${
+        options.organisation === undefined ? '' : ' autofocus'
+      }>`,
+      true,
+    )}
+    ${field(
+      'code',
+      copy.code,
+      `<input id="code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="12" required aria-describedby="code-hint"><p class="hint" id="code-hint">${escape(copy.codeHint)}</p>`,
+      true,
+    )}
+    <button type="submit">${escape(copy.submit)}</button>
+  </form>
+  <a class="link" href="/api/auth/login?lang=${options.language}&amp;product=work&amp;with=number">${escape(copy.signIn)}</a>`,
+    'work',
+  );
+};

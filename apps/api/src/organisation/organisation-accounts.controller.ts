@@ -6,6 +6,7 @@ import {
   Inject,
   Param,
   Post,
+  Put,
   Query,
   Req,
   Res,
@@ -31,6 +32,7 @@ import { answerOrganisation, type Caller } from './organisation-http.js';
  *     GET    /api/auth/organisation/products/:product/accounts?ids=<id>,<id>
  *     POST   /api/auth/organisation/products/:product/accounts/:accountId/invitation
  *     DELETE /api/auth/organisation/products/:product/accounts/:accountId/invitation
+ *     PUT    /api/auth/organisation/products/:product/accounts/:accountId/employee-number
  *
  * The same edge as the role routes (`organisation-http.ts`): no browser, the product's credential,
  * the administrator's own bearer token. Writes need the administration grant and a second factor;
@@ -117,6 +119,28 @@ export class OrganisationAccountsController {
       response,
       product,
       (admin) => this.accounts.withdraw(admin, accountId),
+      this.administrator,
+    );
+  }
+
+  /** `{ "employeeNumber": "EMP-2026-000123" }` to set or change it, `null` to remove it (ADR-0015). */
+  @Put(':accountId/employee-number')
+  public async employeeNumber(
+    @Param('product') product: string,
+    @Param('accountId') accountId: string,
+    @Body() body: unknown,
+    @Req() request: Request,
+    @Res() response: Response,
+  ): Promise<void> {
+    const fields =
+      typeof body === 'object' && body !== null && !Array.isArray(body)
+        ? (body as Record<string, unknown>)
+        : {};
+    await this.answer(
+      request,
+      response,
+      product,
+      (admin) => this.accounts.setEmployeeNumber(admin, accountId, fields),
       this.administrator,
     );
   }

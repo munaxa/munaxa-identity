@@ -38,6 +38,8 @@ import { OrganisationAccountsController } from './organisation/organisation-acco
 import { OrganisationAccountsService } from './organisation/organisation-accounts.service.js';
 import { OrganisationRolesController } from './organisation/organisation-roles.controller.js';
 import { OrganisationRolesService } from './organisation/organisation-roles.service.js';
+import { OrganisationSetupCodeController } from './organisation/organisation-setup-code.controller.js';
+import { OrganisationSetupCodeService } from './organisation/organisation-setup-code.service.js';
 import { OrganisationTwoStepController } from './organisation/organisation-two-step.controller.js';
 import { OrganisationTwoStepService } from './organisation/organisation-two-step.service.js';
 import { SsoService } from './sso/sso.service.js';
@@ -67,6 +69,7 @@ import { ENVIRONMENT, LOGGER, SECURITY_STACK } from './tokens.js';
     OrganisationRolesController,
     OrganisationAccountsController,
     OrganisationTwoStepController,
+    OrganisationSetupCodeController,
   ],
   providers: [
     PrismaService,
@@ -83,6 +86,7 @@ import { ENVIRONMENT, LOGGER, SECURITY_STACK } from './tokens.js';
     OrganisationRolesService,
     OrganisationAccountsService,
     OrganisationTwoStepService,
+    OrganisationSetupCodeService,
     EdgeMiddleware,
     RequestLogMiddleware,
     { provide: ENVIRONMENT, useFactory: (): IdentityEnvironment => loadEnvironment() },
