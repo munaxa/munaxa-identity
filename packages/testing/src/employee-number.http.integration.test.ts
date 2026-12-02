@@ -664,13 +664,15 @@ describe('an employee-login caller and setup codes (Work walkthrough F5, ADR-001
     });
     await reconfirm(hr.token);
     expect((await api('POST', `/accounts/${colleague.id}/setup-code`, hr.token)).status).toBe(403);
-    const employee = await withoutEmail(hr);
+    // A colleague long signed in, with no confirmation on record.
+    const later = await holding('work-hr-login');
+    const employee = await withoutEmail(later);
     await asOwner(
       org.id,
       "update identity_session set created_at = now() - interval '1 day' where id = $1",
-      [sidOf(hr.token)],
+      [sidOf(later.token)],
     );
-    expect(await api('POST', `/accounts/${employee.id}/setup-code`, hr.token)).toMatchObject({
+    expect(await api('POST', `/accounts/${employee.id}/setup-code`, later.token)).toMatchObject({
       status: 403,
       body: { code: 'REAUTHENTICATION_REQUIRED' },
     });
