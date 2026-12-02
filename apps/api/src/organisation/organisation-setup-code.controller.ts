@@ -42,7 +42,9 @@ export class OrganisationSetupCodeController {
         product,
         environment: this.environment,
         logger: this.logger,
-        caller: (token, key, correlationId) => this.roles.administrator(token, key, correlationId),
+        // The administrator, or an employee-login caller (Work walkthrough F5) for employees only.
+        caller: (token, key, correlationId) =>
+          this.roles.employeeLoginOfficer(token, key, correlationId),
       },
       (admin) => this.setupCodes.issue(admin, accountId),
     );

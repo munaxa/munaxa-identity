@@ -396,9 +396,10 @@ export const workRoles = (catalogue = workCatalogue()) => {
       description:
         'Owns the HR records: people (including identifiers), employments and contracts, ' +
         'employee relations, documents, letters, onboarding, recruitment, leave and attendance ' +
-        'administration and approval, learning, assets and career decisions. Reads the ' +
-        'organisation, compensation and performance. Holds no payroll grant. Requires two-step ' +
-        'verification.',
+        'administration and approval, learning, assets and career decisions, and gives new hires ' +
+        'their employee login. Reads the organisation, compensation and performance, and reads ' +
+        'payroll runs and their results (pay, deductions, social security, payslips) without ' +
+        'preparing, approving or paying any of it. Requires two-step verification.',
       grants: [
         ...module_('people'),
         ...module_('employment'),
@@ -417,7 +418,13 @@ export const workRoles = (catalogue = workCatalogue()) => {
         ...CAREER_DECISIONS,
         ...named(
           'work:compensation:read',
+          // Walkthrough F23 (2 Dec 2026): the HR manager sees payroll runs and their results.
+          // Reads only, so no pay decision and no preparation sits with HR.
+          'work:payroll:read',
+          'work:payroll:read-result',
           'work:identity:membership:read',
+          // Walkthrough F5: gives a new hire a login (Identity holds this to `work-employee`).
+          'work:identity:employee-login:manage',
           'work:identity:employment-link:read',
           'work:identity:employment-link:manage',
           'work:workflow:instance:read',
@@ -433,9 +440,10 @@ export const workRoles = (catalogue = workCatalogue()) => {
       description:
         'Keeps the HR records day to day: people (including identifiers), employments, contracts ' +
         'and placements, documents, letters, onboarding tasks, and raising leave and attendance ' +
-        'records. Reads the organisation structure so staff can be placed in departments and ' +
-        'positions. Cannot import, export, merge or end employments, and approves nothing. ' +
-        'Requires two-step verification.',
+        'records, and gives new hires their employee login. Reads the organisation structure so ' +
+        'staff can be placed in departments and positions. Cannot import, export, merge or end ' +
+        'employments, approves nothing, and gives no role but the employee role. Requires ' +
+        'two-step verification.',
       grants: [
         ...module_('people').filter(
           (grant) =>
@@ -463,6 +471,8 @@ export const workRoles = (catalogue = workCatalogue()) => {
           'work:document:type:read',
           'work:document:verify',
           'work:identity:membership:read',
+          // Walkthrough F5: gives a new hire a login (Identity holds this to `work-employee`).
+          'work:identity:employee-login:manage',
           'work:identity:employment-link:read',
         ),
       ].filter((grant) => !/:(export|import)$/.test(grant)),

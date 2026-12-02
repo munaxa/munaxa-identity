@@ -159,6 +159,10 @@ export class OrganisationAccountsService {
     if (role !== undefined && !role.startsWith(admin.product.rolePrefix)) {
       return this.refused(admin, 'role-not-found', 'add');
     }
+    // An employee-login caller (Work walkthrough F5) adds employee logins and nothing else.
+    if (admin.scope === 'employee-login' && role !== admin.product.employeeRole) {
+      return this.refused(admin, 'forbidden', 'add');
+    }
     const profile = {
       displayName: displayNameOf(body['displayName']),
       locale: localeOf(body['locale']),
@@ -256,6 +260,9 @@ export class OrganisationAccountsService {
         return this.refused(admin, 'employee-number-taken', 'add', account.id);
       }
       if (account.status !== 'active') return this.refused(admin, 'account-unavailable', 'add');
+      if (!(await this.roles.withinScope(admin, account.id))) {
+        return this.refused(admin, 'forbidden', 'add', account.id);
+      }
       await this.invitations.completeProfile(tenantId, account.id, profile);
     } else {
       if (!(await this.withinDailyAllowance(admin))) {
@@ -313,6 +320,9 @@ export class OrganisationAccountsService {
     }
     const account = await this.ownAccount(admin, accountId);
     if (!account.ok) return account;
+    if (!(await this.roles.withinScope(admin, account.value.id))) {
+      return this.refused(admin, 'forbidden', 'employee-number', accountId);
+    }
     const set = await this.invitations.setEmployeeNumber(
       admin.tenantId,
       account.value.id,
@@ -350,6 +360,9 @@ export class OrganisationAccountsService {
   ): Promise<RolesOutcome<{ readonly accountId: string; readonly result: 'reinvited' }>> {
     const account = await this.ownAccount(admin, accountId);
     if (!account.ok) return account;
+    if (!(await this.roles.withinScope(admin, account.value.id))) {
+      return this.refused(admin, 'forbidden', 'resend', accountId);
+    }
     if (!unusedInvitation(account.value)) return this.refused(admin, 'account-in-use', 'resend');
     const email = await this.emailOf(admin.tenantId, account.value.id);
     if (email === undefined) return refuse('account-not-found');
@@ -383,6 +396,9 @@ export class OrganisationAccountsService {
   > {
     const account = await this.ownAccount(admin, accountId);
     if (!account.ok) return account;
+    if (!(await this.roles.withinScope(admin, account.value.id))) {
+      return this.refused(admin, 'forbidden', 'withdraw', accountId);
+    }
     if (!unusedInvitation(account.value)) return this.refused(admin, 'account-in-use', 'withdraw');
     // Links first, then look again (Work security review 02, S2-7): once they are revoked nobody
     // can start using one, so an account still unused now stays unused while its roles go. If the
@@ -468,6 +484,9 @@ export class OrganisationAccountsService {
       // Never the administrator's own account, whatever role is asked for (S2-2).
       if (existing.id === admin.userId) return refuse('self-assignment');
       if (existing.status !== 'active') return refuse('account-unavailable');
+      // An employee-login caller only links an account holding nothing but the employee role
+      // here (F5): never an administrator's, an HR officer's or another product's sign-in.
+      if (!(await this.roles.withinScope(admin, existing.id))) return refuse('forbidden');
       // Whether the address is in use elsewhere is asked only when an email is about to go out
       // (`reinvite`), never just because the account exists here (Addendum 2, L-1).
       await this.invitations.completeProfile(tenantId, existing.id, profile);

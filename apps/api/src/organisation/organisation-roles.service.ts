@@ -67,6 +67,16 @@ export interface AdministeredProduct {
    * product's own member list. Administration implies it.
    */
   readonly directoryGrant: string;
+  /**
+   * The narrower grant that lets somebody give a new hire a login and nothing more (Work
+   * walkthrough F5, 2 Dec 2026): an HR officer adds, re-sends or withdraws an employee login and
+   * gives a setup code, without administering members or roles. Its holder acts only with
+   * `employeeRole`, and only on accounts that hold nothing but that role here
+   * (`OrganisationRolesService.employeeLoginOfficer`). Administration implies it.
+   */
+  readonly employeeLoginGrant: string;
+  /** The one role an employee-login caller may give or take away. */
+  readonly employeeRole: string;
 }
 
 export const ADMINISTERED_PRODUCTS: readonly AdministeredProduct[] = [
@@ -76,8 +86,17 @@ export const ADMINISTERED_PRODUCTS: readonly AdministeredProduct[] = [
     rolePrefix: 'work-',
     administrationGrant: 'work:identity:membership:manage',
     directoryGrant: 'work:identity:membership:read',
+    employeeLoginGrant: 'work:identity:employee-login:manage',
+    employeeRole: 'work-employee',
   },
 ];
+
+/**
+ * What a caller may do: `administer` is the product's administrator (every account route, every
+ * role); `employee-login` is the narrower employee-login caller (F5): only `employeeRole`, only on
+ * accounts holding nothing else in the organisation.
+ */
+export type CallerScope = 'administer' | 'employee-login';
 
 export type RolesRefusal =
   | 'unauthenticated'
@@ -117,7 +136,8 @@ export type RolesRefusal =
   | 'setup-code-unavailable';
 
 export type RolesOutcome<T> =
-  { readonly ok: true; readonly value: T } | { readonly ok: false; readonly refusal: RolesRefusal };
+  | { readonly ok: true; readonly value: T }
+  | { readonly ok: false; readonly refusal: RolesRefusal };
 
 export interface Administrator {
   readonly tenantId: TenantId;
@@ -127,6 +147,8 @@ export interface Administrator {
   readonly sessionCreatedAt: number;
   readonly product: AdministeredProduct;
   readonly correlationId: string;
+  /** `administer` unless the caller holds only the product's employee-login grant (F5). */
+  readonly scope: CallerScope;
 }
 
 export interface ProductRole {
@@ -199,6 +221,39 @@ export class OrganisationRolesService {
   }
 
   /**
+   * Who is asking, and whether they may give employee logins in their organisation right now: the
+   * administration grant (scope `administer`), or the narrower employee-login grant (scope
+   * `employee-login`, Work walkthrough F5). The same second-factor rule as administering. Used by
+   * the account and setup-code routes only; the role and two-step routes stay administrator-only.
+   */
+  public async employeeLoginOfficer(
+    accessToken: string | undefined,
+    productKey: string,
+    correlationId: string,
+  ): Promise<RolesOutcome<Administrator>> {
+    return this.caller(accessToken, productKey, correlationId, 'employee-login');
+  }
+
+  /**
+   * Whether this caller may act on this account: an administrator on any account of the
+   * organisation; an employee-login caller only on one that holds no role here but the product's
+   * employee role (any product's role counts, scoped or not), so they can never touch an
+   * administrator's, an HR officer's or another product's sign-in.
+   */
+  public async withinScope(admin: Administrator, userId: UserId): Promise<boolean> {
+    if (admin.scope === 'administer') return true;
+    const held = await this.security.roles.listAssignments(admin.tenantId, userId);
+    return held.every((assignment) => assignment.roleId === admin.product.employeeRole);
+  }
+
+  /** Whether the caller still holds what their scope needs, read fresh. */
+  private async stillAllowed(admin: Administrator): Promise<boolean> {
+    const grants = await this.security.productGrants.current(admin.tenantId, admin.userId);
+    if (grants.includes(admin.product.administrationGrant)) return true;
+    return admin.scope === 'employee-login' && grants.includes(admin.product.employeeLoginGrant);
+  }
+
+  /**
    * Who is asking, and whether they may see the product's members (its directory grant, or its
    * administration grant) in their organisation right now. No second factor: this is what the
    * product's own member list shows them, and the product decides its own reads.
@@ -215,7 +270,7 @@ export class OrganisationRolesService {
     accessToken: string | undefined,
     productKey: string,
     correlationId: string,
-    purpose: 'administer' | 'directory',
+    purpose: 'administer' | 'directory' | 'employee-login',
   ): Promise<RolesOutcome<Administrator>> {
     const product = ADMINISTERED_PRODUCTS.find((candidate) => candidate.key === productKey);
     if (product === undefined) return refuse('unknown-product');
@@ -238,8 +293,11 @@ export class OrganisationRolesService {
 
     if (!audienceIncludes(claims.aud, product.audience)) return refuse('forbidden');
     const grants = await this.security.productGrants.current(tenantId, userId);
+    const administers = grants.includes(product.administrationGrant);
+    const givesLogins = purpose === 'employee-login' && grants.includes(product.employeeLoginGrant);
     const allowed =
-      grants.includes(product.administrationGrant) ||
+      administers ||
+      givesLogins ||
       (purpose === 'directory' && grants.includes(product.directoryGrant));
     if (!allowed) {
       await this.recordRefusal(tenantId, userId, correlation, product, 'forbidden');
@@ -250,7 +308,7 @@ export class OrganisationRolesService {
     // `MFA_POLICY` requires it of them. Without either, a password session administers, which is
     // exactly what the product sees too (it no longer withholds sensitive permissions).
     if (
-      purpose === 'administer' &&
+      purpose !== 'directory' &&
       !session.mfaSatisfied &&
       (await this.hasSecondFactor(tenantId, userId))
     ) {
@@ -265,6 +323,7 @@ export class OrganisationRolesService {
       sessionCreatedAt: session.createdAt,
       product,
       correlationId: correlation,
+      scope: administers ? 'administer' : 'employee-login',
     });
   }
 
@@ -403,8 +462,14 @@ export class OrganisationRolesService {
       outcome = await this.prisma.unitOfWork(admin.tenantId, async () => {
         await this.lock(admin.tenantId);
         // Under the lock, again: an administrator another one just removed administers no more.
-        const grants = await this.security.productGrants.current(admin.tenantId, admin.userId);
-        if (!grants.includes(admin.product.administrationGrant)) return refuse('forbidden');
+        if (!(await this.stillAllowed(admin))) return refuse('forbidden');
+        // An employee-login caller (F5) gives or takes away the employee role only, and only on
+        // an account that holds nothing else here; decided under the lock, like the rest.
+        if (admin.scope === 'employee-login') {
+          if (roleKey !== admin.product.employeeRole) return refuse('forbidden');
+          if (!ACCOUNT_ID.test(accountId)) return refuse('invalid-request');
+          if (!(await this.withinScope(admin, accountId as UserId))) return refuse('forbidden');
+        }
         return work();
       });
     } catch (error) {

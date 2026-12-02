@@ -68,6 +68,10 @@ const ROLES: readonly (readonly [string, readonly string[]])[] = [
   ['work-org-admin', ['work:identity:membership:manage', 'work:identity:membership:read']],
   ['work-payroll-approver', ['work:payroll:approve']],
   ['work-employee', ['work:leave:read-own', 'work:leave:request-own']],
+  // Work walkthrough F5: an HR role that gives employee logins and nothing more.
+  ['work-hr-login', ['work:identity:membership:read', 'work:identity:employee-login:manage']],
+  // A role that is neither privileged nor the employee role.
+  ['work-manager', ['work:leave:read-team']],
 ];
 
 let outbox = '';
@@ -599,6 +603,40 @@ describe('who may get a setup code', () => {
       status: 409,
       body: { code: 'PRIVILEGED_ACCOUNT' },
     });
+  });
+});
+
+describe('an employee-login caller and setup codes (Work walkthrough F5)', () => {
+  it('adds a login with no address and gives its setup code, for employees only', async () => {
+    const hr = await holding('work-hr-login');
+    const login = await withoutEmail(hr);
+    expect(await codeFor(hr, login.id)).toMatch(/^\d{8}$/);
+
+    // A member who holds any other role here is the administrator's to help, privileged or not.
+    const admin = await holding('work-org-admin');
+    const lead = await withoutEmail(admin);
+    await security.roles.assign({
+      tenantId: org.id,
+      userId: lead.id as UserId,
+      roleId: 'work-manager',
+      assignedAt: 0,
+    });
+    await reconfirm(hr.token);
+    expect(await api('POST', `/accounts/${lead.id}/setup-code`, hr.token)).toMatchObject({
+      status: 403,
+      body: { code: 'AUTH_FORBIDDEN' },
+    });
+    // The administrator still may.
+    expect(await codeFor(admin, lead.id)).toMatch(/^\d{8}$/);
+  });
+
+  it('cannot add a login with no address with any role but the employee role', async () => {
+    const hr = await holding('work-hr-login');
+    const answer = await api('POST', '/accounts', hr.token, {
+      employeeNumber: number(),
+      role: 'work-manager',
+    });
+    expect(answer).toMatchObject({ status: 403, body: { code: 'AUTH_FORBIDDEN' } });
   });
 });
 

@@ -70,6 +70,8 @@ const ROLES: readonly (readonly [string, readonly string[]])[] = [
   ['work-org-admin', ['work:identity:membership:manage', 'work:organization:unit:read']],
   ['work-hr-officer', ['work:identity:membership:read', 'work:employee:read']],
   ['work-employee', ['work:leave:read-own', 'work:leave:request-own']],
+  // An HR role that gives employee logins and nothing more (Work walkthrough F5).
+  ['work-hr-login', ['work:identity:membership:read', 'work:identity:employee-login:manage']],
 ];
 
 let outbox = '';
@@ -1290,5 +1292,135 @@ describe('one account, many organisations (ADR-0010)', () => {
     } finally {
       await appPool.end();
     }
+  });
+});
+
+/**
+ * Work walkthrough F5 (2 Dec 2026): an HR officer gives a new hire a login with the narrower
+ * employee-login grant, never with the administration grant. They may give `work-employee` only,
+ * and act only on accounts that hold nothing else here; the role routes stay the administrator's.
+ */
+describe('an employee-login caller (F5)', () => {
+  it('adds, resends and withdraws an employee login', async () => {
+    const hr = await holding('work-hr-login');
+    const email = `hr-hire-${run}@example.test`;
+    const added = await call('POST', `${ROUTES}/accounts`, hr.token, {
+      email,
+      role: 'work-employee',
+    });
+    expect(added.status).toBe(201);
+    const body = (await added.json()) as { accountId: string };
+    expect(body).toMatchObject({
+      result: 'invited',
+      role: { key: 'work-employee', changed: true },
+    });
+    expect(await rolesOf(body.accountId)).toEqual(['work-employee']);
+    expect(await invitationsTo(email)).toHaveLength(1);
+
+    await windowPassed(email);
+    const resent = await call('POST', `${ROUTES}/accounts/${body.accountId}/invitation`, hr.token);
+    expect(resent.status).toBe(200);
+
+    const withdrawn = await call(
+      'DELETE',
+      `${ROUTES}/accounts/${body.accountId}/invitation`,
+      hr.token,
+    );
+    expect(withdrawn.status).toBe(200);
+    expect(await withdrawn.json()).toMatchObject({ rolesRemoved: ['work-employee'] });
+    expect(await rolesOf(body.accountId)).toEqual([]);
+  });
+
+  it('gives no role but work-employee, and a login with no role is refused too', async () => {
+    const hr = await holding('work-hr-login');
+    for (const role of ['work-org-admin', 'work-hr-officer', 'work-hr-login', undefined]) {
+      const email = `hr-role-${String(role)}-${run}@example.test`;
+      const answer = await call('POST', `${ROUTES}/accounts`, hr.token, {
+        email,
+        ...(role === undefined ? {} : { role }),
+      });
+      expect(answer.status).toBe(403);
+      expect(await answer.json()).toMatchObject({ code: 'AUTH_FORBIDDEN' });
+      expect(await accountsIn(org.id, email)).toBe(0);
+      expect(await invitationsTo(email)).toHaveLength(0);
+    }
+  });
+
+  it('never touches an account holding another role: link, resend, withdraw, number', async () => {
+    const admin = await holding('work-org-admin');
+    const hr = await holding('work-hr-login');
+    const email = `hr-pending-officer-${run}@example.test`;
+    // An unused invitation the administrator sent for an HR officer.
+    const pending = (await (
+      await call('POST', `${ROUTES}/accounts`, admin.token, { email, role: 'work-hr-officer' })
+    ).json()) as { accountId: string };
+    await windowPassed(email);
+
+    const link = await call('POST', `${ROUTES}/accounts`, hr.token, {
+      email,
+      role: 'work-employee',
+    });
+    expect(link.status).toBe(403);
+    for (const method of ['POST', 'DELETE']) {
+      const answer = await call(
+        method,
+        `${ROUTES}/accounts/${pending.accountId}/invitation`,
+        hr.token,
+      );
+      expect(answer.status).toBe(403);
+    }
+    const number = await call(
+      'PUT',
+      `${ROUTES}/accounts/${pending.accountId}/employee-number`,
+      hr.token,
+      { employeeNumber: `HR-${run}` },
+    );
+    expect(number.status).toBe(403);
+    expect(await rolesOf(pending.accountId)).toEqual(['work-hr-officer']);
+    expect(await invitationsTo(email)).toHaveLength(1);
+
+    // Nor the administrator's own sign-in, nor another HR caller's.
+    const other = await holding('work-hr-login');
+    for (const target of [admin, other]) {
+      const answer = await call('DELETE', `${ROUTES}/accounts/${target.id}/invitation`, hr.token);
+      expect(answer.status).toBe(403);
+      expect(
+        (
+          await call('POST', `${ROUTES}/accounts`, hr.token, {
+            email: target.email,
+            role: 'work-employee',
+          })
+        ).status,
+      ).toBe(403);
+    }
+    expect(await rolesOf(admin.id)).toEqual(['work-org-admin']);
+  });
+
+  it('may not use the role routes or read the role catalogue', async () => {
+    const hr = await holding('work-hr-login');
+    const employee = await holding('work-employee');
+    const routes: readonly (readonly [string, string])[] = [
+      ['GET', `${ROUTES}/roles`],
+      ['GET', `${ROUTES}/members/${employee.id}/roles`],
+      ['PUT', `${ROUTES}/members/${employee.id}/roles/work-employee`],
+      ['DELETE', `${ROUTES}/members/${employee.id}/roles/work-employee`],
+      ['POST', `${ROUTES}/accounts/${employee.id}/two-step-reset`],
+    ];
+    for (const [method, path] of routes) {
+      expect((await call(method, path, hr.token)).status).toBe(403);
+    }
+    expect(await rolesOf(employee.id)).toEqual(['work-employee']);
+  });
+
+  it('loses the scope the moment the grant goes: nothing is added', async () => {
+    const hr = await holding('work-hr-login');
+    await security.roles.revoke(org.id, hr.id, 'work-hr-login');
+    const email = `hr-revoked-${run}@example.test`;
+    const answer = await call('POST', `${ROUTES}/accounts`, hr.token, {
+      email,
+      role: 'work-employee',
+    });
+    expect(answer.status).toBe(403);
+    expect(await accountsIn(org.id, email)).toBe(0);
   });
 });
