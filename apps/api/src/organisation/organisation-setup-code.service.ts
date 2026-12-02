@@ -31,7 +31,9 @@ import { OrganisationTwoStepService } from './organisation-two-step.service.js';
  * **For whom:**
  *
  * - only a login of their own organisation with **no email address** (`ACCOUNT_HAS_EMAIL`
- *   otherwise: a person with an address resets by email, with nobody in between), active;
+ *   otherwise: a person with an address resets by email, with nobody in between), active, and made
+ *   through this product (`ACCOUNT_NOT_FOUND` otherwise: one product's administrator cannot reset a
+ *   sign-in another product gave);
  * - never their own (`SELF_ASSIGNMENT`);
  * - never an administrator or a holder of a privileged role, or anyone who lost a role in the last
  *   30 days (`PRIVILEGED_ACCOUNT`): a code is a password reset, and one administrator alone must not
@@ -46,6 +48,28 @@ import { OrganisationTwoStepService } from './organisation-two-step.service.js';
 export const SETUP_CODES_PER_DAY = 100;
 
 const ACCOUNT_ID = /^[A-Za-z0-9_-]{1,64}$/;
+
+/**
+ * Counts one setup code against the organisation's UTC day, whichever product asked (the
+ * organisation API or a product's client, `OidcSetupCodeService`); the count after this one.
+ */
+export const countSetupCode = async (
+  security: SecurityStack,
+  tenantId: string,
+): Promise<number> => {
+  const day = new Date().toISOString().slice(0, 10);
+  return security.cache.increment(
+    cacheKey('organisation', 'setup-codes', `${tenantId}:${day}`),
+    1,
+    {
+      ttl: 26 * 60 * 60 * 1_000,
+    },
+  );
+};
+
+/** Who made an account through a product: only that product may give it a setup code. */
+export const madeBy = (createdBy: string | null, prefix: string): boolean =>
+  createdBy !== null && createdBy.startsWith(prefix);
 
 export interface SetupCodeAnswer {
   readonly accountId: string;
@@ -89,7 +113,13 @@ export class OrganisationSetupCodeService {
     const row = await this.prisma.withTenant(admin.tenantId, (tx) =>
       tx.identityAccount.findFirst({
         where: { tenantId: admin.tenantId, id: userId },
-        select: { identifier: true, employeeNumber: true, status: true, passwordHash: true },
+        select: {
+          identifier: true,
+          employeeNumber: true,
+          status: true,
+          passwordHash: true,
+          createdBy: true,
+        },
       }),
     );
     if (row === null) return this.refused(admin, 'account-not-found', accountId);
@@ -98,6 +128,10 @@ export class OrganisationSetupCodeService {
     }
     if (!isWithoutEmail(row.identifier) || row.employeeNumber === null) {
       return this.refused(admin, 'has-email', accountId);
+    }
+    // Only a login this product made: another product's staff are that product's to help.
+    if (!madeBy(row.createdBy, `organisation-api:${admin.product.key}:`)) {
+      return this.refused(admin, 'account-not-found', accountId);
     }
     if (!(await this.administers(admin))) return this.refused(admin, 'forbidden', accountId);
     if (await this.twoStep.privileged(admin.tenantId, userId)) {
@@ -165,12 +199,7 @@ export class OrganisationSetupCodeService {
 
   /** Counts this code against the organisation's day; false once spent. */
   private async withinDailyAllowance(admin: Administrator): Promise<boolean> {
-    const day = new Date().toISOString().slice(0, 10);
-    const used = await this.security.cache.increment(
-      cacheKey('organisation', 'setup-codes', `${admin.tenantId}:${day}`),
-      1,
-      { ttl: 26 * 60 * 60 * 1_000 },
-    );
+    const used = await countSetupCode(this.security, admin.tenantId);
     if (used === SETUP_CODES_PER_DAY + 1) {
       process.stderr.write(
         `${JSON.stringify({

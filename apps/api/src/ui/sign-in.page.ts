@@ -221,7 +221,8 @@ export const signInPage = (options: SignInPageOptions): string => {
   const product = pageProduct(options.product, options.returnTo);
   const title = product === undefined ? copy.title : productTitle(product, options.language);
   // Employee numbers are Munaxa Work's (ADR-0015): offered on its page only.
-  const numberOffered = product === 'work';
+  // Staff of Munaxa Work and Munaxa School (drivers, office staff) may have no email (ADR-0015).
+  const numberOffered = product === 'work' || product === 'school';
   const byNumber = numberOffered && options.employeeNumber === true;
   const carried = `${options.product === undefined ? '' : `&amp;product=${options.product}`}${
     options.organisation === undefined
@@ -278,7 +279,7 @@ export const signInPage = (options: SignInPageOptions): string => {
     }${
       byNumber && options.passwordRecovery === true
         ? `
-    <a class="link" href="/api/auth/password/setup-code?lang=${options.language}${options.organisation === undefined ? '' : `&amp;organisation=${encodeURIComponent(options.organisation)}`}">${escape(copy.setupCode)}</a>`
+    <a class="link" href="/api/auth/password/setup-code?lang=${options.language}&amp;product=${product ?? 'work'}${options.organisation === undefined ? '' : `&amp;organisation=${encodeURIComponent(options.organisation)}`}">${escape(copy.setupCode)}</a>`
         : ''
     }${
       options.passwordRecovery === true && !byNumber

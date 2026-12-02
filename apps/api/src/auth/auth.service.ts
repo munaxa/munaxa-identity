@@ -1,8 +1,8 @@
 import { Inject, Injectable } from '@nestjs/common';
 import type { AccessTokenClaims } from '@munaxa/auth';
 import type { LoginOutcome } from '@munaxa/auth';
-import { defaultPasswordHasher, dummyPasswordHash } from '@munaxa/crypto';
-import { isPlatformError } from '@munaxa/types';
+import { defaultPasswordHasher, dummyPasswordHash, sha256Hex } from '@munaxa/crypto';
+import { cacheKey, isPlatformError } from '@munaxa/types';
 import type { AuthMethod, CorrelationId, SessionId, TenantId, UserId } from '@munaxa/types';
 import type { IdentityEnvironment } from '@identity/config';
 
@@ -245,9 +245,56 @@ export class AuthService {
     // Trimmed here, because the directory finds the account by the trimmed, lowercased identifier
     // while Platform 2.4.1 keys the lockout by the lowercased one only: `" victim@x"` found the same
     // account under a fresh lockout counter, so every respelling handed back a full set of guesses.
-    const identifier = await signInIdentifier(this.prisma, tenantId, request.identifier);
+    const typedNumber = request.identifier.trim();
+    const byNumber = !isAddress(typedNumber);
+    // A number that failed `numberFailureCap` times lately signs in as nobody (review M-2): its
+    // guesses stop reaching the account's own lockout counter, so walking a company's numbers
+    // cannot lock its people out of signing in with their address.
+    const capped = byNumber && (await this.numberFailures(tenantId, typedNumber)) >= this.numberCap;
+    const identifier = capped
+      ? `employee-number:${typedNumber.toLowerCase().slice(0, 64)}`
+      : await signInIdentifier(this.prisma, tenantId, request.identifier);
     request = { ...request, identifier };
+    if (byNumber) {
+      const result = await this.signInAs(tenantId, identifier, request);
+      if (result.ok) await this.clearNumberFailures(tenantId, typedNumber);
+      else if (result.failure.kind === 'invalid-credentials') {
+        await this.countNumberFailure(tenantId, typedNumber);
+      }
+      return result;
+    }
+    return this.signInAs(tenantId, identifier, request);
+  }
 
+  /** Failures of this typed number in this organisation within the lockout window. */
+  private async numberFailures(tenantId: TenantId, typed: string): Promise<number> {
+    return (await this.security.cache.get<number>(this.numberKey(tenantId, typed))) ?? 0;
+  }
+
+  private async countNumberFailure(tenantId: TenantId, typed: string): Promise<void> {
+    await this.security.cache
+      .increment(this.numberKey(tenantId, typed), 1, { ttl: this.environment.MUNAXA_LOGIN_LOCKOUT })
+      .catch(() => 0);
+  }
+
+  private async clearNumberFailures(tenantId: TenantId, typed: string): Promise<void> {
+    await this.security.cache.delete(this.numberKey(tenantId, typed)).catch(() => false);
+  }
+
+  private numberKey(tenantId: TenantId, typed: string): string {
+    return cacheKey('auth', 'number-failures', tenantId, sha256Hex(typed.toLowerCase()));
+  }
+
+  /** Below the account lockout, so number guesses alone never lock an account. */
+  private get numberCap(): number {
+    return Math.max(1, Math.min(5, this.environment.MUNAXA_LOGIN_MAX_ATTEMPTS - 1));
+  }
+
+  private async signInAs(
+    tenantId: TenantId,
+    identifier: string,
+    request: LoginRequest,
+  ): Promise<LoginResult> {
     // A linked membership (ADR-0010) has no password of its own: the person's home credential is
     // checked, with the home's lockout counter, and the session is this organisation's.
     const member = await this.security.directory.findByIdentifier(tenantId, identifier);

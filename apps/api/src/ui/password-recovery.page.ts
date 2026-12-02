@@ -350,6 +350,8 @@ export type SetupCodeError = 'invalid' | 'locked' | 'limited' | 'unavailable' | 
 export const setupCodePage = (options: {
   readonly language: Language;
   readonly organisation?: string | undefined;
+  /** The app the person came from, carried to the new-password page. */
+  readonly product?: 'work' | 'school' | undefined;
   readonly error?: SetupCodeError;
 }): string => {
   const copy = SETUP_COPY[options.language];
@@ -373,6 +375,7 @@ export const setupCodePage = (options: {
   ${alert('danger', 'alert', text)}
   <form method="post" action="/api/auth/password/setup-code">
     <input type="hidden" name="lang" value="${options.language}">
+    <input type="hidden" name="product" value="${options.product ?? 'work'}">
     ${field(
       'organisation',
       copy.organisation,

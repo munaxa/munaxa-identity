@@ -62,6 +62,8 @@ const ROUTES = '/api/auth/organisation/products/work';
 const CLIENT = 'work-mobile';
 const REDIRECT = 'https://work.example.test/app/signed-in';
 const UA = 'MunaxaWork/1.0 (Android 15)';
+const SCHOOL = 'school-numbers';
+const SCHOOL_SECRET = randomBytes(32).toString('base64url');
 const ROLES: readonly (readonly [string, readonly string[]])[] = [
   ['work-org-admin', ['work:identity:membership:manage', 'work:identity:membership:read']],
   ['work-payroll-approver', ['work:payroll:approve']],
@@ -229,6 +231,11 @@ beforeAll(async () => {
     MFA_ENCRYPTION_KEYS: `mfa-test=${randomBytes(32).toString('base64url')}`,
     MFA_ENCRYPTION_PRIMARY_KID: 'mfa-test',
     MFA_PRIVILEGED_ROLES: 'work-org-admin,work-payroll-approver',
+    IDENTITY_OIDC_PROVIDER: 'enabled',
+    IDENTITY_OIDC_CLIENTS: `${SCHOOL}|${org.key}|https://school.example.test/callback`,
+    IDENTITY_OIDC_CLIENT_SECRETS: `${SCHOOL}=${SCHOOL_SECRET}`,
+    IDENTITY_OIDC_ACCOUNT_INVITES: 'enabled',
+    IDENTITY_OIDC_INVITE_CLIENTS: SCHOOL,
     EDGE_PASSWORD_RESET_PER_IP_LIMIT: '10000',
     PASSWORD_RESET_REQUESTS_PER_IP: '10000',
   };
@@ -380,12 +387,15 @@ describe('a login with an employee number and no email address (ADR-0015)', () =
     );
   });
 
-  it('signs in on the web page by number too, and the page offers it on Munaxa Work only', async () => {
+  it('signs in on the web page by number too, offered on Munaxa Work and School only', async () => {
     const page = await fetch(`${base}/api/auth/login?product=work&with=number`);
     const html = await page.text();
     expect(html).toContain('name="with" value="number"');
     expect(html).toContain('Employee number');
     expect(html).toContain('/api/auth/password/setup-code');
+    const school = await (await fetch(`${base}/api/auth/login?product=school&with=number`)).text();
+    expect(school).toContain('Employee number');
+    expect(school).toContain('product=school');
     const docs = await (await fetch(`${base}/api/auth/login?product=docs&with=number`)).text();
     expect(docs).not.toContain('Employee number');
     expect(docs).toContain('type="email"');
@@ -634,12 +644,16 @@ describe('an employee number beside an address', () => {
     const theirs = await signIn(employeeNumber, PASSWORD, other.key);
     expect(theirs.ok && subOf(theirs.access)).toBe(elsewhere.id);
 
-    // Wrong passwords by number count on the account's own counter: the address is locked too.
-    for (let attempt = 0; attempt < 10; attempt += 1)
+    // Walking numbers cannot lock a person out of their address (review M-2): after a few wrong
+    // passwords the number stops reaching the account's counter, and only the number is refused.
+    for (let attempt = 0; attempt < 12; attempt += 1)
       await signIn(employeeNumber, 'wrong-password');
+    expect((await signIn(staff.email)).ok).toBe(true);
+    expect((await signIn(employeeNumber)).ok).toBe(false);
+    // Wrong passwords by address still lock the account, whichever way it is then typed.
+    for (let attempt = 0; attempt < 12; attempt += 1) await signIn(staff.email, 'wrong-password');
     const byAddress = await signIn(staff.email);
     expect(byAddress.ok).toBe(false);
-    // Locked out, whichever way it was typed (the sign-in answers it as a rate limit).
     if (!byAddress.ok) expect(['locked', 'rate-limited']).toContain(byAddress.failure.kind);
 
     // Adding a login whose number another account has is refused before anything is made.
@@ -714,5 +728,118 @@ describe('an employee number beside an address', () => {
     expect(forgot.status).toBe(202);
     await security.recovery.idle();
     expect((await allMail()).length).toBe(before);
+  });
+});
+
+describe('setup code and promotion (review M-1)', () => {
+  it('stops working when the person is given a privileged role after it was issued', async () => {
+    const admin = await holding('work-org-admin');
+    const login = await withoutEmail(admin);
+    const code = await codeFor(admin, login.id);
+    await security.roles.assign({
+      tenantId: org.id,
+      userId: login.id as UserId,
+      roleId: 'work-payroll-approver',
+      assignedAt: 0,
+    });
+    const redeemed = await native('setup-code', {
+      organization: org.key,
+      employee_number: login.employeeNumber,
+      code,
+    });
+    expect(redeemed).toMatchObject({ status: 400, body: { error: 'invalid_code' } });
+  });
+
+  it('is never added with a privileged role (review L-5)', async () => {
+    const admin = await holding('work-org-admin');
+    const added = await api('POST', '/accounts', admin.token, {
+      employeeNumber: number(),
+      role: 'work-payroll-approver',
+    });
+    expect(added).toMatchObject({ status: 409, body: { code: 'PRIVILEGED_ACCOUNT' } });
+  });
+});
+
+const school = async (
+  path: string,
+  body: Record<string, unknown>,
+): Promise<{ status: number; body: Record<string, unknown> }> => {
+  const response = await fetch(`${base}/api/auth/oidc/${path}`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      authorization: `Basic ${Buffer.from(`${SCHOOL}:${SCHOOL_SECRET}`).toString('base64')}`,
+    },
+    body: JSON.stringify(body),
+  });
+  return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+};
+
+describe('Munaxa School staff with no email address (ADR-0015)', () => {
+  it('are added by the school, get a setup code, and sign in with organisation and number', async () => {
+    const employeeNumber = number();
+    const added = await school('accounts', { employeeNumber });
+    expect(added).toMatchObject({ status: 201, body: { result: 'without-email' } });
+    const sub = added.body.sub as string;
+    // A retry answers the same login.
+    expect(await school('accounts', { employeeNumber })).toMatchObject({
+      status: 200,
+      body: { result: 'without-email', sub },
+    });
+
+    const issued = await school('accounts/setup-code', { sub });
+    expect(issued).toMatchObject({
+      status: 200,
+      body: { sub, organisation: org.key, employee_number: employeeNumber },
+    });
+    const redeemed = await native('setup-code', {
+      organization: org.key,
+      employee_number: employeeNumber,
+      code: issued.body.code,
+    });
+    expect(redeemed.status).toBe(200);
+    const chosen = `Driver-${randomUUID()}`;
+    expect(
+      (
+        await native('password-reset/new-password', {
+          organization: org.key,
+          reset_token: redeemed.body.reset_token,
+          password: chosen,
+        })
+      ).status,
+    ).toBe(200);
+    const signed = await signIn(employeeNumber, chosen);
+    expect(signed.ok && subOf(signed.access)).toBe(sub);
+  });
+
+  it('never gives a setup code for a login another product made, or one with an address', async () => {
+    const admin = await holding('work-org-admin');
+    const workLogin = await withoutEmail(admin);
+    expect(await school('accounts/setup-code', { sub: workLogin.id })).toMatchObject({
+      status: 404,
+      body: { error: 'account_not_found' },
+    });
+    // Nor can Work's administrator reset the school's own no-email login.
+    const schoolLogin = await school('accounts', { employeeNumber: number() });
+    await reconfirm(admin.token);
+    const fromWork = await api(
+      'POST',
+      `/accounts/${schoolLogin.body.sub as string}/setup-code`,
+      admin.token,
+    );
+    expect(fromWork.status).toBe(404);
+    // A number a login with an address holds is refused.
+    const staff = await person();
+    const taken = number();
+    await api('PUT', `/accounts/${staff.id}/employee-number`, admin.token, {
+      employeeNumber: taken,
+    });
+    expect(await school('accounts', { employeeNumber: taken })).toMatchObject({
+      status: 409,
+      body: { error: 'employee_number_taken' },
+    });
+    expect(await school('accounts/setup-code', { sub: staff.id })).toMatchObject({
+      status: 404,
+    });
   });
 });

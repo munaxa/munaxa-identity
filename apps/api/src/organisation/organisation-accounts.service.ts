@@ -243,6 +243,11 @@ export class OrganisationAccountsService {
     role: string | undefined,
   ): Promise<RolesOutcome<AddedAccount>> {
     const tenantId = admin.tenantId;
+    // A privileged role is never given with a login nobody but a setup code can reset (review L-5):
+    // its holder could not get one anyway, and would have no address for an emailed reset.
+    if (role !== undefined && this.security.mfaPolicy.isPrivilegedRole(role)) {
+      return this.refused(admin, 'privileged-account', 'add');
+    }
     let account = await this.invitations.findByEmployeeNumber(tenantId, number);
     let created = false;
     if (account !== undefined) {

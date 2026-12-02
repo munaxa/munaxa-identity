@@ -41,6 +41,7 @@ import {
 } from '../delivery/messages.js';
 import type { PrismaService } from '../persistence/prisma.service.js';
 import { unusedInvitation } from '../account/account-invitations.js';
+import { isWithoutEmail } from '../account/employee-numbers.js';
 import type { CredentialHomes } from '../account/credential-homes.js';
 
 /**
@@ -321,10 +322,13 @@ export class PasswordRecovery {
     const identifier = input.identifier.trim();
     // Malformed input gets the same answer as well-formed input. It is simply not processed.
     // No organisation (and no default): the address finds its own credential (ADR-0010).
+    // A login with no email address resets with its administrator's setup code only (ADR-0015,
+    // review L-1): its placeholder identifier is never processed here.
     const processable =
       (organisation === '' || ORGANISATION_SHAPE.test(organisation)) &&
       identifier.length > 0 &&
-      identifier.length <= MAX_IDENTIFIER;
+      identifier.length <= MAX_IDENTIFIER &&
+      !isWithoutEmail(identifier);
 
     const decision = await this.#options.limiter.check({
       method: 'POST',
@@ -387,6 +391,7 @@ export class PasswordRecovery {
       !RESET_CODE.test(code) ||
       identifier.length === 0 ||
       identifier.length > MAX_IDENTIFIER ||
+      isWithoutEmail(identifier) ||
       (input.organisation.trim() !== '' && !ORGANISATION_SHAPE.test(input.organisation.trim()))
     ) {
       return { kind: 'invalid-code' };
@@ -489,13 +494,15 @@ export class PasswordRecovery {
     return { code, expiresAt };
   }
 
-  /** Withdraw a person's setup code, if they have one (a removed number, a disabled login). */
-  public async withdrawSetupCode(organisation: string, employeeNumber: string): Promise<void> {
-    const cache = this.#options.codes;
-    if (cache === undefined) return;
-    await cache
-      .delete(this.#setupKey('code', this.#setupHandle(organisation, employeeNumber)))
-      .catch(() => false);
+  #privileged: ((tenantId: TenantId, userId: UserId) => Promise<boolean>) | undefined;
+
+  /**
+   * Whether an account is an administrator, holds a privileged role, or lost one recently
+   * (`privilegedAccount`, wired by `OrganisationTwoStepService`): such an account's setup code is
+   * refused at redemption (ADR-0015, review M-1). Until it is wired, every setup code is refused.
+   */
+  public usePrivilegedCheck(check: (tenantId: TenantId, userId: UserId) => Promise<boolean>): void {
+    this.#privileged = check;
   }
 
   /**
@@ -565,6 +572,13 @@ export class PasswordRecovery {
       current.employeeNumberNormalized !== number.toLowerCase() ||
       current.identifier.includes('@')
     ) {
+      return { kind: 'invalid-code' };
+    }
+    // Made an administrator, or given a privileged role, since the code was issued (review M-1):
+    // the code no longer works. Fails closed when the check is not wired.
+    const privileged = this.#privileged;
+    if (privileged === undefined || (await privileged(record.tenantId, record.userId))) {
+      this.#log('warn', 'auth.setup_code.privileged', { correlationId: input.correlationId });
       return { kind: 'invalid-code' };
     }
     let token: string | undefined;

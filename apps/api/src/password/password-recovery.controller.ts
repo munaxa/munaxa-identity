@@ -25,6 +25,10 @@ import {
 import type { PasswordRecovery } from './password-recovery.js';
 import { withPageCsp } from '../ui/layout.js';
 
+/** The products whose staff may have no email address (ADR-0015); anything else is Work. */
+const setupProductOf = (value: string | undefined): 'work' | 'school' =>
+  value === 'school' ? 'school' : 'work';
+
 /**
  * The password-recovery API and pages.
  *
@@ -141,6 +145,7 @@ export class PasswordRecoveryController {
   public setupCodeForm(
     @Query('lang') lang: string | undefined,
     @Query('organisation') organisation: string | undefined,
+    @Query('product') product: string | undefined,
     @Res() response: Response,
   ): void {
     const language = languageOf(lang);
@@ -162,6 +167,7 @@ export class PasswordRecoveryController {
             organisation !== undefined && ORGANISATION_KEY_SHAPE.test(organisation)
               ? organisation
               : undefined,
+          product: setupProductOf(product),
         }),
       );
   }
@@ -179,6 +185,7 @@ export class PasswordRecoveryController {
     @Res() response: Response,
   ): Promise<void> {
     const language = languageOf(text(body.lang));
+    const product = setupProductOf(text(body.product));
     const typed = text(body.organisation).trim().toLowerCase();
     const organisation = ORGANISATION_KEY_SHAPE.test(typed) ? typed : undefined;
     const outcome = await this.recovery.redeemSetupCode({
@@ -198,7 +205,7 @@ export class PasswordRecoveryController {
               language,
               organisation: outcome.organisation,
               token: outcome.token,
-              product: 'work',
+              product,
             }),
           );
         return;
@@ -210,7 +217,7 @@ export class PasswordRecoveryController {
         withPageCsp(response)
           .status(503)
           .type('html')
-          .send(setupCodePage({ language, organisation, error: 'unavailable' }));
+          .send(setupCodePage({ language, organisation, product, error: 'unavailable' }));
         return;
       default:
         withPageCsp(response)
@@ -220,6 +227,7 @@ export class PasswordRecoveryController {
             setupCodePage({
               language,
               organisation,
+              product,
               error: outcome.kind === 'locked' ? 'locked' : 'invalid',
             }),
           );
