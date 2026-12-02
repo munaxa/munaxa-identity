@@ -82,9 +82,12 @@ export const tellAdministrators = async (
       { ...notice, by },
       correlationId,
     );
-    process.stdout.write(
+    // Fewer told than there are administrators is an alert (re-review N-1): the notice is the guard.
+    const short = told < administrators.length || administrators.length === 0;
+    (short ? process.stderr : process.stdout).write(
       `${JSON.stringify({
-        level: 'info',
+        level: short ? 'warn' : 'info',
+        ...(short ? { alert: true } : {}),
         event: 'organisation.employee_login.administrators_told',
         action: notice.action,
         tenantId: admin.tenantId,
