@@ -607,27 +607,17 @@ describe('who may get a setup code', () => {
 });
 
 describe('an employee-login caller and setup codes (Work walkthrough F5)', () => {
-  it('adds a login with no address and gives its setup code, for employees only', async () => {
+  it('adds a login with no address, but never gives its setup code (review H-1, M-1)', async () => {
     const hr = await holding('work-hr-login');
     const login = await withoutEmail(hr);
-    expect(await codeFor(hr, login.id)).toMatch(/^\d{8}$/);
-
-    // A member who holds any other role here is the administrator's to help, privileged or not.
-    const admin = await holding('work-org-admin');
-    const lead = await withoutEmail(admin);
-    await security.roles.assign({
-      tenantId: org.id,
-      userId: lead.id as UserId,
-      roleId: 'work-manager',
-      assignedAt: 0,
-    });
     await reconfirm(hr.token);
-    expect(await api('POST', `/accounts/${lead.id}/setup-code`, hr.token)).toMatchObject({
+    expect(await api('POST', `/accounts/${login.id}/setup-code`, hr.token)).toMatchObject({
       status: 403,
       body: { code: 'AUTH_FORBIDDEN' },
     });
-    // The administrator still may.
-    expect(await codeFor(admin, lead.id)).toMatch(/^\d{8}$/);
+    // The administrator gives it.
+    const admin = await holding('work-org-admin');
+    expect(await codeFor(admin, login.id)).toMatch(/^\d{8}$/);
   });
 
   it('cannot add a login with no address with any role but the employee role', async () => {
@@ -637,6 +627,38 @@ describe('an employee-login caller and setup codes (Work walkthrough F5)', () =>
       role: 'work-manager',
     });
     expect(answer).toMatchObject({ status: 403, body: { code: 'AUTH_FORBIDDEN' } });
+  });
+
+  it('gives no sign-in number beside an address, and changes no number (review L-3)', async () => {
+    const hr = await holding('work-hr-login');
+    const beside = await api('POST', '/accounts', hr.token, {
+      email: `hr-number-${randomUUID().slice(0, 8)}@example.test`,
+      employeeNumber: number(),
+      role: 'work-employee',
+    });
+    expect(beside).toMatchObject({ status: 403, body: { code: 'AUTH_FORBIDDEN' } });
+    const login = await withoutEmail(hr);
+    const changed = await api('PUT', `/accounts/${login.id}/employee-number`, hr.token, {
+      employeeNumber: number(),
+    });
+    expect(changed).toMatchObject({ status: 403, body: { code: 'AUTH_FORBIDDEN' } });
+  });
+
+  it('never links a login with no address that is already in use', async () => {
+    const admin = await holding('work-org-admin');
+    const hr = await holding('work-hr-login');
+    const login = await withoutEmail(admin);
+    // The person chose a password with the administrator's code: the login is in use.
+    await asOwner(
+      org.id,
+      "update identity_account set password_updated_at = now() + interval '1 hour' where id = $1",
+      [login.id],
+    );
+    const again = await api('POST', '/accounts', hr.token, {
+      employeeNumber: login.employeeNumber,
+      role: 'work-employee',
+    });
+    expect(again).toMatchObject({ status: 403, body: { code: 'AUTH_FORBIDDEN' } });
   });
 });
 

@@ -42,9 +42,9 @@ export class OrganisationSetupCodeController {
         product,
         environment: this.environment,
         logger: this.logger,
-        // The administrator, or an employee-login caller (Work walkthrough F5) for employees only.
-        caller: (token, key, correlationId) =>
-          this.roles.employeeLoginOfficer(token, key, correlationId),
+        // Administrators only: an employee-login caller (ADR-0016) adds logins but never gives the
+        // code that sets their password (security review of F5, H-1 and M-1).
+        caller: (token, key, correlationId) => this.roles.administrator(token, key, correlationId),
       },
       (admin) => this.setupCodes.issue(admin, accountId),
     );

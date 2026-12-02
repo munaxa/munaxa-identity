@@ -138,11 +138,6 @@ export class OrganisationSetupCodeService {
       return this.refused(admin, 'account-not-found', accountId);
     }
     if (!(await this.administers(admin))) return this.refused(admin, 'forbidden', accountId);
-    // An employee-login caller (Work walkthrough F5) helps only people holding nothing but the
-    // employee role here; `privileged` below still refuses an administrator to everybody.
-    if (!(await this.roles.withinScope(admin, userId))) {
-      return this.refused(admin, 'forbidden', accountId);
-    }
     if (await this.twoStep.privileged(admin.tenantId, userId)) {
       return this.refused(admin, 'privileged-account', accountId);
     }
@@ -201,11 +196,10 @@ export class OrganisationSetupCodeService {
     };
   }
 
-  /** The caller still holds what their scope needs, read fresh (administration, or F5's grant). */
   private async administers(admin: Administrator): Promise<boolean> {
+    if (admin.scope !== 'administer') return false;
     const grants = await this.security.productGrants.current(admin.tenantId, admin.userId);
-    if (grants.includes(admin.product.administrationGrant)) return true;
-    return admin.scope === 'employee-login' && grants.includes(admin.product.employeeLoginGrant);
+    return grants.includes(admin.product.administrationGrant);
   }
 
   /** Counts this code against the organisation's day; false once spent. */

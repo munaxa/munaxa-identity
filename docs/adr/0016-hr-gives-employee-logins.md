@@ -17,7 +17,7 @@ sign-in and ends memberships, which an HR officer must not hold.
    production roles give it to `work-hr-admin` and `work-hr-officer`; `work-org-admin` holds it
    through the whole identity module.
 2. **Two caller scopes.** The account routes (`POST /accounts`, resend, withdraw, employee number)
-   and the setup-code route take `OrganisationRolesService.employeeLoginOfficer`: the
+   take `OrganisationRolesService.employeeLoginOfficer`: the
    administration grant gives scope `administer`, exactly as before; the employee-login grant alone
    gives scope `employee-login`. The second-factor rule is the administrator's. The role routes and
    the two-step reset keep `administrator()`, so the narrower caller is refused there.
@@ -29,9 +29,15 @@ sign-in and ends memberships, which an HR officer must not hold.
 4. **Checked under the lock.** A role change re-reads the caller's grants under the organisation's
    advisory lock (as before) and, for the narrower scope, checks the role key and the target's
    roles there too, so a concurrent promotion cannot slip between check and write.
-5. **Setup codes keep every ADR-0015 rule** (no email, made through the product, never oneself,
-   never a privileged account or one demoted in the last 30 days, a fresh confirmation, the daily
-   limit) and add `withinScope` for the narrower caller.
+5. **Setup codes stay the administrator's** (security review of this change, H-1 and M-1; owner
+   decision pending, recommended option): a code sets the person's password, so whoever gives it
+   could sign in as them. The narrower caller adds a login with no address; an administrator gives
+   its code.
+6. **Tightened after the security review.** The narrower caller links an existing account only when
+   nobody uses it yet (L-2); resends or withdraws only a login holding `work-employee` (L-2); gives
+   no sign-in number beside an address and cannot change one (`PUT …/employee-number`, L-3). Work
+   also requires the address to be on the person's HR record when the caller is not a member
+   administrator (H-1).
 
 ## Consequences
 

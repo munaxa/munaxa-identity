@@ -1396,6 +1396,35 @@ describe('an employee-login caller (F5)', () => {
     expect(await rolesOf(admin.id)).toEqual(['work-org-admin']);
   });
 
+  it('resends or withdraws only a login holding the employee role (review L-2)', async () => {
+    const admin = await holding('work-org-admin');
+    const hr = await holding('work-hr-login');
+    const email = `hr-no-role-${run}@example.test`;
+    const bare = (await (
+      await call('POST', `${ROUTES}/accounts`, admin.token, { email })
+    ).json()) as { accountId: string };
+    await windowPassed(email);
+    for (const method of ['POST', 'DELETE']) {
+      const answer = await call(
+        method,
+        `${ROUTES}/accounts/${bare.accountId}/invitation`,
+        hr.token,
+      );
+      expect(answer.status).toBe(403);
+    }
+    expect(await invitationsTo(email)).toHaveLength(1);
+  });
+
+  it('never links an account somebody already uses, even one holding only the employee role', async () => {
+    const hr = await holding('work-hr-login');
+    const employee = await holding('work-employee');
+    const answer = await call('POST', `${ROUTES}/accounts`, hr.token, {
+      email: employee.email,
+      role: 'work-employee',
+    });
+    expect(answer.status).toBe(403);
+  });
+
   it('may not use the role routes or read the role catalogue', async () => {
     const hr = await holding('work-hr-login');
     const employee = await holding('work-employee');

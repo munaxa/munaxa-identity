@@ -239,10 +239,16 @@ export class OrganisationRolesService {
    * employee role (any product's role counts, scoped or not), so they can never touch an
    * administrator's, an HR officer's or another product's sign-in.
    */
-  public async withinScope(admin: Administrator, userId: UserId): Promise<boolean> {
+  public async withinScope(
+    admin: Administrator,
+    userId: UserId,
+    { holdsEmployeeRole = false }: { readonly holdsEmployeeRole?: boolean } = {},
+  ): Promise<boolean> {
     if (admin.scope === 'administer') return true;
     const held = await this.security.roles.listAssignments(admin.tenantId, userId);
-    return held.every((assignment) => assignment.roleId === admin.product.employeeRole);
+    if (!held.every((assignment) => assignment.roleId === admin.product.employeeRole)) return false;
+    // Resend, withdraw: only a login an employee-login caller could have made (review L-2).
+    return !holdsEmployeeRole || held.length > 0;
   }
 
   /** Whether the caller still holds what their scope needs, read fresh. */
