@@ -221,6 +221,7 @@
   "work:people:person:read-sensitive",
   "work:people:preference:manage",
   "work:people:preference:read",
+  "work:people:read-own",
   "work:people:tag:manage",
   "work:people:tag:read",
   "work:performance:assess",

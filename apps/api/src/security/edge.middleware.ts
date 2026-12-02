@@ -80,8 +80,8 @@ const SERVER_TO_SERVER_ROUTES: ReadonlySet<string> = new Set([
  */
 const SERVER_TO_SERVER_PREFIXES: readonly string[] = [
   '/api/auth/organisation/',
-  // Two-step settings from Munaxa's own app (ADR-0014): the app's own session as a bearer token,
-  // never a cookie.
+  // Two-step settings, my devices and changing my password from Munaxa's own app (ADR-0014): the
+  // app's own session as a bearer token, never a cookie.
   NATIVE_ACCOUNT_PREFIX,
 ];
 

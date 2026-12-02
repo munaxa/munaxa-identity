@@ -3,6 +3,7 @@ import type { IdentityEnvironment, NativeClient } from '@identity/config';
 import { toCorrelationId } from '@munaxa/types';
 import type { Logger } from 'pino';
 
+import { AccountSessionsService } from '../account/account-sessions.service.js';
 import { resolvePrincipal, type Principal } from '../auth/principal.js';
 import type { EmailLocale } from '../delivery/messages.js';
 import { MfaFlowService, type MfaRefusal } from '../mfa/mfa-flow.service.js';
@@ -31,6 +32,18 @@ import { NativeSignInService, type NativeFormOutcome } from './native-sign-in.se
  * off. What they add: the caller is the bearer of a live access token whose session was made for
  * **this** native client (bound at sign-in, `NativeSignInService`), so a browser session's token is
  * refused here, and no cookie is read or set.
+ *
+ * The person's own account, from the same app session (owner request, 2 Dec 2026):
+ *
+ *     GET  /api/auth/native/account/sessions?client_id=          where I am signed in
+ *     POST /api/auth/native/account/sessions/sign-out-others      sign out every other device
+ *     POST /api/auth/native/account/password                      current + new password
+ *
+ * Again a second door onto what the web uses: the device list is `AccountSessionsService`'s (the
+ * same allow-listed view, a coarse device name and never an address), and the password change is
+ * `PasswordChange`'s (the current password proved, the policy and breach check, the step-up when
+ * two-step is on, five guesses per account per quarter hour, and every session ended, this one
+ * included, so the app signs in again with the new password).
  *
  * Password reset by code (no session):
  *
@@ -81,6 +94,7 @@ export class NativeAccountService {
     @Inject(LOGGER) private readonly logger: Logger,
     private readonly flow: MfaFlowService,
     private readonly native: NativeSignInService,
+    private readonly sessions: AccountSessionsService,
   ) {}
 
   public get enabled(): boolean {
@@ -203,6 +217,99 @@ export class NativeAccountService {
     const outcome = await this.flow.regenerateRecoveryCodes(principal, context);
     if (!outcome.ok) return refused(outcome.refusal);
     return { status: 200, body: { recovery_codes: outcome.value.recoveryCodes } };
+  }
+
+  // -----------------------------------------------------------------------------------------------
+  // My devices and my password
+  // -----------------------------------------------------------------------------------------------
+
+  /**
+   * Where this person is signed in: this device first, then the others by last use. Each entry is
+   * the allow-listed view the web's "Your devices" shows, without the network prefix: a phone's
+   * list has no need of one.
+   */
+  public async devices(accessToken: string): Promise<NativeFormOutcome> {
+    const outcome = await this.sessions.list(accessToken);
+    if (!outcome.ok) return UNAUTHENTICATED;
+    const sessions = [...outcome.sessions]
+      .sort(
+        (left, right) =>
+          Number(right.current) - Number(left.current) ||
+          right.lastActiveAt.localeCompare(left.lastActiveAt),
+      )
+      .map((session) => ({
+        id: session.id,
+        current: session.current,
+        device: session.device,
+        signed_in_at: session.createdAt,
+        last_active_at: session.lastActiveAt,
+      }));
+    return { status: 200, body: { sessions } };
+  }
+
+  /** Sign out every other device. No password: this is what a person does when they suspect one. */
+  public async signOutOthers(
+    accessToken: string,
+    context: OidcRequestContext,
+  ): Promise<NativeFormOutcome> {
+    const outcome = await this.sessions.revokeOthers(accessToken, context.correlationId);
+    if (!outcome.ok) return UNAUTHENTICATED;
+    this.log('info', 'native.account.signed_out_others', context, { sessions: outcome.revoked });
+    return { status: 200, body: { ok: true, signed_out: outcome.revoked } };
+  }
+
+  /** Change the password: the current one, then the new one. Every session ends, this one too. */
+  public async changePassword(
+    accessToken: string,
+    body: Readonly<Record<string, unknown>>,
+    context: OidcRequestContext,
+  ): Promise<NativeFormOutcome> {
+    const { current_password: current, new_password: next } = body;
+    if (
+      typeof current !== 'string' ||
+      current === '' ||
+      current.length > PASSWORD_MAX ||
+      typeof next !== 'string' ||
+      next === '' ||
+      next.length > PASSWORD_MAX
+    ) {
+      return INVALID;
+    }
+    const outcome = await this.security.passwordChange.change({
+      accessToken,
+      currentPassword: current,
+      newPassword: next,
+      correlationId: toCorrelationId(context.correlationId),
+    });
+    switch (outcome.kind) {
+      case 'changed':
+        this.log('info', 'native.account.password_changed', context, {});
+        return { status: 200, body: { ok: true, signed_out: outcome.revokedSessions } };
+      case 'unauthenticated':
+        return UNAUTHENTICATED;
+      case 'invalid-current-password':
+        return { status: 400, body: { error: 'invalid_credentials' } };
+      case 'reauthentication-required':
+        // Two-step is on: the app confirms with a code first (`account/confirm`), then retries.
+        return { status: 403, body: { error: 'confirm_required' } };
+      case 'password-rejected':
+        return {
+          status: 400,
+          body: {
+            error: 'password_rejected',
+            reason: outcome.code,
+            violations: outcome.violations,
+          },
+        };
+      case 'rate-limited':
+        return {
+          status: 429,
+          body: { error: 'slow_down' },
+          retryAfterSeconds: outcome.retryAfterSeconds,
+        };
+      default:
+        return { status: 503, body: { error: 'temporarily_unavailable' }, retryAfterSeconds: 15 };
+    }
   }
 
   // -----------------------------------------------------------------------------------------------

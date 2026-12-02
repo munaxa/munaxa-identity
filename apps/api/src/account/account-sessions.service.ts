@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import type { SessionId } from '@munaxa/types';
+import type { SessionId, TenantId, UserId } from '@munaxa/types';
 import type { IdentityEnvironment } from '@identity/config';
 
 import { resolvePrincipal } from '../auth/principal.js';
@@ -52,16 +52,28 @@ export class AccountSessionsService {
     // `listActive` drops revoked rows and rows past either deadline, so an expired session is not
     // offered as something to sign out of — it already is signed out.
     const sessions = await this.security.sessions.listActive(principal.tenantId, principal.userId);
-    return {
-      ok: true,
-      sessions: sessions
-        // Belt and braces: the store already filters by account, and this is the line that would
-        // catch an adapter that one day did not.
-        .filter((session) => session.userId === principal.userId)
-        .map((session) =>
-          toSessionView(session, principal.sessionId, this.environment.IDENTITY_SESSION_LIST_IP),
-        ),
-    };
+    const views = sessions
+      // Belt and braces: the store already filters by account, and this is the line that would
+      // catch an adapter that one day did not.
+      .filter((session) => session.userId === principal.userId)
+      .map((session) =>
+        toSessionView(session, principal.sessionId, this.environment.IDENTITY_SESSION_LIST_IP),
+      );
+    // One person, several organisations (ADR-0010): a device signed in to another of them is one
+    // of this person's devices too.
+    for (const other of await this.otherMemberships(principal.tenantId, principal.userId)) {
+      const elsewhere = await this.security.sessions
+        .listActive(other.tenantId, other.accountId)
+        .catch(() => []);
+      views.push(
+        ...elsewhere
+          .filter((session) => session.userId === other.accountId)
+          .map((session) =>
+            toSessionView(session, principal.sessionId, this.environment.IDENTITY_SESSION_LIST_IP),
+          ),
+      );
+    }
+    return { ok: true, sessions: views };
   }
 
   /**
@@ -81,19 +93,33 @@ export class AccountSessionsService {
     const { principal } = resolved;
     if (!SESSION_ID.test(sessionId)) return { ok: false, reason: 'not-found' };
 
-    const revoked = await this.security.revocation.revokeSession(
-      principal.tenantId,
-      principal.userId,
+    let where = { tenantId: principal.tenantId, accountId: principal.userId };
+    let revoked = await this.security.revocation.revokeSession(
+      where.tenantId,
+      where.accountId,
       sessionId as SessionId,
       'logout',
     );
+    // The list shows the person's devices in their other organisations too (ADR-0010), so one of
+    // those can be signed out from here; each is still matched against that membership's own account.
+    for (const other of revoked
+      ? []
+      : await this.otherMemberships(principal.tenantId, principal.userId)) {
+      revoked = await this.security.revocation
+        .revokeSession(other.tenantId, other.accountId, sessionId as SessionId, 'logout')
+        .catch(() => false);
+      if (revoked) {
+        where = other;
+        break;
+      }
+    }
     if (!revoked) return { ok: false, reason: 'not-found' };
     const current = sessionId === principal.sessionId;
     await this.security.revocationAudit({
       name: 'session.revoked',
-      tenantId: principal.tenantId,
+      tenantId: where.tenantId,
       actor: { kind: 'user', id: principal.userId },
-      subject: principal.userId,
+      subject: where.accountId,
       correlationId,
       payload: { reason: 'logout', scope: 'one', sessionId, current },
     });
@@ -129,6 +155,44 @@ export class AccountSessionsService {
         refreshTokens: outcome.refreshTokens,
       },
     });
-    return { ok: true, revoked: outcome.sessions };
+    let revoked = outcome.sessions;
+    // Every other device means every organisation this person belongs to, as a password change
+    // does (ADR-0010): this session's own membership keeps only this session, the others keep none.
+    for (const other of await this.otherMemberships(principal.tenantId, principal.userId)) {
+      const elsewhere = await this.security.revocation
+        .revokeAllForUser(other.tenantId, other.accountId, 'logout-all')
+        .catch(() => ({ sessions: 0 }));
+      revoked += elsewhere.sessions;
+      if (elsewhere.sessions > 0) {
+        await this.security.revocationAudit({
+          name: 'session.revoked',
+          tenantId: other.tenantId,
+          actor: { kind: 'user', id: principal.userId },
+          subject: other.accountId,
+          correlationId,
+          payload: { reason: 'logout-all', scope: 'membership', sessions: elsewhere.sessions },
+        });
+      }
+    }
+    return { ok: true, revoked };
+  }
+
+  /**
+   * The person's other organisations, from the account holding this live session. Each is a
+   * different account row, so its sessions are its own; a failure to read them is "none", never a
+   * reason to fail the caller's own list or sign-out.
+   */
+  private async otherMemberships(
+    tenantId: TenantId,
+    userId: UserId,
+  ): Promise<readonly { readonly tenantId: TenantId; readonly accountId: UserId }[]> {
+    try {
+      const memberships = await this.security.homes.memberships(tenantId, userId);
+      return memberships.filter(
+        (membership) => !(membership.tenantId === tenantId && membership.accountId === userId),
+      );
+    } catch {
+      return [];
+    }
   }
 }

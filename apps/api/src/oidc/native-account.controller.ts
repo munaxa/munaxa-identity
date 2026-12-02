@@ -8,8 +8,8 @@ import { NativeAccountService } from './native-account.service.js';
 import type { NativeFormOutcome } from './native-sign-in.service.js';
 
 /**
- * Two-step settings and password reset on Munaxa's own app screens (ADR-0014,
- * `NativeAccountService`). Every route answers 404 unless `IDENTITY_NATIVE_SIGN_IN=enabled`. No
+ * Two-step settings, my devices, changing my password and password reset on Munaxa's own app
+ * screens (ADR-0014, `NativeAccountService`). Every route answers 404 unless `IDENTITY_NATIVE_SIGN_IN=enabled`. No
  * cookie is read or set; every POST takes `application/json` only (the edge refuses anything else
  * and any `Sec-Fetch-Site: cross-site`), and every answer is `no-store`.
  */
@@ -83,6 +83,39 @@ export class NativeAccountController {
     );
   }
 
+  @Get('account/sessions')
+  public async devices(
+    @Query('client_id') clientId: string | undefined,
+    @Req() request: Request,
+    @Res() response: Response,
+  ): Promise<void> {
+    await this.signedInWithToken(request, response, clientId, (token) =>
+      this.account.devices(token),
+    );
+  }
+
+  @Post('account/sessions/sign-out-others')
+  public async signOutOthers(
+    @Body() body: Record<string, unknown>,
+    @Req() request: Request,
+    @Res() response: Response,
+  ): Promise<void> {
+    await this.signedInWithToken(request, response, body?.client_id, (token, context) =>
+      this.account.signOutOthers(token, context),
+    );
+  }
+
+  @Post('account/password')
+  public async changePassword(
+    @Body() body: Record<string, unknown>,
+    @Req() request: Request,
+    @Res() response: Response,
+  ): Promise<void> {
+    await this.signedInWithToken(request, response, body?.client_id, (token, context) =>
+      this.account.changePassword(token, body ?? {}, context),
+    );
+  }
+
   @Post('password-reset')
   public async resetRequest(
     @Body() body: Record<string, unknown>,
@@ -132,6 +165,27 @@ export class NativeAccountController {
       );
       if (!caller.ok) return caller.outcome;
       return work(caller.principal, context);
+    });
+  }
+
+  /**
+   * As `signedIn`, for the routes that hand the token itself to a service that resolves it again
+   * (`AccountSessionsService`, `PasswordChange`): the caller is still checked first, so a browser
+   * session's token, or one this client did not sign in, is refused before either sees it.
+   */
+  private async signedInWithToken(
+    request: Request,
+    response: Response,
+    clientId: unknown,
+    work: (accessToken: string, context: OidcRequestContext) => Promise<NativeFormOutcome>,
+  ): Promise<void> {
+    await this.anonymous(request, response, async (context) => {
+      const authorization = headerOf(request, 'authorization');
+      const caller = await this.account.caller(authorization, clientId, context);
+      if (!caller.ok) return caller.outcome;
+      // `caller` accepted exactly this shape, so the token is the header's second part.
+      const token = (authorization ?? '').slice('Bearer '.length);
+      return work(token, context);
     });
   }
 
