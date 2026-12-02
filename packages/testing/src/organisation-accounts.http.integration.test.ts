@@ -173,6 +173,7 @@ interface Mail {
   subject: string;
   body: string;
   html?: string;
+  templateId?: string;
   recipient: { email?: string };
 }
 
@@ -183,6 +184,21 @@ const invitationsTo = async (address: string): Promise<Mail[]> => {
     if (
       message.recipient.email?.toLowerCase() === address.toLowerCase() &&
       /invited|دعوة/.test(message.subject)
+    ) {
+      found.push(message);
+    }
+  }
+  return found;
+};
+
+/** The notices an administrator got of logins somebody else gave (ADR-0016). */
+const noticesTo = async (address: string): Promise<Mail[]> => {
+  const found: Mail[] = [];
+  for (const name of (await readdir(outbox)).sort()) {
+    const message = JSON.parse(await readFile(join(outbox, name), 'utf8')) as Mail;
+    if (
+      message.recipient.email?.toLowerCase() === address.toLowerCase() &&
+      message.templateId === 'security.employee-login-given'
     ) {
       found.push(message);
     }
@@ -443,6 +459,13 @@ describe('adding a login for a new person (C-1)', () => {
     expect(tooSoon.headers.get('retry-after')).toBe('600');
     expect(await tooSoon.json()).toMatchObject({ code: 'INVITED_RECENTLY' });
     expect(await invitationsTo(email)).toHaveLength(1);
+    // Owner decision of 2 Dec 2026: the administrators are told who gave it, to whom, for which job.
+    const notices = (await noticesTo(admin.email)).filter((mail) => mail.body.includes(email));
+    expect(notices).toHaveLength(1);
+    expect(notices[0]?.body).toContain(hr.email);
+    expect(notices[0]?.body).toContain('Omar Nour');
+    expect(notices[0]?.body).toContain('E-0042');
+    expect(notices[0]?.body).not.toMatch(/https?:\/\//);
 
     await windowPassed(email);
     const resent = await call(
@@ -1302,11 +1325,14 @@ describe('one account, many organisations (ADR-0010)', () => {
  */
 describe('an employee-login caller (F5)', () => {
   it('adds, resends and withdraws an employee login', async () => {
+    const admin = await holding('work-org-admin');
     const hr = await holding('work-hr-login');
     const email = `hr-hire-${run}@example.test`;
     const added = await call('POST', `${ROUTES}/accounts`, hr.token, {
       email,
       role: 'work-employee',
+      displayName: 'Omar Nour',
+      job: 'E-0042',
     });
     expect(added.status).toBe(201);
     const body = (await added.json()) as { accountId: string };

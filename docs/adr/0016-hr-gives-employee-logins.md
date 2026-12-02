@@ -29,20 +29,34 @@ sign-in and ends memberships, which an HR officer must not hold.
 4. **Checked under the lock.** A role change re-reads the caller's grants under the organisation's
    advisory lock (as before) and, for the narrower scope, checks the role key and the target's
    roles there too, so a concurrent promotion cannot slip between check and write.
-5. **Setup codes stay the administrator's** (security review of this change, H-1 and M-1; owner
-   decision pending, recommended option): a code sets the person's password, so whoever gives it
-   could sign in as them. The narrower caller adds a login with no address; an administrator gives
-   its code.
+5. **The narrower caller gives setup codes, and the administrators are told** (owner decision of
+   2 Dec 2026, "HR gives the code, admins emailed", after security review H-1 and M-1). A code sets
+   the person's password, so whoever gives it could sign in as them. The setup-code route takes
+   `employeeLoginOfficer` again; the narrower caller needs the same token, second factor and fresh
+   confirmation as an administrator, and gets a code only for a login of the product holding
+   `work-employee` and nothing else (`withinScope`, read fresh). Every code it gives is emailed to
+   every active administrator of the product in the organisation (`administrator-notice.ts`,
+   template `security.setup-code-given`): who gave it and for which login, never the code.
 6. **Tightened after the security review.** The narrower caller links an existing account only when
    nobody uses it yet (L-2); resends or withdraws only a login holding `work-employee` (L-2); gives
    no sign-in number beside an address and cannot change one (`PUT …/employee-number`, L-3). Work
    also requires the address to be on the person's HR record when the caller is not a member
    administrator (H-1).
+7. **Every login the narrower caller gives is emailed to the administrators** (owner decision of
+   2 Dec 2026, "Email admins on every HR login", for re-review R-1: an HR officer can put an
+   address on a person's HR record and then give the login to it). The email (template
+   `security.employee-login-given`) names who gave it, to which address or number and name, and
+   for which job (the product's optional `job` label on `POST /accounts`; Work sends the employment
+   number). Administrators acting themselves tell nobody. The notice is best effort: the chained
+   audit trail records every login and code with its actor whatever the email does.
 
 ## Consequences
 
 - Rolling out needs the Work roles re-seeded (`pnpm db:seed-work-roles`), as for every catalogue
   change; until then an HR officer simply has no grant and is refused, and the organisation
   administrator keeps working through the administration grant.
+- An administrator who did not expect a notice withdraws the login from the member's page. The
+  notices go only where the deployment can send email; without a transport they are skipped and
+  logged (`organisation.employee_login.administrators_told`, `told: 0`).
 - Work checks `identity.employee-login.manage` on its own routes too (Work ADR-0083 addendum), so an
   organisation administrator whose role predates the grant gives logins again once re-seeded.

@@ -100,8 +100,11 @@ roles. Since ADR-0016 (Work walkthrough F5) add, resend and withdraw also accept
 the product's employee-login grant (`work:identity:employee-login:manage`): they may give
 `work-employee` and nothing else, link only an unused account holding no other role, resend or
 withdraw only a login holding `work-employee`, and give no sign-in number beside an address
-(`403 AUTH_FORBIDDEN` otherwise). Employee numbers, setup codes, the role routes and the two-step
-reset stay administrator-only. The read is the exception: any member holding the product's membership read grant
+(`403 AUTH_FORBIDDEN` otherwise). They may also give a setup code for a login holding only
+`work-employee`. Every login and setup code they give is emailed to every active administrator of
+the product (who gave it, to which address or number, for which job: `POST /accounts` takes an
+optional `job` label, at most 40 letters, digits, spaces and `._/-`, shown only in that email).
+Employee numbers, the role routes and the two-step reset stay administrator-only. The read is the exception: any member holding the product's membership read grant
 (`work:identity:membership:read`, or the administration grant) may read the directory, without a
 second factor, because that is what the product's member list shows them.
 

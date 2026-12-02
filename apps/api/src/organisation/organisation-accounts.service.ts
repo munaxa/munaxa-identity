@@ -30,6 +30,7 @@ import {
   type RolesOutcome,
   type RolesRefusal,
 } from './organisation-roles.service.js';
+import { loginLabel, tellAdministrators } from './administrator-notice.js';
 
 /**
  * Sign-in accounts in the caller's own organisation, added by its administrator through a product
@@ -120,6 +121,11 @@ const ACCOUNT_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const refuse = <T>(refusal: RolesRefusal): RolesOutcome<T> => ({ ok: false, refusal });
 const ok = <T>(value: T): RolesOutcome<T> => ({ ok: true, value });
 
+/** The job a product names a login for (Work: the employment number); only shown in a notice. */
+const JOB = /^[\p{L}\p{N} ._/-]{1,40}$/u;
+const jobOf = (value: unknown): string | undefined =>
+  typeof value === 'string' && JOB.test(value.trim()) ? value.trim() : undefined;
+
 const verified = (account: ExistingAccount): boolean =>
   account.emailVerifiedAt !== null || account.identitySource === 'federated';
 
@@ -140,6 +146,27 @@ export class OrganisationAccountsService {
    * invite the person to choose a password. With `role`, give it first.
    */
   public async add(
+    admin: Administrator,
+    body: Readonly<Record<string, unknown>>,
+  ): Promise<RolesOutcome<AddedAccount>> {
+    const added = await this.addLogin(admin, body);
+    // ADR-0016, owner decision of 2 Dec 2026: every login an employee-login caller gives is
+    // emailed to the organisation's administrators, with who gave it, to whom and for which job.
+    if (added.ok && admin.scope === 'employee-login') {
+      const address = invitableAddress(body['email'])?.email;
+      await tellAdministrators(this.security, this.prisma, admin, {
+        action: 'login',
+        login: loginLabel(
+          address ?? added.value.employeeNumber ?? added.value.accountId,
+          displayNameOf(body['displayName']),
+        ),
+        job: jobOf(body['job']),
+      });
+    }
+    return added;
+  }
+
+  private async addLogin(
     admin: Administrator,
     body: Readonly<Record<string, unknown>>,
   ): Promise<RolesOutcome<AddedAccount>> {

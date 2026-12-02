@@ -14,6 +14,7 @@ import {
   type RolesRefusal,
 } from './organisation-roles.service.js';
 import { OrganisationTwoStepService } from './organisation-two-step.service.js';
+import { loginLabel, tellAdministrators } from './administrator-notice.js';
 
 /**
  * A setup code for a member with no email address (ADR-0015, owner decision 2 Dec 2026): their
@@ -26,7 +27,10 @@ import { OrganisationTwoStepService } from './organisation-two-step.service.js';
  *
  * **Who may ask** is the two-step reset's administrator: the product's credential, the
  * administrator's own token, the administration grant held now, a session that passed a second
- * factor, and a fresh confirmation (`MFA_REAUTH_WINDOW`), spent by this one request.
+ * factor, and a fresh confirmation (`MFA_REAUTH_WINDOW`), spent by this one request. Or, with the
+ * same token, second factor and confirmation, an employee-login caller (ADR-0016: the HR officer)
+ * for a login that holds the product's employee role and nothing else; every code they give is
+ * emailed to the organisation's administrators (owner decision of 2 Dec 2026).
  *
  * **For whom:**
  *
@@ -123,6 +127,7 @@ export class OrganisationSetupCodeService {
           status: true,
           passwordHash: true,
           createdBy: true,
+          displayName: true,
         },
       }),
     );
@@ -137,7 +142,7 @@ export class OrganisationSetupCodeService {
     if (!madeBy(row.createdBy, `organisation-api:${admin.product.key}:`)) {
       return this.refused(admin, 'account-not-found', accountId);
     }
-    if (!(await this.administers(admin))) return this.refused(admin, 'forbidden', accountId);
+    if (!(await this.mayGive(admin, userId))) return this.refused(admin, 'forbidden', accountId);
     if (await this.twoStep.privileged(admin.tenantId, userId)) {
       return this.refused(admin, 'privileged-account', accountId);
     }
@@ -184,6 +189,11 @@ export class OrganisationSetupCodeService {
         },
       }),
     );
+    // ADR-0016, owner decision of 2 Dec 2026 ("HR gives the code, admins emailed").
+    await tellAdministrators(this.security, this.prisma, admin, {
+      action: 'setup-code',
+      login: loginLabel(row.employeeNumber, row.displayName),
+    });
     return {
       ok: true,
       value: {
@@ -196,10 +206,16 @@ export class OrganisationSetupCodeService {
     };
   }
 
-  private async administers(admin: Administrator): Promise<boolean> {
-    if (admin.scope !== 'administer') return false;
+  /**
+   * An administrator, for any login this check reaches; an employee-login caller (ADR-0016, owner
+   * decision of 2 Dec 2026), only for a login holding the product's employee role and nothing else,
+   * and the administrators are emailed. Both read fresh.
+   */
+  private async mayGive(admin: Administrator, userId: UserId): Promise<boolean> {
     const grants = await this.security.productGrants.current(admin.tenantId, admin.userId);
-    return grants.includes(admin.product.administrationGrant);
+    if (admin.scope === 'administer') return grants.includes(admin.product.administrationGrant);
+    if (!grants.includes(admin.product.employeeLoginGrant)) return false;
+    return this.roles.withinScope(admin, userId, { holdsEmployeeRole: true });
   }
 
   /** Counts this code against the organisation's day; false once spent. */
