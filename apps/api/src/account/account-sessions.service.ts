@@ -93,19 +93,33 @@ export class AccountSessionsService {
     const { principal } = resolved;
     if (!SESSION_ID.test(sessionId)) return { ok: false, reason: 'not-found' };
 
-    const revoked = await this.security.revocation.revokeSession(
-      principal.tenantId,
-      principal.userId,
+    let where = { tenantId: principal.tenantId, accountId: principal.userId };
+    let revoked = await this.security.revocation.revokeSession(
+      where.tenantId,
+      where.accountId,
       sessionId as SessionId,
       'logout',
     );
+    // The list shows the person's devices in their other organisations too (ADR-0010), so one of
+    // those can be signed out from here; each is still matched against that membership's own account.
+    for (const other of revoked
+      ? []
+      : await this.otherMemberships(principal.tenantId, principal.userId)) {
+      revoked = await this.security.revocation
+        .revokeSession(other.tenantId, other.accountId, sessionId as SessionId, 'logout')
+        .catch(() => false);
+      if (revoked) {
+        where = other;
+        break;
+      }
+    }
     if (!revoked) return { ok: false, reason: 'not-found' };
     const current = sessionId === principal.sessionId;
     await this.security.revocationAudit({
       name: 'session.revoked',
-      tenantId: principal.tenantId,
+      tenantId: where.tenantId,
       actor: { kind: 'user', id: principal.userId },
-      subject: principal.userId,
+      subject: where.accountId,
       correlationId,
       payload: { reason: 'logout', scope: 'one', sessionId, current },
     });

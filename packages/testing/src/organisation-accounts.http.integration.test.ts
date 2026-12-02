@@ -46,6 +46,7 @@ const { AccountSessionsService } = load<{
   AccountSessionsService: new (...args: never[]) => {
     list(token: string): Promise<{ ok: boolean; sessions?: { id: string; current: boolean }[] }>;
     revokeOthers(token: string): Promise<{ ok: boolean; revoked?: number }>;
+    revoke(token: string, sessionId: string): Promise<{ ok: boolean }>;
   };
 }>('account/account-sessions.service.js');
 
@@ -1148,6 +1149,14 @@ describe('one account, many organisations (ADR-0010)', () => {
     expect(ids).toContain(claimsOf(here.access).sid);
     expect(ids).toContain(claimsOf(there.access).sid);
     expect((listed.sessions ?? []).filter((session) => session.current)).toHaveLength(1);
+
+    // One device in the other organisation, signed out by its own row.
+    const third = await signIn(home.email, PASSWORD, other.key);
+    if (!third.ok) throw new Error('sign-in failed');
+    expect(await devices.revoke(here.access, claimsOf(third.access).sid)).toMatchObject({
+      ok: true,
+    });
+    expect(await auth.organisations(third.access)).toBeUndefined();
 
     const signedOut = await devices.revokeOthers(here.access);
     expect(signedOut).toMatchObject({ ok: true });
