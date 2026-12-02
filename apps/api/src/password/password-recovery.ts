@@ -29,6 +29,7 @@ import {
 
 import { sendEmail, type EmailTransport } from '../delivery/email.js';
 import {
+  employeeLoginNoticeEmail,
   invitationEmail,
   joinInvitationEmail,
   passwordChangedEmail,
@@ -1297,6 +1298,48 @@ export class PasswordRecovery {
       });
       return false;
     }
+  }
+
+  /**
+   * Tell each of an organisation's administrators that somebody who is not one gave a login or a
+   * setup code (ADR-0016, owner decisions of 2 Dec 2026). Each in their own language, to their own
+   * address; how many were told. Never throws: the login or code has been given either way.
+   */
+  public async notifyAdministrators(
+    tenantId: TenantId,
+    administrators: readonly UserId[],
+    notice: {
+      readonly action: 'login' | 'setup-code';
+      readonly by: string;
+      readonly login: string;
+      readonly job?: string | undefined;
+    },
+    correlationId: CorrelationId,
+  ): Promise<number> {
+    const transport = this.#options.transport;
+    if (transport === undefined) return 0;
+    let told = 0;
+    for (const userId of administrators) {
+      try {
+        const account = await this.#options.directory.findById(tenantId, userId);
+        if (account === undefined || !EMAIL.test(account.identifier)) continue;
+        const locale = (await this.#localeOf(tenantId, userId)) ?? 'en';
+        await this.#send(
+          transport,
+          { tenantId, userId, identifier: account.identifier },
+          employeeLoginNoticeEmail({ locale, when: new Date(), ...notice }),
+          notice.action === 'login' ? 'security.employee-login-given' : 'security.setup-code-given',
+        );
+        told += 1;
+      } catch (error) {
+        this.#log('warn', 'auth.employee_login.admin_notice_failed', {
+          correlationId,
+          action: notice.action,
+          error: (error as Error).name,
+        });
+      }
+    }
+    return told;
   }
 
   async #notifyChanged(

@@ -35,8 +35,9 @@ import { answerOrganisation, type Caller } from './organisation-http.js';
  *     PUT    /api/auth/organisation/products/:product/accounts/:accountId/employee-number
  *
  * The same edge as the role routes (`organisation-http.ts`): no browser, the product's credential,
- * the administrator's own bearer token. Writes need the administration grant and a second factor;
- * the directory read needs the product's membership read grant.
+ * the administrator's own bearer token. Writes need the administration grant, or the narrower
+ * employee-login grant (Work walkthrough F5: the employee role only, on accounts holding nothing
+ * else), and a second factor; the directory read needs the product's membership read grant.
  */
 @Controller('auth/organisation/products/:product/accounts')
 export class OrganisationAccountsController {
@@ -145,8 +146,12 @@ export class OrganisationAccountsController {
     );
   }
 
+  /**
+   * The writes: the product's administrator, or an employee-login caller (Work walkthrough F5),
+   * whom the service holds to the employee role and to accounts holding nothing else.
+   */
   private readonly administrator: Caller = (token, product, correlationId) =>
-    this.roles.administrator(token, product, correlationId);
+    this.roles.employeeLoginOfficer(token, product, correlationId);
 
   private readonly reader: Caller = (token, product, correlationId) =>
     this.roles.reader(token, product, correlationId);

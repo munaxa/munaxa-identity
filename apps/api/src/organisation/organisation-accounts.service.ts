@@ -30,6 +30,7 @@ import {
   type RolesOutcome,
   type RolesRefusal,
 } from './organisation-roles.service.js';
+import { loginLabel, tellAdministrators } from './administrator-notice.js';
 
 /**
  * Sign-in accounts in the caller's own organisation, added by its administrator through a product
@@ -120,6 +121,11 @@ const ACCOUNT_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const refuse = <T>(refusal: RolesRefusal): RolesOutcome<T> => ({ ok: false, refusal });
 const ok = <T>(value: T): RolesOutcome<T> => ({ ok: true, value });
 
+/** The job a product names a login for (Work: the employment number); only shown in a notice. */
+const JOB = /^[\p{L}\p{N} ._/-]{1,40}$/u;
+const jobOf = (value: unknown): string | undefined =>
+  typeof value === 'string' && JOB.test(value.trim()) ? value.trim() : undefined;
+
 const verified = (account: ExistingAccount): boolean =>
   account.emailVerifiedAt !== null || account.identitySource === 'federated';
 
@@ -143,6 +149,27 @@ export class OrganisationAccountsService {
     admin: Administrator,
     body: Readonly<Record<string, unknown>>,
   ): Promise<RolesOutcome<AddedAccount>> {
+    const added = await this.addLogin(admin, body);
+    // ADR-0016, owner decision of 2 Dec 2026: every login an employee-login caller gives is
+    // emailed to the organisation's administrators, with who gave it, to whom and for which job.
+    if (added.ok && admin.scope === 'employee-login') {
+      const address = invitableAddress(body['email'])?.email;
+      await tellAdministrators(this.security, this.prisma, admin, {
+        action: 'login',
+        login: loginLabel(
+          address ?? added.value.employeeNumber ?? added.value.accountId,
+          displayNameOf(body['displayName']),
+        ),
+        job: jobOf(body['job']),
+      });
+    }
+    return added;
+  }
+
+  private async addLogin(
+    admin: Administrator,
+    body: Readonly<Record<string, unknown>>,
+  ): Promise<RolesOutcome<AddedAccount>> {
     // ADR-0015: `employeeNumber` (optional) lets the person sign in with it and the organisation;
     // without an `email`, it is the only way they sign in.
     const rawNumber = body['employeeNumber'];
@@ -158,6 +185,15 @@ export class OrganisationAccountsService {
     const role = typeof body['role'] === 'string' ? body['role'] : undefined;
     if (role !== undefined && !role.startsWith(admin.product.rolePrefix)) {
       return this.refused(admin, 'role-not-found', 'add');
+    }
+    // An employee-login caller (Work walkthrough F5) adds employee logins and nothing else.
+    if (admin.scope === 'employee-login' && role !== admin.product.employeeRole) {
+      return this.refused(admin, 'forbidden', 'add');
+    }
+    // A sign-in number beside an address stays the administrator's (review M-2 of ADR-0015; F5
+    // security review L-3): every number given is one more sign-in name to try.
+    if (admin.scope === 'employee-login' && number !== undefined && !withoutEmail) {
+      return this.refused(admin, 'forbidden', 'add');
     }
     const profile = {
       displayName: displayNameOf(body['displayName']),
@@ -256,6 +292,9 @@ export class OrganisationAccountsService {
         return this.refused(admin, 'employee-number-taken', 'add', account.id);
       }
       if (account.status !== 'active') return this.refused(admin, 'account-unavailable', 'add');
+      if (!(await this.withinAddScope(admin, account))) {
+        return this.refused(admin, 'forbidden', 'add', account.id);
+      }
       await this.invitations.completeProfile(tenantId, account.id, profile);
     } else {
       if (!(await this.withinDailyAllowance(admin))) {
@@ -313,6 +352,9 @@ export class OrganisationAccountsService {
     }
     const account = await this.ownAccount(admin, accountId);
     if (!account.ok) return account;
+    if (admin.scope !== 'administer') {
+      return this.refused(admin, 'forbidden', 'employee-number', accountId);
+    }
     const set = await this.invitations.setEmployeeNumber(
       admin.tenantId,
       account.value.id,
@@ -350,6 +392,9 @@ export class OrganisationAccountsService {
   ): Promise<RolesOutcome<{ readonly accountId: string; readonly result: 'reinvited' }>> {
     const account = await this.ownAccount(admin, accountId);
     if (!account.ok) return account;
+    if (!(await this.roles.withinScope(admin, account.value.id, { holdsEmployeeRole: true }))) {
+      return this.refused(admin, 'forbidden', 'resend', accountId);
+    }
     if (!unusedInvitation(account.value)) return this.refused(admin, 'account-in-use', 'resend');
     const email = await this.emailOf(admin.tenantId, account.value.id);
     if (email === undefined) return refuse('account-not-found');
@@ -383,6 +428,9 @@ export class OrganisationAccountsService {
   > {
     const account = await this.ownAccount(admin, accountId);
     if (!account.ok) return account;
+    if (!(await this.roles.withinScope(admin, account.value.id, { holdsEmployeeRole: true }))) {
+      return this.refused(admin, 'forbidden', 'withdraw', accountId);
+    }
     if (!unusedInvitation(account.value)) return this.refused(admin, 'account-in-use', 'withdraw');
     // Links first, then look again (Work security review 02, S2-7): once they are revoked nobody
     // can start using one, so an account still unused now stays unused while its roles go. If the
@@ -468,6 +516,9 @@ export class OrganisationAccountsService {
       // Never the administrator's own account, whatever role is asked for (S2-2).
       if (existing.id === admin.userId) return refuse('self-assignment');
       if (existing.status !== 'active') return refuse('account-unavailable');
+      // An employee-login caller only links an account holding nothing but the employee role
+      // here (F5): never an administrator's, an HR officer's or another product's sign-in.
+      if (!(await this.withinAddScope(admin, existing))) return refuse('forbidden');
       // Whether the address is in use elsewhere is asked only when an email is about to go out
       // (`reinvite`), never just because the account exists here (Addendum 2, L-1).
       await this.invitations.completeProfile(tenantId, existing.id, profile);
@@ -617,6 +668,15 @@ export class OrganisationAccountsService {
       locale: localeOf(locale),
     });
     return outcome === 'sent';
+  }
+
+  /**
+   * An employee-login caller links an existing account only when nobody uses it yet and it holds
+   * nothing but the employee role (F5 security review L-2): never a working sign-in.
+   */
+  private async withinAddScope(admin: Administrator, account: ExistingAccount): Promise<boolean> {
+    if (admin.scope === 'administer') return true;
+    return unusedInvitation(account) && (await this.roles.withinScope(admin, account.id));
   }
 
   private async ownAccount(

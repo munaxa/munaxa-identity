@@ -382,3 +382,64 @@ export const twoStepResetEmail = (input: {
         other: 'أعاد مسؤول ضبط التحقق بخطوتين في حسابك على Munaxa وسُجّل الخروج من جميع الأجهزة.',
       });
 };
+
+/**
+ * The notice to an organisation's administrators when somebody who is not an administrator (an HR
+ * officer holding the employee-login grant, ADR-0016) gives a login or a login's setup code: owner
+ * decisions of 2 Dec 2026, "Email admins on every HR login" and "HR gives the code, admins
+ * emailed". Names who gave it, to which address or number, and for which job, so an administrator
+ * who did not expect it can act. No code, no password, no link.
+ */
+export const employeeLoginNoticeEmail = (input: {
+  readonly locale: EmailLocale;
+  readonly when: Date;
+  /** What was given: a login, or a setup code that sets a login's password. */
+  readonly action: 'login' | 'setup-code';
+  /** Who gave it: their address (and name) as Identity knows them. */
+  readonly by: string;
+  /** Which login: its address or employee number, with its name when it has one. */
+  readonly login: string;
+  /** Which job, as the product named it (Work: the employment number), when it said. */
+  readonly job?: string | undefined;
+}): RenderedEmail => {
+  const name = productName(undefined, input.locale);
+  const stamp = input.when
+    .toISOString()
+    .replace('T', ' ')
+    .replace(/\.\d+Z$/, ' UTC');
+  const code = input.action === 'setup-code';
+  if (input.locale === 'ar') {
+    const job = input.job === undefined ? '' : ` للوظيفة رقم ${input.job}`;
+    return render({
+      locale: 'ar',
+      subject: code ? `أُعطي رمز إعداد لتسجيل دخول في ${name}` : `أُعطي تسجيل دخول جديد في ${name}`,
+      paragraphs: [
+        code
+          ? `في ${stamp} أعطى ${input.by} رمز إعداد لمرة واحدة لتسجيل الدخول ${input.login}${job}. بالرمز يختار حامله كلمة المرور.`
+          : `في ${stamp} أعطى ${input.by} تسجيل دخول موظف إلى ${input.login}${job}.`,
+      ],
+      after: [
+        'إذا لم يكن ذلك متوقعًا، فاسحب تسجيل الدخول من صفحة الأعضاء، وتحقق من الأمر مع من أعطاه.',
+      ],
+      other: code
+        ? `${input.by} gave a one-time setup code for the login ${input.login} on Munaxa.`
+        : `${input.by} gave an employee login to ${input.login} on Munaxa.`,
+    });
+  }
+  const job = input.job === undefined ? '' : `, for the job with employment number ${input.job}`;
+  return render({
+    locale: 'en',
+    subject: code ? `A setup code was given for a ${name} login` : `A new ${name} login was given`,
+    paragraphs: [
+      code
+        ? `On ${stamp}, ${input.by} gave a one-time setup code for the login ${input.login}${job}. With it, the holder chooses the login's password.`
+        : `On ${stamp}, ${input.by} gave an employee login to ${input.login}${job}.`,
+    ],
+    after: [
+      "If you did not expect this, withdraw the login from the member's page, and check with the person who gave it.",
+    ],
+    other: code
+      ? `أعطى ${input.by} رمز إعداد لمرة واحدة لتسجيل الدخول ${input.login} على Munaxa.`
+      : `أعطى ${input.by} تسجيل دخول موظف إلى ${input.login} على Munaxa.`,
+  });
+};

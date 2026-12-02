@@ -68,6 +68,10 @@ const ROLES: readonly (readonly [string, readonly string[]])[] = [
   ['work-org-admin', ['work:identity:membership:manage', 'work:identity:membership:read']],
   ['work-payroll-approver', ['work:payroll:approve']],
   ['work-employee', ['work:leave:read-own', 'work:leave:request-own']],
+  // Work walkthrough F5: an HR role that gives employee logins and nothing more.
+  ['work-hr-login', ['work:identity:membership:read', 'work:identity:employee-login:manage']],
+  // A role that is neither privileged nor the employee role.
+  ['work-manager', ['work:leave:read-team']],
 ];
 
 let outbox = '';
@@ -199,6 +203,8 @@ const number = (): string =>
 
 interface Mail {
   recipient: { email?: string };
+  templateId?: string;
+  body?: string;
 }
 
 const allMail = async (): Promise<Mail[]> =>
@@ -599,6 +605,118 @@ describe('who may get a setup code', () => {
       status: 409,
       body: { code: 'PRIVILEGED_ACCOUNT' },
     });
+  });
+});
+
+describe('an employee-login caller and setup codes (Work walkthrough F5, ADR-0016)', () => {
+  it('gives an employee login its setup code, and every administrator is emailed (owner, 2 Dec)', async () => {
+    const admin = await holding('work-org-admin');
+    const hr = await holding('work-hr-login');
+    const login = await withoutEmail(hr);
+    const toAdmin = async (templateId: string): Promise<Mail[]> =>
+      (await allMail()).filter(
+        (mail) => mail.recipient.email === admin.email && mail.templateId === templateId,
+      );
+    // Adding the login told the administrator who gave it, and to which number.
+    const added = await toAdmin('security.employee-login-given');
+    expect(added).toHaveLength(1);
+    expect(added[0]?.body).toContain(hr.email);
+    expect(added[0]?.body).toContain(login.employeeNumber);
+
+    const code = await codeFor(hr, login.id);
+    expect(code).toMatch(/^\d{8}$/);
+    const given = await toAdmin('security.setup-code-given');
+    expect(given).toHaveLength(1);
+    expect(given[0]?.body).toContain(hr.email);
+    expect(given[0]?.body).toContain(login.employeeNumber);
+    expect(given[0]?.body).not.toContain(code);
+    // Nobody tells HR about themselves.
+    expect((await allMail()).some((mail) => mail.recipient.email === hr.email)).toBe(false);
+
+    // An administrator's own code tells nobody.
+    const before = (await allMail()).length;
+    expect(await codeFor(admin, login.id)).toMatch(/^\d{8}$/);
+    expect((await allMail()).length).toBe(before);
+  });
+
+  it('gives no setup code for a login holding any role but the employee role', async () => {
+    const admin = await holding('work-org-admin');
+    const hr = await holding('work-hr-login');
+    const manager = await withoutEmail(admin);
+    await security.roles.assign({
+      tenantId: org.id,
+      userId: manager.id as UserId,
+      roleId: 'work-manager',
+      assignedAt: 0,
+    });
+    await reconfirm(hr.token);
+    expect(await api('POST', `/accounts/${manager.id}/setup-code`, hr.token)).toMatchObject({
+      status: 403,
+      body: { code: 'AUTH_FORBIDDEN' },
+    });
+    // Nor for an HR colleague, nor without a fresh confirmation.
+    const colleague = await withoutEmail(admin);
+    await security.roles.assign({
+      tenantId: org.id,
+      userId: colleague.id as UserId,
+      roleId: 'work-hr-login',
+      assignedAt: 0,
+    });
+    await reconfirm(hr.token);
+    expect((await api('POST', `/accounts/${colleague.id}/setup-code`, hr.token)).status).toBe(403);
+    // A colleague long signed in, with no confirmation on record.
+    const later = await holding('work-hr-login');
+    const employee = await withoutEmail(later);
+    await asOwner(
+      org.id,
+      "update identity_session set created_at = now() - interval '1 day' where id = $1",
+      [sidOf(later.token)],
+    );
+    expect(await api('POST', `/accounts/${employee.id}/setup-code`, later.token)).toMatchObject({
+      status: 403,
+      body: { code: 'REAUTHENTICATION_REQUIRED' },
+    });
+  });
+
+  it('cannot add a login with no address with any role but the employee role', async () => {
+    const hr = await holding('work-hr-login');
+    const answer = await api('POST', '/accounts', hr.token, {
+      employeeNumber: number(),
+      role: 'work-manager',
+    });
+    expect(answer).toMatchObject({ status: 403, body: { code: 'AUTH_FORBIDDEN' } });
+  });
+
+  it('gives no sign-in number beside an address, and changes no number (review L-3)', async () => {
+    const hr = await holding('work-hr-login');
+    const beside = await api('POST', '/accounts', hr.token, {
+      email: `hr-number-${randomUUID().slice(0, 8)}@example.test`,
+      employeeNumber: number(),
+      role: 'work-employee',
+    });
+    expect(beside).toMatchObject({ status: 403, body: { code: 'AUTH_FORBIDDEN' } });
+    const login = await withoutEmail(hr);
+    const changed = await api('PUT', `/accounts/${login.id}/employee-number`, hr.token, {
+      employeeNumber: number(),
+    });
+    expect(changed).toMatchObject({ status: 403, body: { code: 'AUTH_FORBIDDEN' } });
+  });
+
+  it('never links a login with no address that is already in use', async () => {
+    const admin = await holding('work-org-admin');
+    const hr = await holding('work-hr-login');
+    const login = await withoutEmail(admin);
+    // The person chose a password with the administrator's code: the login is in use.
+    await asOwner(
+      org.id,
+      "update identity_account set password_updated_at = now() + interval '1 hour' where id = $1",
+      [login.id],
+    );
+    const again = await api('POST', '/accounts', hr.token, {
+      employeeNumber: login.employeeNumber,
+      role: 'work-employee',
+    });
+    expect(again).toMatchObject({ status: 403, body: { code: 'AUTH_FORBIDDEN' } });
   });
 });
 

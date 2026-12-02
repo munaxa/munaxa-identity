@@ -20,6 +20,7 @@
   "work:employment:export",
   "work:employment:import",
   "work:identity:delegation:manage",
+  "work:identity:employee-login:manage",
   "work:identity:employment-link:manage",
   "work:identity:invitation:manage",
   "work:identity:membership:manage",
