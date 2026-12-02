@@ -112,7 +112,7 @@ describe('the ceiling this imposes on role design', () => {
   it('refuses a role holding every Work permission, three times over', () => {
     const bytes = cookieBytes(CATALOGUE);
 
-    expect(CATALOGUE.length).toBe(287);
+    expect(CATALOGUE.length).toBe(288);
     expect(bytes).toBeGreaterThan(BROWSER_LIMIT);
   });
 
