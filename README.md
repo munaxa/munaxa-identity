@@ -43,7 +43,7 @@ The last command prints the account's `sub`. That value is what Munaxa Work need
 
 `db:seed-work-roles` always provisions the production Work roles (`work-org-admin`,
 `work-hr-admin`, `work-hr-officer`, `work-payroll-admin`, `work-payroll-approver`, `work-manager`,
-`work-employee`; `node apps/api/scripts/work-roles.mjs --production` prints them). Give the first
+`work-company-doctor`, `work-employee`; `node apps/api/scripts/work-roles.mjs --production` prints them). Give the first
 administrator `work-org-admin` with `db:bootstrap-account --role`; after that the organisation's
 administrator manages roles through Munaxa Work.
 

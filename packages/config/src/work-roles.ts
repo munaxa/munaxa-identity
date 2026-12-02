@@ -24,6 +24,7 @@ export const WORK_PRIVILEGED_ROLES = [
   'work-org-admin',
   'work-hr-admin',
   'work-hr-officer',
+  'work-company-doctor',
   'work-payroll-admin',
   'work-payroll-approver',
   'work-staging-operator',

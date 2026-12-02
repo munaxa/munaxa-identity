@@ -76,6 +76,7 @@ const PRODUCTION = [
   'work-payroll-admin',
   'work-payroll-approver',
   'work-manager',
+  'work-company-doctor',
   'work-employee',
 ] as const;
 
@@ -244,9 +245,17 @@ describe('the production Work roles (C-3)', () => {
         'work:people:identifier:manage',
       ]),
     );
+    // Owner decision, 2 Dec 2026: the HR officer approves leave (the HR step), and nothing else.
     expect(
-      role('work-hr-officer').grants.some((grant) => /:(approve|export|import)$/.test(grant)),
-    ).toBe(false);
+      role('work-hr-officer').grants.filter((grant) => /:(approve|export|import)$/.test(grant)),
+    ).toEqual(['work:leave:approve']);
+  });
+
+  it('give the company doctor their own leave step and nothing else', () => {
+    expect(role('work-company-doctor').grants).toEqual(['work:leave:approve-medical']);
+    for (const key of ['work-hr-admin', 'work-hr-officer', 'work-manager', 'work-employee']) {
+      expect([key, role(key).grants.includes('work:leave:approve-medical')]).toEqual([key, false]);
+    }
   });
 
   it('scope a manager to their team: no organisation-wide leave read or approval (H-4)', () => {

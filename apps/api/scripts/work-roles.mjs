@@ -59,6 +59,8 @@ export const OTHER_DECISIONS = [
   'work:attendance:correct:approve',
   'work:leave:approve',
   'work:leave:approve-team',
+  // The company doctor's step of a leave request (owner decision, 2 Dec 2026).
+  'work:leave:approve-medical',
   'work:letter:approve',
   'work:organization:establishment:approve',
   'work:recruitment:offer:approve',
@@ -366,8 +368,10 @@ export const workRoles = (catalogue = workCatalogue()) => {
    * administration, which Work refuses without a second factor (H-5); they are Identity's default
    * `MFA_PRIVILEGED_ROLES` (`packages/config/src/work-roles.ts`), so sign-in asks for the factor.
    */
+  // The company doctor's step stays with the company doctor: it reads the employee's own note on
+  // sick leave, so neither HR role holds it.
   const leaveTenantWide = module_('leave').filter(
-    (grant) => !grant.endsWith('-team') && !grant.endsWith('-own'),
+    (grant) => !grant.endsWith('-team') && !grant.endsWith('-own') && !grant.endsWith('-medical'),
   );
   const production = [
     role({
@@ -441,9 +445,9 @@ export const workRoles = (catalogue = workCatalogue()) => {
         'Keeps the HR records day to day: people (including identifiers), employments, contracts ' +
         'and placements, documents, letters, onboarding tasks, and raising leave and attendance ' +
         'records, and gives new hires their employee login. Reads the organisation structure so ' +
-        'staff can be placed in departments and positions. Cannot import, export, merge or end ' +
-        'employments, approves nothing, and gives no role but the employee role. Requires ' +
-        'two-step verification.',
+        'staff can be placed in departments and positions. Approves leave at the HR step, after ' +
+        'checking the balance, and approves nothing else. Cannot import, export, merge or end ' +
+        'employments, and gives no role but the employee role. Requires two-step verification.',
       grants: [
         ...module_('people').filter(
           (grant) =>
@@ -460,6 +464,9 @@ export const workRoles = (catalogue = workCatalogue()) => {
             ].includes(grant),
         ),
         ...prepares('leave').filter((grant) => leaveTenantWide.includes(grant)),
+        // Owner decision, 2 Dec 2026: leave goes to the direct manager, then the HR officer, who
+        // checks the balance. On a rule with ordered steps this decides the HR step only.
+        ...named('work:leave:approve'),
         ...prepares('attendance').filter((grant) => !grant.endsWith('-own')),
         ...prepares('onboarding'),
         ...prepares('letter').filter((grant) => grant !== 'work:letter:include-salary'),
@@ -540,6 +547,16 @@ export const workRoles = (catalogue = workCatalogue()) => {
         'work:workflow:approval:read-own',
         'work:workflow:approval:decide',
       ),
+    }),
+    role({
+      key: 'work-company-doctor',
+      name: 'Munaxa Work - company doctor',
+      description:
+        'For the company doctor: sees the sick leave requests waiting on the doctor’s step, with ' +
+        'the employee’s note, and approves or rejects that step. Sees nothing else of anybody’s ' +
+        'leave or records. Combine with work-employee for the doctor’s own records. Requires ' +
+        'two-step verification.',
+      grants: named('work:leave:approve-medical'),
     }),
     role({
       key: 'work-employee',

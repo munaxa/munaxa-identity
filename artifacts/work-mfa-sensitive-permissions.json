@@ -27,6 +27,7 @@
   "work:identity:portal:manage",
   "work:identity:user:manage",
   "work:leave:approve",
+  "work:leave:approve-medical",
   "work:leave:export",
   "work:leave:read",
   "work:letter:include-salary",

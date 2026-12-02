@@ -271,7 +271,7 @@
   {
     "key": "work-hr-officer",
     "name": "Munaxa Work - HR officer",
-    "description": "Keeps the HR records day to day: people (including identifiers), employments, contracts and placements, documents, letters, onboarding tasks, and raising leave and attendance records, and gives new hires their employee login. Reads the organisation structure so staff can be placed in departments and positions. Cannot import, export, merge or end employments, approves nothing, and gives no role but the employee role. Requires two-step verification.",
+    "description": "Keeps the HR records day to day: people (including identifiers), employments, contracts and placements, documents, letters, onboarding tasks, and raising leave and attendance records, and gives new hires their employee login. Reads the organisation structure so staff can be placed in departments and positions. Approves leave at the HR step, after checking the balance, and approves nothing else. Cannot import, export, merge or end employments, and gives no role but the employee role. Requires two-step verification.",
     "grants": [
       "work:attendance:correct:request",
       "work:attendance:event:read",
@@ -305,6 +305,7 @@
       "work:identity:membership:read",
       "work:leave:accrual:run",
       "work:leave:adjust",
+      "work:leave:approve",
       "work:leave:balance:read",
       "work:leave:cancel",
       "work:leave:entitlement:manage",
@@ -439,6 +440,14 @@
       "work:performance:review:read-team",
       "work:workflow:approval:decide",
       "work:workflow:approval:read-own"
+    ]
+  },
+  {
+    "key": "work-company-doctor",
+    "name": "Munaxa Work - company doctor",
+    "description": "For the company doctor: sees the sick leave requests waiting on the doctor’s step, with the employee’s note, and approves or rejects that step. Sees nothing else of anybody’s leave or records. Combine with work-employee for the doctor’s own records. Requires two-step verification.",
+    "grants": [
+      "work:leave:approve-medical"
     ]
   },
   {

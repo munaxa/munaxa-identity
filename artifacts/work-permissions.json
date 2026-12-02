@@ -122,6 +122,7 @@
   "work:leave:accrual:run",
   "work:leave:adjust",
   "work:leave:approve",
+  "work:leave:approve-medical",
   "work:leave:approve-team",
   "work:leave:balance:read",
   "work:leave:cancel",
