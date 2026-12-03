@@ -63,7 +63,7 @@
   {
     "key": "work-hr-admin",
     "name": "Munaxa Work - HR administrator",
-    "description": "Owns the HR records: people (including identifiers), employments and contracts, employee relations, documents, letters, onboarding, recruitment, leave and attendance administration and approval, learning, assets and career decisions, and gives new hires their employee login. Reads the organisation, compensation and performance, and reads payroll runs and their results (pay, deductions, social security, payslips) without preparing, approving or paying any of it. Requires two-step verification.",
+    "description": "Owns the HR records: people (including identifiers), employments and contracts, employee relations, documents, letters, onboarding, recruitment, leave and attendance administration and approval, learning, assets and career decisions, and gives new hires their employee login. Reads the organisation, compensation and performance, and reads payroll runs and their results (pay, deductions, social security, payslips) without preparing, approving or paying any of it. Sees compensation, payroll, salary letters and offers only when also given the salary viewer role. Requires two-step verification.",
     "grants": [
       "work:assets:asset:manage",
       "work:assets:asset:read",
@@ -378,7 +378,7 @@
   {
     "key": "work-payroll-admin",
     "name": "Munaxa Work - payroll administrator",
-    "description": "Prepares pay: payroll configuration, calculation, adjustments and accounting output, and compensation administration, with the people, employment, organisation, leave and attendance reads that pay is calculated from. Cannot approve, finalize, release payment for or reverse a payroll, or approve a compensation change. Requires two-step verification.",
+    "description": "Prepares pay: payroll configuration, calculation, adjustments and accounting output, and compensation administration, with the people, employment, organisation, leave and attendance reads that pay is calculated from. Cannot approve, finalize, release payment for or reverse a payroll, or approve a compensation change. Needs the salary viewer role beside it to open any pay screen. Requires two-step verification.",
     "grants": [
       "work:attendance:read",
       "work:compensation:adjust",
@@ -411,7 +411,7 @@
   {
     "key": "work-payroll-approver",
     "name": "Munaxa Work - payroll approver",
-    "description": "Approves, finalizes, releases payment for and reverses payroll runs, and approves compensation changes, with the reads those decisions need. Prepares nothing. Requires two-step verification.",
+    "description": "Approves, finalizes, releases payment for and reverses payroll runs, and approves compensation changes, with the reads those decisions need. Prepares nothing. Needs the salary viewer role beside it to open any pay screen. Requires two-step verification.",
     "grants": [
       "work:compensation:approve",
       "work:compensation:read",
@@ -423,6 +423,14 @@
       "work:payroll:read-result",
       "work:payroll:reverse",
       "work:people:person:read"
+    ]
+  },
+  {
+    "key": "work-salary-viewer",
+    "name": "Munaxa Work - salary viewer",
+    "description": "The only way to see salaries in Munaxa Work (owner decision, 3 Dec 2026). Without this role nobody, an HR administrator or payroll role included, sees compensation, payroll runs, payslips of others, salary letters or job offers. On its own it opens nothing: it lets the person use the pay permissions their other roles give them. Every employee still sees their own payslip without it. Requires two-step verification.",
+    "grants": [
+      "work:compensation:salary:read"
     ]
   },
   {
@@ -446,7 +454,9 @@
     "key": "work-company-doctor",
     "name": "Munaxa Work - company doctor",
     "description": "For the company doctor: sees the sick leave requests waiting on the doctor’s step, with the employee’s note, and approves or rejects that step. Sees nothing else of anybody’s leave or records. Combine with work-employee for the doctor’s own records. Requires two-step verification.",
-    "grants": ["work:leave:approve-medical"]
+    "grants": [
+      "work:leave:approve-medical"
+    ]
   },
   {
     "key": "work-employee",
