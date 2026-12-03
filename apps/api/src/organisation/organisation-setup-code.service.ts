@@ -91,6 +91,17 @@ export interface SetupCodeAnswer {
 
 const refuse = <T>(refusal: RolesRefusal): RolesOutcome<T> => ({ ok: false, refusal });
 
+/**
+ * Whether the employee has set a password of their own since the login was made: the same
+ * one-minute rule `unusedInvitation` applies to invitations.
+ */
+const inUse = (row: {
+  readonly createdAt: Date;
+  readonly passwordUpdatedAt: Date | null;
+}): boolean =>
+  row.passwordUpdatedAt !== null &&
+  row.passwordUpdatedAt.getTime() > row.createdAt.getTime() + 60_000;
+
 @Injectable()
 export class OrganisationSetupCodeService {
   public constructor(
@@ -128,6 +139,8 @@ export class OrganisationSetupCodeService {
           passwordHash: true,
           createdBy: true,
           displayName: true,
+          createdAt: true,
+          passwordUpdatedAt: true,
         },
       }),
     );
@@ -143,6 +156,11 @@ export class OrganisationSetupCodeService {
       return this.refused(admin, 'account-not-found', accountId);
     }
     if (!(await this.mayGive(admin, userId))) return this.refused(admin, 'forbidden', accountId);
+    // Owner decision of 3 Dec 2026: a login someone already signs in with is an administrator's to
+    // reset. A setup code from HR would let HR sign in as that employee and read their own pay.
+    if (admin.scope !== 'administer' && inUse(row)) {
+      return this.refused(admin, 'account-in-use', accountId);
+    }
     if (await this.twoStep.privileged(admin.tenantId, userId)) {
       return this.refused(admin, 'privileged-account', accountId);
     }

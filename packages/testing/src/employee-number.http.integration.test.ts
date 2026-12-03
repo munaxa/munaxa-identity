@@ -678,6 +678,27 @@ describe('an employee-login caller and setup codes (Work walkthrough F5, ADR-001
     });
   });
 
+  it('gives no setup code for a login the employee already signs in with (owner, 3 Dec)', async () => {
+    const admin = await holding('work-org-admin');
+    const hr = await holding('work-hr-login');
+    const login = await withoutEmail(hr);
+    // Before the employee sets a password, HR may give the first code.
+    expect(await codeFor(hr, login.id)).toMatch(/^\d{8}$/);
+    // The employee chose a password of their own: the login is in use.
+    await asOwner(
+      org.id,
+      "update identity_account set password_updated_at = created_at + interval '2 minutes' where id = $1",
+      [login.id],
+    );
+    await reconfirm(hr.token);
+    expect(await api('POST', `/accounts/${login.id}/setup-code`, hr.token)).toMatchObject({
+      status: 409,
+      body: { code: 'ACCOUNT_IN_USE' },
+    });
+    // Resetting it is an administrator's.
+    expect(await codeFor(admin, login.id)).toMatch(/^\d{8}$/);
+  });
+
   it('cannot add a login with no address with any role but the employee role', async () => {
     const hr = await holding('work-hr-login');
     const answer = await api('POST', '/accounts', hr.token, {
