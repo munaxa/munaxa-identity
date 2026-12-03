@@ -75,6 +75,7 @@ const PRODUCTION = [
   'work-hr-officer',
   'work-payroll-admin',
   'work-payroll-approver',
+  'work-salary-viewer',
   'work-manager',
   'work-company-doctor',
   'work-employee',
@@ -256,6 +257,24 @@ describe('the production Work roles (C-3)', () => {
     for (const key of ['work-hr-admin', 'work-hr-officer', 'work-manager', 'work-employee']) {
       expect([key, role(key).grants.includes('work:leave:approve-medical')]).toEqual([key, false]);
     }
+  });
+
+  it('let only the salary viewer role carry the salary grant (ADR-0017)', () => {
+    const salary = 'work:compensation:salary:read';
+    expect(role('work-salary-viewer').grants).toEqual([salary]);
+    for (const key of PRODUCTION.filter((entry) => entry !== 'work-salary-viewer')) {
+      expect([key, role(key).grants.includes(salary)]).toEqual([key, false]);
+    }
+    // Testing: the two pay personas carry it so pay screens stay reachable; nobody else does.
+    expect(
+      ROLES.filter((entry) => entry.grants.includes(salary))
+        .map((entry) => entry.key)
+        .sort(),
+    ).toEqual([
+      'work-salary-viewer',
+      'work-testing-payroll-approver',
+      'work-testing-payroll-preparer',
+    ]);
   });
 
   it('scope a manager to their team: no organisation-wide leave read or approval (H-4)', () => {

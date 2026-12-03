@@ -37,6 +37,11 @@ sign-in and ends memberships, which an HR officer must not hold.
    `work-employee` and nothing else (`withinScope`, read fresh). Every code it gives is emailed to
    every active administrator of the product in the organisation (`administrator-notice.ts`,
    template `security.setup-code-given`): who gave it and for which login, never the code.
+   Since the owner decision of 3 Dec 2026 (salary role review M-2), the narrower caller gives a
+   code only for a login nobody signs in with yet: once the employee has set a password of their
+   own (more than a minute after the login was made, the `unusedInvitation` rule), the answer is
+   409 `ACCOUNT_IN_USE` and only an administrator may reset it. Otherwise HR could sign in as the
+   employee and read that person's own payslip without the salary viewer role (ADR-0017).
 6. **Tightened after the security review.** The narrower caller links an existing account only when
    nobody uses it yet (L-2); resends or withdraws only a login holding `work-employee` (L-2); gives
    no sign-in number beside an address and cannot change one (`PUT …/employee-number`, L-3). Work

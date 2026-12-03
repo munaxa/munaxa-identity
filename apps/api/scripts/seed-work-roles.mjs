@@ -24,7 +24,8 @@
  *   DIRECT_DATABASE_URL=… node apps/api/scripts/seed-work-roles.mjs --organisation <slug>
  *
  * The production roles (`work-org-admin`, `work-hr-admin`, `work-hr-officer`, `work-payroll-admin`,
- * `work-payroll-approver`, `work-manager`, `work-employee`) are always provisioned, and nothing
+ * `work-payroll-approver`, `work-salary-viewer`, `work-manager`, `work-company-doctor`,
+ * `work-employee`) are always provisioned, and nothing
  * else is unless asked for.
  *
  * The staging roles (`work-staging-*`) and the eight Testing persona roles (MW-003, keys

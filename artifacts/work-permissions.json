@@ -55,6 +55,7 @@
   "work:compensation:plan:publish",
   "work:compensation:read",
   "work:compensation:read-own",
+  "work:compensation:salary:read",
   "work:document:audit",
   "work:document:download",
   "work:document:manage",

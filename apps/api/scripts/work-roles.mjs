@@ -73,6 +73,17 @@ export const CAREER_DECISIONS = ['work:career:mobility:decide', 'work:career:suc
 
 export const DECISIONS = [...PAYROLL_DECISIONS, ...CAREER_DECISIONS, ...OTHER_DECISIONS];
 
+/**
+ * Seeing salaries (owner decision, 3 Dec 2026; Work ADR-0088, ADR-0017 here).
+ *
+ * Work drops every compensation and payroll grant (except the person's own), salary letters and job
+ * offers from a session that does not also hold this one. It is held by one production role only,
+ * `work-salary-viewer`, so nobody sees a salary, an HR administrator included, unless an
+ * administrator gave them that role. The module helpers below never include it, so no role picks it
+ * up by naming the compensation module.
+ */
+export const SALARY_VIEW = 'work:compensation:salary:read';
+
 /** The prefix that marks a role as provisioned for the Testing environment and nowhere else. */
 export const TESTING_PERSONA_PREFIX = 'work-testing-';
 /** The staging roles' keys; seeded only outside production, like the personas (review M-2). */
@@ -148,14 +159,18 @@ export const workRoles = (catalogue = workCatalogue()) => {
     return grants;
   };
   /** `work:<module>:…` — every grant in one Work module. */
-  const module_ = (name) => catalogue.filter((grant) => grant.startsWith(`work:${name}:`));
+  const module_ = (name) =>
+    catalogue.filter((grant) => grant.startsWith(`work:${name}:`) && grant !== SALARY_VIEW);
   /** The same, filtered to grants whose final segment is `read`. */
   const reads = (name) => module_(name).filter((grant) => grant.endsWith(':read'));
   /** A module without its decisions. */
   const prepares = (name) => module_(name).filter((grant) => !DECISIONS.includes(grant));
   /** Grants a person holds over their own record only. */
   const own = () =>
-    catalogue.filter((grant) => grant.endsWith('-own') || grant.endsWith(':read-about-self'));
+    catalogue.filter(
+      (grant) =>
+        grant !== SALARY_VIEW && (grant.endsWith('-own') || grant.endsWith(':read-about-self')),
+    );
 
   const role = (definition) => {
     const grants = [...new Set(definition.grants)].sort();
@@ -259,15 +274,18 @@ export const workRoles = (catalogue = workCatalogue()) => {
       name: 'Munaxa Work - Testing only - payroll preparer',
       description:
         'TESTING ONLY. Payroll configuration, calculation, adjustment and accounting output, ' +
-        'compensation administration, company assets and learning administration. Cannot ' +
-        'approve, finalize, release payment for or reverse a payroll, and cannot approve a ' +
-        'compensation change.',
+        'compensation administration, company assets and learning administration, and sees ' +
+        'salaries. Cannot approve, finalize, release payment for or reverse a payroll, and cannot ' +
+        'approve a compensation change.',
       grants: [
         ...prepares('payroll'),
         ...prepares('compensation'),
         ...module_('assets'),
         ...module_('learning'),
         ...named(
+          // Pay work needs the salary grant beside it (ADR-0017). A persona is for reaching
+          // screens, so the two pay personas carry it; no other persona does.
+          SALARY_VIEW,
           'work:people:person:read',
           'work:employment:employment:read',
           'work:employment:contract:read',
@@ -281,11 +299,12 @@ export const workRoles = (catalogue = workCatalogue()) => {
       name: 'Munaxa Work - Testing only - payroll approver',
       description:
         'TESTING ONLY. Approves, finalizes, releases payment for and reverses payroll runs, and ' +
-        'approves compensation changes, with the reads those decisions need. Prepares nothing: ' +
-        'holds no payroll calculation, adjustment or configuration grant.',
+        'approves compensation changes, with the reads those decisions need, and sees salaries. ' +
+        'Prepares nothing: holds no payroll calculation, adjustment or configuration grant.',
       grants: [
         ...PAYROLL_DECISIONS,
         ...named(
+          SALARY_VIEW,
           'work:payroll:read',
           'work:payroll:read-result',
           'work:compensation:read',
@@ -363,8 +382,9 @@ export const workRoles = (catalogue = workCatalogue()) => {
    * their preparation. People combine roles: a manager who is also an employee holds both
    * `work-manager` and `work-employee`.
    *
-   * `work-org-admin`, `work-hr-admin`, `work-hr-officer`, `work-payroll-admin` and
-   * `work-payroll-approver` reach national identifiers, pay, payroll, documents or member
+   * `work-org-admin`, `work-hr-admin`, `work-hr-officer`, `work-payroll-admin`,
+   * `work-payroll-approver` and `work-salary-viewer` reach national identifiers, pay, payroll,
+   * documents or member
    * administration, which Work refuses without a second factor (H-5); they are Identity's default
    * `MFA_PRIVILEGED_ROLES` (`packages/config/src/work-roles.ts`), so sign-in asks for the factor.
    */
@@ -403,7 +423,8 @@ export const workRoles = (catalogue = workCatalogue()) => {
         'administration and approval, learning, assets and career decisions, and gives new hires ' +
         'their employee login. Reads the organisation, compensation and performance, and reads ' +
         'payroll runs and their results (pay, deductions, social security, payslips) without ' +
-        'preparing, approving or paying any of it. Requires two-step verification.',
+        'preparing, approving or paying any of it. Sees compensation, payroll, salary letters ' +
+        'and offers only when also given the salary viewer role. Requires two-step verification.',
       grants: [
         ...module_('people'),
         ...module_('employment'),
@@ -492,8 +513,8 @@ export const workRoles = (catalogue = workCatalogue()) => {
         'Prepares pay: payroll configuration, calculation, adjustments and accounting output, and ' +
         'compensation administration, with the people, employment, organisation, leave and ' +
         'attendance reads that pay is calculated from. Cannot approve, finalize, release payment ' +
-        'for or reverse a payroll, or approve a compensation change. Requires two-step ' +
-        'verification.',
+        'for or reverse a payroll, or approve a compensation change. Needs the salary viewer ' +
+        'role beside it to open any pay screen. Requires two-step verification.',
       grants: [
         ...prepares('payroll'),
         ...prepares('compensation'),
@@ -515,8 +536,8 @@ export const workRoles = (catalogue = workCatalogue()) => {
       name: 'Munaxa Work - payroll approver',
       description:
         'Approves, finalizes, releases payment for and reverses payroll runs, and approves ' +
-        'compensation changes, with the reads those decisions need. Prepares nothing. Requires ' +
-        'two-step verification.',
+        'compensation changes, with the reads those decisions need. Prepares nothing. Needs the ' +
+        'salary viewer role beside it to open any pay screen. Requires two-step verification.',
       grants: [
         ...PAYROLL_DECISIONS,
         ...named(
@@ -527,6 +548,17 @@ export const workRoles = (catalogue = workCatalogue()) => {
           'work:employment:employment:read',
         ),
       ],
+    }),
+    role({
+      key: 'work-salary-viewer',
+      name: 'Munaxa Work - salary viewer',
+      description:
+        'The only way to see salaries in Munaxa Work (owner decision, 3 Dec 2026). Without this ' +
+        'role nobody, an HR administrator or payroll role included, sees compensation, payroll ' +
+        'runs, payslips of others, salary letters or job offers. On its own it opens nothing: ' +
+        'it lets the person use the pay permissions their other roles give them. Every employee ' +
+        'still sees their own payslip without it. Requires two-step verification.',
+      grants: named(SALARY_VIEW),
     }),
     role({
       key: 'work-manager',
