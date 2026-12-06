@@ -2,7 +2,7 @@
   {
     "key": "work-org-admin",
     "name": "Munaxa Work - organisation administrator",
-    "description": "Runs the company in Munaxa Work: organisation structure and settings, who may sign in (members, invitations, portals, delegations, employment links), which Work roles each member holds, and workflow configuration. Reads people and employments to link members to them. Holds no HR, leave or payroll work. Requires two-step verification.",
+    "description": "Runs the company in Munaxa Work: organisation structure and settings, who may sign in (members, invitations, portals, delegations, employment links), which Work roles each member holds, and workflow configuration. Reads people and employments to link members to them. Sets up leave types and their rules (changing them included) with the HR administrator, without reading anybody’s leave. Holds no other HR, leave or payroll work. Requires two-step verification.",
     "grants": [
       "work:employment:assignment:read",
       "work:employment:employment:read",
@@ -24,6 +24,8 @@
       "work:identity:profile:read",
       "work:identity:user:manage",
       "work:identity:user:read",
+      "work:leave:policy:manage",
+      "work:leave:policy:publish",
       "work:organization:calendar:manage",
       "work:organization:calendar:read",
       "work:organization:cost-center:manage",
@@ -310,8 +312,6 @@
       "work:leave:cancel",
       "work:leave:entitlement:manage",
       "work:leave:manage",
-      "work:leave:policy:manage",
-      "work:leave:policy:publish",
       "work:leave:read",
       "work:leave:request",
       "work:letter:issue",
