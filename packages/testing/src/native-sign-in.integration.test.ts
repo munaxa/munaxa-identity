@@ -261,6 +261,72 @@ describe('native sign-in (PKCE, no secret)', () => {
     expect(afterReuse.status).toBe(400);
   });
 
+  it('keeps a phone session through a pause longer than the browser 15 minutes (owner test, 6 Dec 2026)', async () => {
+    const who = await person();
+    const session = await browserSession(who.email);
+    const { verifier, challenge } = pkce();
+    const code = await codeFor(session, challenge);
+    const answer = await token({
+      grant_type: 'authorization_code',
+      client_id: CLIENT,
+      code,
+      redirect_uri: SCHEME,
+      code_verifier: verifier,
+    });
+    expect(answer.status).toBe(200);
+    const issued = (await answer.json()) as { access_token: string; refresh_token: string };
+    const sid = (
+      JSON.parse(Buffer.from(issued.access_token.split('.')[1] ?? '', 'base64url').toString()) as {
+        sid: string;
+      }
+    ).sid;
+    const deadlines = async (): Promise<{ idle: number; absolute: number; created: number }> => {
+      const owner = await ownerPool.connect();
+      try {
+        await owner.query('begin');
+        await owner.query('select set_config($1, $2, true)', ['identity.tenant_id', org.id]);
+        const rows = await owner.query<{ idle: Date; absolute: Date; created: Date }>(
+          `select idle_expires_at as idle, absolute_expires_at as absolute, created_at as created
+             from identity_session where id = $1`,
+          [sid],
+        );
+        await owner.query('commit');
+        const row = rows.rows[0];
+        if (row === undefined) throw new Error('session row missing');
+        return {
+          idle: row.idle.getTime(),
+          absolute: row.absolute.getTime(),
+          created: row.created.getTime(),
+        };
+      } finally {
+        owner.release();
+      }
+    };
+    const HOUR = 3_600_000;
+    const first = await deadlines();
+    expect(first.idle - Date.now()).toBeGreaterThan(7 * HOUR);
+    expect(first.absolute - first.created).toBe(30 * 24 * HOUR);
+
+    // Twenty minutes without use: past the browser's window, well inside the phone's.
+    await asOwner(
+      org.id,
+      `update identity_session
+          set idle_expires_at = now() + interval '7 hours 40 minutes',
+              last_seen_at = now() - interval '20 minutes'
+        where id = $1`,
+      [sid],
+    );
+    const rotated = await token({
+      grant_type: 'refresh_token',
+      client_id: CLIENT,
+      refresh_token: issued.refresh_token,
+      organization: org.key,
+    });
+    expect(rotated.status).toBe(200);
+    // The refresh slides the phone's window again, not the browser's 15 minutes.
+    expect((await deadlines()).idle - Date.now()).toBeGreaterThan(7 * HOUR);
+  });
+
   it('accepts the App Link, and signs the device out on revoke', async () => {
     const who = await person();
     const { verifier, challenge } = pkce();
