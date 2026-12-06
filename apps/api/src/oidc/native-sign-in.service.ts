@@ -146,6 +146,16 @@ export const nativeSessionKey = (sessionId: string | undefined): string =>
 const s256 = (verifier: string): string =>
   createHash('sha256').update(verifier, 'ascii').digest().toString('base64url');
 
+/**
+ * How long a session held by a phone app lasts (owner test, 6 Dec 2026: the Work app asked for the
+ * password again after a short pause). Browser sessions keep the 15 minute idle window; a phone's
+ * session, held in the phone's keystore behind the app's optional fingerprint or face lock, may go
+ * unused for a working day and lasts at most 30 days from sign-in. Both are the platform's session
+ * ceilings (`SESSION_POLICY_CEILING`: idle 8 hours, absolute 30 days), never above them.
+ */
+export const PHONE_SESSION_IDLE_MS = 8 * 60 * 60 * 1_000;
+export const PHONE_SESSION_ABSOLUTE_MS = 30 * 24 * 60 * 60 * 1_000;
+
 @Injectable()
 export class NativeSignInService {
   private readonly clients: readonly NativeClient[];
@@ -512,6 +522,7 @@ export class NativeSignInService {
     // The session this device now holds belongs to this client; only it may rotate the refresh
     // token (S2-10), exactly as after the browser flow.
     await this.bind(result.claims.sid, client);
+    await this.keepForPhone(result.claims.tid, result.claims.sid);
     await this.audit(
       result.claims.tid as TenantId,
       result.claims.sub as UserId,
@@ -625,7 +636,10 @@ export class NativeSignInService {
     await this.audit(record.tenantId, record.userId, context, client, 'sign-in', signed.ok);
     // The session this device now holds belongs to this client; only it may rotate the refresh
     // token (Work security review 02, S2-10).
-    if (signed.ok) await this.bind(signed.claims.sid, client);
+    if (signed.ok) {
+      await this.bind(signed.claims.sid, client);
+      await this.keepForPhone(signed.claims.tid, signed.claims.sid);
+    }
     return this.answer(signed, record.organisation, context, client);
   }
 
@@ -656,7 +670,38 @@ export class NativeSignInService {
       await this.auth.logout({ refreshToken: rotated.refresh }).catch(() => undefined);
       return this.refuse(context, client, 'REFRESH_OTHER_CLIENT');
     }
+    // The refresh slid the idle window by the browser's 15 minutes; a phone's is longer.
+    if (rotated.ok) await this.keepForPhone(rotated.claims.tid, rotated.claims.sid);
     return this.answer(rotated, key, context, client);
+  }
+
+  /**
+   * Gives a session this phone now holds the phone's lifetime: idle 8 hours from now, and no
+   * longer than 30 days from its sign-in. Only a live (unrevoked) session is changed; validation
+   * reads these two deadlines from the row, so nothing else needs to know.
+   */
+  private async keepForPhone(
+    tenantId: string | undefined,
+    sessionId: string | undefined,
+  ): Promise<void> {
+    if (tenantId === undefined || sessionId === undefined) return;
+    const tenant = tenantId as TenantId;
+    await this.prisma.withTenant(tenant, async (tx) => {
+      const row = await tx.identitySession.findFirst({
+        where: { tenantId: tenant, id: sessionId, revokedAt: null },
+        select: { createdAt: true },
+      });
+      if (row === null) return;
+      const now = Date.now();
+      const absolute = row.createdAt.getTime() + PHONE_SESSION_ABSOLUTE_MS;
+      await tx.identitySession.updateMany({
+        where: { tenantId: tenant, id: sessionId, revokedAt: null },
+        data: {
+          idleExpiresAt: new Date(Math.min(now + PHONE_SESSION_IDLE_MS, absolute)),
+          absoluteExpiresAt: new Date(absolute),
+        },
+      });
+    });
   }
 
   private bindingKey(sessionId: string | undefined): string {
