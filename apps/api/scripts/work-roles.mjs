@@ -393,6 +393,7 @@ export const workRoles = (catalogue = workCatalogue()) => {
   const leaveTenantWide = module_('leave').filter(
     (grant) => !grant.endsWith('-team') && !grant.endsWith('-own') && !grant.endsWith('-medical'),
   );
+  const LEAVE_SETUP = ['work:leave:policy:manage', 'work:leave:policy:publish'];
   const production = [
     role({
       key: 'work-org-admin',
@@ -401,7 +402,9 @@ export const workRoles = (catalogue = workCatalogue()) => {
         'Runs the company in Munaxa Work: organisation structure and settings, who may sign in ' +
         '(members, invitations, portals, delegations, employment links), which Work roles each ' +
         'member holds, and workflow configuration. Reads people and employments to link members to ' +
-        'them. Holds no HR, leave or payroll work. Requires two-step verification.',
+        'them. Sets up leave types and their rules (changing them included) with the HR ' +
+        'administrator, without reading anybody’s leave. Holds no other HR, leave or payroll ' +
+        'work. Requires two-step verification.',
       grants: [
         ...module_('organization'),
         ...module_('identity'),
@@ -411,6 +414,9 @@ export const workRoles = (catalogue = workCatalogue()) => {
           'work:people:person:read',
           'work:employment:employment:read',
           'work:employment:assignment:read',
+          // Owner decision, 6 Dec 2026: leave types and rules are set up and changed only by the
+          // organisation admin and the HR manager (work-hr-admin).
+          ...LEAVE_SETUP,
         ),
       ],
     }),
@@ -421,7 +427,8 @@ export const workRoles = (catalogue = workCatalogue()) => {
         'Owns the HR records: people (including identifiers), employments and contracts, ' +
         'employee relations, documents, letters, onboarding, recruitment, leave and attendance ' +
         'administration and approval, learning, assets and career decisions, and gives new hires ' +
-        'their employee login. Reads the organisation, compensation and performance, and reads ' +
+        'their employee login, and names an approver’s stand-in for the days they are away. ' +
+        'Reads the organisation, compensation and performance, and reads ' +
         'payroll runs and their results (pay, deductions, social security, payslips) without ' +
         'preparing, approving or paying any of it. Sees compensation, payroll, salary letters ' +
         'and offers only when also given the salary viewer role. Requires two-step verification.',
@@ -452,6 +459,9 @@ export const workRoles = (catalogue = workCatalogue()) => {
           'work:identity:employee-login:manage',
           'work:identity:employment-link:read',
           'work:identity:employment-link:manage',
+          // Owner decision, 6 Dec 2026: HR or the admin name an approver's stand-in and the dates.
+          // Stand-ins only: not `delegation:manage`, which could make anybody act for any approver.
+          'work:identity:approval-cover:manage',
           'work:workflow:instance:read',
           'work:workflow:approval:read-own',
           'work:workflow:approval:decide',
@@ -485,7 +495,10 @@ export const workRoles = (catalogue = workCatalogue()) => {
               'work:employment:employment:end',
             ].includes(grant),
         ),
-        ...prepares('leave').filter((grant) => leaveTenantWide.includes(grant)),
+        // Owner decision, 6 Dec 2026: leave types and rules are not the HR officer's.
+        ...prepares('leave').filter(
+          (grant) => leaveTenantWide.includes(grant) && !LEAVE_SETUP.includes(grant),
+        ),
         // Owner decision, 2 Dec 2026: leave goes to the direct manager, then the HR officer, who
         // checks the balance. On a rule with ordered steps this decides the HR step only.
         ...named('work:leave:approve'),
