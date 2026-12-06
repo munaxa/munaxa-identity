@@ -78,6 +78,7 @@
   "work:employment:import",
   "work:employment:reporting-line:manage",
   "work:employment:reporting-line:read",
+  "work:identity:approval-cover:manage",
   "work:identity:delegation:manage",
   "work:identity:delegation:read",
   "work:identity:employee-login:manage",

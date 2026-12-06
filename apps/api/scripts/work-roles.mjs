@@ -427,7 +427,8 @@ export const workRoles = (catalogue = workCatalogue()) => {
         'Owns the HR records: people (including identifiers), employments and contracts, ' +
         'employee relations, documents, letters, onboarding, recruitment, leave and attendance ' +
         'administration and approval, learning, assets and career decisions, and gives new hires ' +
-        'their employee login. Reads the organisation, compensation and performance, and reads ' +
+        'their employee login, and names an approver’s stand-in for the days they are away. ' +
+        'Reads the organisation, compensation and performance, and reads ' +
         'payroll runs and their results (pay, deductions, social security, payslips) without ' +
         'preparing, approving or paying any of it. Sees compensation, payroll, salary letters ' +
         'and offers only when also given the salary viewer role. Requires two-step verification.',
@@ -458,6 +459,9 @@ export const workRoles = (catalogue = workCatalogue()) => {
           'work:identity:employee-login:manage',
           'work:identity:employment-link:read',
           'work:identity:employment-link:manage',
+          // Owner decision, 6 Dec 2026: HR or the admin name an approver's stand-in and the dates.
+          // Stand-ins only: not `delegation:manage`, which could make anybody act for any approver.
+          'work:identity:approval-cover:manage',
           'work:workflow:instance:read',
           'work:workflow:approval:read-own',
           'work:workflow:approval:decide',

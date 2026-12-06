@@ -20,6 +20,7 @@
   "work:document:verify",
   "work:employment:export",
   "work:employment:import",
+  "work:identity:approval-cover:manage",
   "work:identity:delegation:manage",
   "work:identity:employee-login:manage",
   "work:identity:employment-link:manage",
