@@ -35,6 +35,9 @@ const { PrismaService } = load<{ PrismaService: new (...args: never[]) => unknow
   'persistence/prisma.service.js',
 );
 const { SECURITY_STACK } = load<{ SECURITY_STACK: symbol }>('tokens.js');
+const { nativeSessionKey } = load<{ nativeSessionKey: (sessionId: string) => string }>(
+  'oidc/native-sign-in.service.js',
+);
 
 const signingKey = generateKeyPairSync('ec', {
   namedCurve: 'prime256v1',
@@ -325,6 +328,64 @@ describe('native sign-in (PKCE, no secret)', () => {
     expect(rotated.status).toBe(200);
     // The refresh slides the phone's window again, not the browser's 15 minutes.
     expect((await deadlines()).idle - Date.now()).toBeGreaterThan(7 * HOUR);
+  });
+
+  it('keeps a phone signed in when the cache forgets which app holds the session (owner test, 7 Dec 2026)', async () => {
+    const who = await person();
+    const session = await browserSession(who.email);
+    const { verifier, challenge } = pkce();
+    const code = await codeFor(session, challenge);
+    const answer = await token({
+      grant_type: 'authorization_code',
+      client_id: CLIENT,
+      code,
+      redirect_uri: SCHEME,
+      code_verifier: verifier,
+    });
+    expect(answer.status).toBe(200);
+    const issued = (await answer.json()) as { access_token: string; refresh_token: string };
+    const sid = (
+      JSON.parse(Buffer.from(issued.access_token.split('.')[1] ?? '', 'base64url').toString()) as {
+        sid: string;
+      }
+    ).sid;
+
+    // An Identity restart on Testing (or the cache entry's 12 hours) loses the cached binding.
+    await security.cache.delete(nativeSessionKey(sid));
+    const rotated = await token({
+      grant_type: 'refresh_token',
+      client_id: CLIENT,
+      refresh_token: issued.refresh_token,
+      organization: org.key,
+    });
+    expect(rotated.status).toBe(200);
+    // And the binding is back in the cache for the next refresh.
+    expect(await security.cache.get<string>(nativeSessionKey(sid))).toBe(CLIENT);
+  });
+
+  it('S2-10: the session row does not make a browser session a phone one', async () => {
+    const who = await person();
+    const session = await browserSession(who.email);
+    const sid = (
+      JSON.parse(Buffer.from(session.split('.')[1] ?? '', 'base64url').toString()) as {
+        sid: string;
+      }
+    ).sid;
+    // No row names a client for a browser session, so the cache miss stays a refusal.
+    await security.cache.delete(nativeSessionKey(sid));
+    const owner = await ownerPool.connect();
+    try {
+      await owner.query('begin');
+      await owner.query('select set_config($1, $2, true)', ['identity.tenant_id', org.id]);
+      const rows = await owner.query<{ attributes: unknown }>(
+        'select attributes from identity_session where id = $1',
+        [sid],
+      );
+      await owner.query('commit');
+      expect(rows.rows[0]?.attributes ?? null).toBeNull();
+    } finally {
+      owner.release();
+    }
   });
 
   it('accepts the App Link, and signs the device out on revoke', async () => {
