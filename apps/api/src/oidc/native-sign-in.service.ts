@@ -19,6 +19,7 @@ import { MfaFlowService } from '../mfa/mfa-flow.service.js';
 import { resolvePrincipal } from '../auth/principal.js';
 import { safeReturnTo } from '../auth/auth.controller.js';
 import { PrismaService } from '../persistence/prisma.service.js';
+import type { Prisma } from '../../../../node_modules/.prisma/identity-client';
 import type { SecurityStack } from '../platform/security.js';
 import { SsoService, type SsoRequestContext } from '../sso/sso.service.js';
 import { ENVIRONMENT, LOGGER, SECURITY_STACK } from '../tokens.js';
@@ -153,6 +154,12 @@ const s256 = (verifier: string): string =>
  * unused for a working day and lasts at most 30 days from sign-in. Both are the platform's session
  * ceilings (`SESSION_POLICY_CEILING`: idle 8 hours, absolute 30 days), never above them.
  */
+/** The session-row attribute that names the native client holding the session (S2-10). */
+export const NATIVE_CLIENT_ATTRIBUTE = 'nativeClient';
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
 export const PHONE_SESSION_IDLE_MS = 8 * 60 * 60 * 1_000;
 export const PHONE_SESSION_ABSOLUTE_MS = 30 * 24 * 60 * 60 * 1_000;
 
@@ -186,8 +193,12 @@ export class NativeSignInService {
   }
 
   /** Whether `sessionId` is a session this client holds (made by its sign-in, S2-10). */
-  public sessionHeldBy(sessionId: string, client: NativeClient): Promise<boolean> {
-    return this.boundTo(sessionId, client);
+  public sessionHeldBy(
+    sessionId: string,
+    client: NativeClient,
+    tenantId?: string,
+  ): Promise<boolean> {
+    return this.boundTo(sessionId, client, tenantId);
   }
 
   public async authorize(
@@ -522,7 +533,7 @@ export class NativeSignInService {
     // The session this device now holds belongs to this client; only it may rotate the refresh
     // token (S2-10), exactly as after the browser flow.
     await this.bind(result.claims.sid, client);
-    await this.keepForPhone(result.claims.tid, result.claims.sid);
+    await this.keepForPhone(result.claims.tid, result.claims.sid, client);
     await this.audit(
       result.claims.tid as TenantId,
       result.claims.sub as UserId,
@@ -638,7 +649,7 @@ export class NativeSignInService {
     // token (Work security review 02, S2-10).
     if (signed.ok) {
       await this.bind(signed.claims.sid, client);
-      await this.keepForPhone(signed.claims.tid, signed.claims.sid);
+      await this.keepForPhone(signed.claims.tid, signed.claims.sid, client);
     }
     return this.answer(signed, record.organisation, context, client);
   }
@@ -666,12 +677,12 @@ export class NativeSignInService {
     });
     // A refresh token of a browser session, or of another native client, is not this client's to
     // exchange: what it just produced is signed out again and the answer is a refusal (S2-10).
-    if (rotated.ok && !(await this.boundTo(rotated.claims.sid, client))) {
+    if (rotated.ok && !(await this.boundTo(rotated.claims.sid, client, rotated.claims.tid))) {
       await this.auth.logout({ refreshToken: rotated.refresh }).catch(() => undefined);
       return this.refuse(context, client, 'REFRESH_OTHER_CLIENT');
     }
     // The refresh slid the idle window by the browser's 15 minutes; a phone's is longer.
-    if (rotated.ok) await this.keepForPhone(rotated.claims.tid, rotated.claims.sid);
+    if (rotated.ok) await this.keepForPhone(rotated.claims.tid, rotated.claims.sid, client);
     return this.answer(rotated, key, context, client);
   }
 
@@ -679,29 +690,50 @@ export class NativeSignInService {
    * Gives a session this phone now holds the phone's lifetime: idle 8 hours from now, and no
    * longer than 30 days from its sign-in. Only a live (unrevoked) session is changed; validation
    * reads these two deadlines from the row, so nothing else needs to know.
+   *
+   * It also writes which native client holds the session into the session row (`attributes`), so
+   * the binding outlives the cache: the cache entry lasts only the browser's 12 hours, and Testing's
+   * cache (a Valkey sidecar with no persistence) is emptied at every Identity restart, which signed
+   * every phone out (owner test, 7 Dec 2026: an app update asked for the password again).
    */
   private async keepForPhone(
     tenantId: string | undefined,
     sessionId: string | undefined,
+    client: NativeClient,
   ): Promise<void> {
     if (tenantId === undefined || sessionId === undefined) return;
     const tenant = tenantId as TenantId;
     await this.prisma.withTenant(tenant, async (tx) => {
       const row = await tx.identitySession.findFirst({
         where: { tenantId: tenant, id: sessionId, revokedAt: null },
-        select: { createdAt: true },
+        select: { createdAt: true, attributes: true },
       });
       if (row === null) return;
       const now = Date.now();
       const absolute = row.createdAt.getTime() + PHONE_SESSION_ABSOLUTE_MS;
+      const attributes = (isRecord(row.attributes) ? row.attributes : {}) as Prisma.InputJsonObject;
       await tx.identitySession.updateMany({
         where: { tenantId: tenant, id: sessionId, revokedAt: null },
         data: {
           idleExpiresAt: new Date(Math.min(now + PHONE_SESSION_IDLE_MS, absolute)),
           absoluteExpiresAt: new Date(absolute),
+          attributes: { ...attributes, [NATIVE_CLIENT_ATTRIBUTE]: client.clientId },
         },
       });
     });
+  }
+
+  /** The native client a live session row names (`keepForPhone`), if any. */
+  private async storedClientOf(tenantId: string, sessionId: string): Promise<string | undefined> {
+    const tenant = tenantId as TenantId;
+    const row = await this.prisma.withTenant(tenant, (tx) =>
+      tx.identitySession.findFirst({
+        where: { tenantId: tenant, id: sessionId, revokedAt: null },
+        select: { attributes: true },
+      }),
+    );
+    const stored = isRecord(row?.attributes) ? row.attributes[NATIVE_CLIENT_ATTRIBUTE] : undefined;
+    return typeof stored === 'string' ? stored : undefined;
   }
 
   private bindingKey(sessionId: string | undefined): string {
@@ -715,9 +747,24 @@ export class NativeSignInService {
     });
   }
 
-  private async boundTo(sessionId: string | undefined, client: NativeClient): Promise<boolean> {
+  /**
+   * Whether this client holds the session: the cache first, then the session row (which survives
+   * a cache restart and the cache entry's 12 hour lifetime). A row is read only with its tenant.
+   */
+  private async boundTo(
+    sessionId: string | undefined,
+    client: NativeClient,
+    tenantId?: string,
+  ): Promise<boolean> {
     if (sessionId === undefined) return false;
-    return (await this.security.cache.get<string>(this.bindingKey(sessionId))) === client.clientId;
+    const cached = await this.security.cache.get<string>(this.bindingKey(sessionId));
+    if (cached !== undefined && cached !== null) return cached === client.clientId;
+    if (tenantId === undefined) return false;
+    const stored = await this.storedClientOf(tenantId, sessionId);
+    if (stored !== client.clientId) return false;
+    // Put the binding back in the cache, so the next check needs no database read.
+    await this.bind(sessionId, client);
+    return true;
   }
 
   private answer(

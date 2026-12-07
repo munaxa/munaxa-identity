@@ -120,7 +120,13 @@ export class NativeAccountService {
     if (match === null) return { ok: false, outcome: UNAUTHENTICATED };
     const resolved = await resolvePrincipal(this.security, match[1]);
     if (!resolved.ok) return { ok: false, outcome: UNAUTHENTICATED };
-    if (!(await this.native.sessionHeldBy(resolved.principal.sessionId, client))) {
+    if (
+      !(await this.native.sessionHeldBy(
+        resolved.principal.sessionId,
+        client,
+        resolved.principal.tenantId,
+      ))
+    ) {
       this.log('warn', 'native.account.refused', context, {
         client: client.clientId,
         reason: 'SESSION_NOT_THIS_CLIENT',
