@@ -428,6 +428,7 @@ export const workRoles = (catalogue = workCatalogue()) => {
         'employee relations, documents, letters, onboarding, recruitment, leave and attendance ' +
         'administration and approval, learning, assets and career decisions, and gives new hires ' +
         'their employee login, and names an approver’s stand-in for the days they are away. ' +
+        'Sets the company weekend and public holidays that leave is counted against. ' +
         'Reads the organisation, compensation and performance, and reads ' +
         'payroll runs and their results (pay, deductions, social security, payslips) without ' +
         'preparing, approving or paying any of it. Sees compensation, payroll, salary letters ' +
@@ -462,6 +463,9 @@ export const workRoles = (catalogue = workCatalogue()) => {
           // Owner decision, 6 Dec 2026: HR or the admin name an approver's stand-in and the dates.
           // Stand-ins only: not `delegation:manage`, which could make anybody act for any approver.
           'work:identity:approval-cover:manage',
+          // Owner ask, 7 Dec 2026: the HR manager sets the company weekend (the working week leave
+          // is counted against). The calendar only; the rest of the organisation stays read-only.
+          'work:organization:calendar:manage',
           'work:workflow:instance:read',
           'work:workflow:approval:read-own',
           'work:workflow:approval:decide',
