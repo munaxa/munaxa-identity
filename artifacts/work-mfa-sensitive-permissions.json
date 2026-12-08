@@ -33,6 +33,8 @@
   "work:leave:export",
   "work:leave:read",
   "work:letter:include-salary",
+  "work:loans:loan:manage",
+  "work:loans:loan:read",
   "work:onboarding:export",
   "work:organization:export",
   "work:organization:import",

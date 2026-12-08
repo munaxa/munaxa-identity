@@ -259,6 +259,8 @@ export const workRoles = (catalogue = workCatalogue()) => {
         // Tenant-wide leave approval, moved here from the manager persona when that became
         // team-scoped (H-4). This persona prepares no leave, so nobody decides what they raised.
         ...named('work:leave:approve'),
+        // Owner, 8 Dec 2026: HR records loans and advances; payroll deducts them.
+        ...module_('loans').filter((grant) => !grant.endsWith('-own')),
       ],
     }),
     role({
@@ -291,6 +293,7 @@ export const workRoles = (catalogue = workCatalogue()) => {
           'work:employment:contract:read',
           'work:organization:legal-entity:read',
           'work:organization:cost-center:read',
+          'work:loans:loan:read',
         ),
       ],
     }),
@@ -429,10 +432,11 @@ export const workRoles = (catalogue = workCatalogue()) => {
         'administration and approval, learning, assets and career decisions, and gives new hires ' +
         'their employee login, and names an approver’s stand-in for the days they are away. ' +
         'Sets the company weekend and public holidays that leave is counted against. ' +
+        'Records loans and salary advances with their monthly instalments, which payroll deducts. ' +
         'Reads the organisation, compensation and performance, and reads ' +
         'payroll runs and their results (pay, deductions, social security, payslips) without ' +
-        'preparing, approving or paying any of it. Sees compensation, payroll, salary letters ' +
-        'and offers only when also given the salary viewer role. Requires two-step verification.',
+        'preparing, approving or paying any of it. Sees compensation, payroll, loans, salary ' +
+        'letters and offers only when also given the salary viewer role. Requires two-step verification.',
       grants: [
         ...module_('people'),
         ...module_('employment'),
@@ -445,6 +449,8 @@ export const workRoles = (catalogue = workCatalogue()) => {
         ...module_('attendance').filter((grant) => !grant.endsWith('-own')),
         ...module_('learning'),
         ...module_('assets'),
+        // Owner, 8 Dec 2026: HR records loans and advances with their instalments; payroll deducts.
+        ...module_('loans').filter((grant) => !grant.endsWith('-own')),
         ...reads('organization'),
         ...reads('career'),
         ...reads('performance'),
@@ -545,6 +551,8 @@ export const workRoles = (catalogue = workCatalogue()) => {
           'work:organization:unit:read',
           'work:attendance:read',
           'work:leave:balance:read',
+          // The loans payroll deducts, to answer an employee's question about a deduction.
+          'work:loans:loan:read',
         ),
       ],
     }),
