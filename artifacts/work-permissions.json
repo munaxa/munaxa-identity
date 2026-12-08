@@ -1,4 +1,6 @@
 [
+  "work:announcements:announcement:manage",
+  "work:announcements:announcement:read-own",
   "work:assets:asset:manage",
   "work:assets:asset:read",
   "work:assets:category:manage",
