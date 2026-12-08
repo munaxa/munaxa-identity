@@ -435,8 +435,8 @@ export const workRoles = (catalogue = workCatalogue()) => {
         'Records loans and salary advances with their monthly instalments, which payroll deducts. ' +
         'Reads the organisation, compensation and performance, and reads ' +
         'payroll runs and their results (pay, deductions, social security, payslips) without ' +
-        'preparing, approving or paying any of it. Sees compensation, payroll, salary letters ' +
-        'and offers only when also given the salary viewer role. Requires two-step verification.',
+        'preparing, approving or paying any of it. Sees compensation, payroll, loans, salary ' +
+        'letters and offers only when also given the salary viewer role. Requires two-step verification.',
       grants: [
         ...module_('people'),
         ...module_('employment'),
