@@ -239,7 +239,14 @@ export const workRoles = (catalogue = workCatalogue()) => {
         'TESTING ONLY. Organization structure, Work identity administration (users, memberships, ' +
         'invitations, portals, delegations) and workflow configuration. Holds no decision: ' +
         'establishment approval and workflow approval belong to the approver persona.',
-      grants: [...prepares('organization'), ...module_('identity'), ...prepares('workflow')],
+      grants: [
+        ...prepares('organization'),
+        ...module_('identity'),
+        ...prepares('workflow'),
+        // Owner, 8 Dec 2026: company announcements. Here rather than on the HR officer persona,
+        // whose token is at the cookie limit.
+        ...module_('announcements').filter((grant) => !grant.endsWith('-own')),
+      ],
     }),
     role({
       key: 'work-testing-hr-officer',
@@ -261,8 +268,6 @@ export const workRoles = (catalogue = workCatalogue()) => {
         ...named('work:leave:approve'),
         // Owner, 8 Dec 2026: HR records loans and advances; payroll deducts them.
         ...module_('loans').filter((grant) => !grant.endsWith('-own')),
-        // Owner, 8 Dec 2026: HR writes announcements for the company app and website.
-        ...module_('announcements').filter((grant) => !grant.endsWith('-own')),
       ],
     }),
     role({
