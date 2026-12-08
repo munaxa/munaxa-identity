@@ -2,8 +2,9 @@
   {
     "key": "work-org-admin",
     "name": "Munaxa Work - organisation administrator",
-    "description": "Runs the company in Munaxa Work: organisation structure and settings, who may sign in (members, invitations, portals, delegations, employment links), which Work roles each member holds, and workflow configuration. Reads people and employments to link members to them. Sets up leave types and their rules (changing them included) with the HR administrator, without reading anybody’s leave. Holds no other HR, leave or payroll work. Requires two-step verification.",
+    "description": "Runs the company in Munaxa Work: organisation structure and settings, who may sign in (members, invitations, portals, delegations, employment links), which Work roles each member holds, and workflow configuration. Reads people and employments to link members to them. Sets up leave types and their rules (changing them included) with the HR administrator, without reading anybody’s leave. Writes company announcements. Holds no other HR, leave or payroll work. Requires two-step verification.",
     "grants": [
+      "work:announcements:announcement:manage",
       "work:employment:assignment:read",
       "work:employment:employment:read",
       "work:identity:approval-cover:manage",
@@ -66,8 +67,9 @@
   {
     "key": "work-hr-admin",
     "name": "Munaxa Work - HR administrator",
-    "description": "Owns the HR records: people (including identifiers), employments and contracts, employee relations, documents, letters, onboarding, recruitment, leave and attendance administration and approval, learning, assets and career decisions, and gives new hires their employee login, and names an approver’s stand-in for the days they are away. Sets the company weekend and public holidays that leave is counted against. Records loans and salary advances with their monthly instalments, which payroll deducts. Reads the organisation, compensation and performance, and reads payroll runs and their results (pay, deductions, social security, payslips) without preparing, approving or paying any of it. Sees compensation, payroll, loans, salary letters and offers only when also given the salary viewer role. Requires two-step verification.",
+    "description": "Owns the HR records: people (including identifiers), employments and contracts, employee relations, documents, letters, onboarding, recruitment, leave and attendance administration and approval, learning, assets and career decisions, and gives new hires their employee login, and names an approver’s stand-in for the days they are away. Sets the company weekend and public holidays that leave is counted against. Records loans and salary advances with their monthly instalments, which payroll deducts. Writes company announcements for the app and website, without seeing who read them. Reads the organisation, compensation and performance, and reads payroll runs and their results (pay, deductions, social security, payslips) without preparing, approving or paying any of it. Sees compensation, payroll, loans, salary letters and offers only when also given the salary viewer role. Requires two-step verification.",
     "grants": [
+      "work:announcements:announcement:manage",
       "work:assets:asset:manage",
       "work:assets:asset:read",
       "work:assets:category:manage",
@@ -463,8 +465,9 @@
   {
     "key": "work-employee",
     "name": "Munaxa Work - employee",
-    "description": "Self-service over the person’s own records only: their leave, attendance, payslips, compensation, documents, learning, career and performance, their own requests, and their profile and preferences. No grant over anybody else.",
+    "description": "Self-service over the person’s own records only: their leave, attendance, payslips, compensation, documents, learning, career and performance, their own requests, and their profile and preferences, and reads the company announcements meant for them. No grant over anybody else.",
     "grants": [
+      "work:announcements:announcement:read-own",
       "work:attendance:correct:request",
       "work:attendance:event:record-own",
       "work:attendance:read-own",

@@ -239,7 +239,14 @@ export const workRoles = (catalogue = workCatalogue()) => {
         'TESTING ONLY. Organization structure, Work identity administration (users, memberships, ' +
         'invitations, portals, delegations) and workflow configuration. Holds no decision: ' +
         'establishment approval and workflow approval belong to the approver persona.',
-      grants: [...prepares('organization'), ...module_('identity'), ...prepares('workflow')],
+      grants: [
+        ...prepares('organization'),
+        ...module_('identity'),
+        ...prepares('workflow'),
+        // Owner, 8 Dec 2026: company announcements. Here rather than on the HR officer persona,
+        // whose token is at the cookie limit.
+        ...module_('announcements').filter((grant) => !grant.endsWith('-own')),
+      ],
     }),
     role({
       key: 'work-testing-hr-officer',
@@ -406,8 +413,8 @@ export const workRoles = (catalogue = workCatalogue()) => {
         '(members, invitations, portals, delegations, employment links), which Work roles each ' +
         'member holds, and workflow configuration. Reads people and employments to link members to ' +
         'them. Sets up leave types and their rules (changing them included) with the HR ' +
-        'administrator, without reading anybody’s leave. Holds no other HR, leave or payroll ' +
-        'work. Requires two-step verification.',
+        'administrator, without reading anybody’s leave. Writes company announcements. Holds no ' +
+        'other HR, leave or payroll work. Requires two-step verification.',
       grants: [
         ...module_('organization'),
         ...module_('identity'),
@@ -420,6 +427,8 @@ export const workRoles = (catalogue = workCatalogue()) => {
           // Owner decision, 6 Dec 2026: leave types and rules are set up and changed only by the
           // organisation admin and the HR manager (work-hr-admin).
           ...LEAVE_SETUP,
+          // Owner, 8 Dec 2026: company announcements, written by HR or the admin.
+          'work:announcements:announcement:manage',
         ),
       ],
     }),
@@ -433,6 +442,7 @@ export const workRoles = (catalogue = workCatalogue()) => {
         'their employee login, and names an approver’s stand-in for the days they are away. ' +
         'Sets the company weekend and public holidays that leave is counted against. ' +
         'Records loans and salary advances with their monthly instalments, which payroll deducts. ' +
+        'Writes company announcements for the app and website, without seeing who read them. ' +
         'Reads the organisation, compensation and performance, and reads ' +
         'payroll runs and their results (pay, deductions, social security, payslips) without ' +
         'preparing, approving or paying any of it. Sees compensation, payroll, loans, salary ' +
@@ -451,6 +461,8 @@ export const workRoles = (catalogue = workCatalogue()) => {
         ...module_('assets'),
         // Owner, 8 Dec 2026: HR records loans and advances with their instalments; payroll deducts.
         ...module_('loans').filter((grant) => !grant.endsWith('-own')),
+        // Owner, 8 Dec 2026: HR writes announcements (no read count) for the app and website.
+        ...module_('announcements').filter((grant) => !grant.endsWith('-own')),
         ...reads('organization'),
         ...reads('career'),
         ...reads('performance'),
@@ -622,7 +634,8 @@ export const workRoles = (catalogue = workCatalogue()) => {
       description:
         'Self-service over the person’s own records only: their leave, attendance, payslips, ' +
         'compensation, documents, learning, career and performance, their own requests, and their ' +
-        'profile and preferences. No grant over anybody else.',
+        'profile and preferences, and reads the company announcements meant for them. No grant ' +
+        'over anybody else.',
       grants: [
         ...own(),
         ...named(
