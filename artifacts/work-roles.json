@@ -66,7 +66,7 @@
   {
     "key": "work-hr-admin",
     "name": "Munaxa Work - HR administrator",
-    "description": "Owns the HR records: people (including identifiers), employments and contracts, employee relations, documents, letters, onboarding, recruitment, leave and attendance administration and approval, learning, assets and career decisions, and gives new hires their employee login, and names an approver’s stand-in for the days they are away. Sets the company weekend and public holidays that leave is counted against. Reads the organisation, compensation and performance, and reads payroll runs and their results (pay, deductions, social security, payslips) without preparing, approving or paying any of it. Sees compensation, payroll, salary letters and offers only when also given the salary viewer role. Requires two-step verification.",
+    "description": "Owns the HR records: people (including identifiers), employments and contracts, employee relations, documents, letters, onboarding, recruitment, leave and attendance administration and approval, learning, assets and career decisions, and gives new hires their employee login, and names an approver’s stand-in for the days they are away. Sets the company weekend and public holidays that leave is counted against. Records loans and salary advances with their monthly instalments, which payroll deducts. Reads the organisation, compensation and performance, and reads payroll runs and their results (pay, deductions, social security, payslips) without preparing, approving or paying any of it. Sees compensation, payroll, salary letters and offers only when also given the salary viewer role. Requires two-step verification.",
     "grants": [
       "work:assets:asset:manage",
       "work:assets:asset:read",
@@ -174,6 +174,8 @@
       "work:letter:template:manage",
       "work:letter:template:read",
       "work:letter:verify",
+      "work:loans:loan:manage",
+      "work:loans:loan:read",
       "work:onboarding:cancel",
       "work:onboarding:complete",
       "work:onboarding:export",
@@ -397,6 +399,7 @@
       "work:employment:contract:read",
       "work:employment:employment:read",
       "work:leave:balance:read",
+      "work:loans:loan:read",
       "work:organization:cost-center:read",
       "work:organization:legal-entity:read",
       "work:organization:unit:read",
@@ -478,6 +481,7 @@
       "work:leave:read-own",
       "work:leave:request-own",
       "work:letter:request-own",
+      "work:loans:loan:read-own",
       "work:onboarding:task:complete-own",
       "work:payroll:read-own",
       "work:people:read-own",
