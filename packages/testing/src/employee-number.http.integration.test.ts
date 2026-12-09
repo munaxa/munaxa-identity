@@ -675,12 +675,13 @@ describe('an employee-login caller and setup codes (Work walkthrough F5, ADR-001
     });
     await reconfirm(hr.token);
     expect((await api('POST', `/accounts/${colleague.id}/setup-code`, hr.token)).status).toBe(403);
-    // A colleague long signed in, with no confirmation on record.
+    // A colleague long signed in with a password only, with no confirmation on record. (A session
+    // signed in with two-step is not asked again: owner, 9 Dec 2026.)
     const later = await holding('work-hr-login');
     const employee = await withoutEmail(later);
     await asOwner(
       org.id,
-      "update identity_session set created_at = now() - interval '1 day' where id = $1",
+      "update identity_session set created_at = now() - interval '1 day', mfa_satisfied = false where id = $1",
       [sidOf(later.token)],
     );
     expect(await api('POST', `/accounts/${employee.id}/setup-code`, later.token)).toMatchObject({
