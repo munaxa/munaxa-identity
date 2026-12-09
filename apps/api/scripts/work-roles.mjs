@@ -246,6 +246,9 @@ export const workRoles = (catalogue = workCatalogue()) => {
         // Owner, 8 Dec 2026: company announcements. Here rather than on the HR officer persona,
         // whose token is at the cookie limit.
         ...module_('announcements').filter((grant) => !grant.endsWith('-own')),
+        // Owner, 9 Dec 2026: only HR corrects punches, never a manager. Deciding a correction is
+        // here because this persona prepares no attendance; the time officer corrects directly.
+        ...named('work:attendance:correct:approve'),
       ],
     }),
     role({
@@ -348,7 +351,10 @@ export const workRoles = (catalogue = workCatalogue()) => {
       grants: [
         // Leave is decided for the manager's own team only (H-4): the team grants, never the
         // tenant-wide `leave.read` / `leave.approve`, which sit with the HR records officer.
-        ...OTHER_DECISIONS.filter((grant) => grant !== 'work:leave:approve'),
+        // Owner, 9 Dec 2026: managers get no correction power over punches; HR corrects.
+        ...OTHER_DECISIONS.filter(
+          (grant) => grant !== 'work:leave:approve' && grant !== 'work:attendance:correct:approve',
+        ),
         ...module_('performance'),
         ...prepares('career'),
         ...named(
@@ -373,7 +379,6 @@ export const workRoles = (catalogue = workCatalogue()) => {
           'work:identity:profile:read',
           'work:identity:preference:read',
           'work:identity:preference:manage',
-          'work:attendance:correct:request',
           'work:performance:feedback:give',
           'work:workflow:approval:read-own',
         ),
@@ -643,7 +648,7 @@ export const workRoles = (catalogue = workCatalogue()) => {
           'work:identity:profile:read',
           'work:identity:preference:read',
           'work:identity:preference:manage',
-          'work:attendance:correct:request',
+          // Owner, 9 Dec 2026: employees no longer ask for punch corrections; HR corrects.
           'work:performance:feedback:give',
         ),
       ],

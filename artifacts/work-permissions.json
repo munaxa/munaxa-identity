@@ -10,6 +10,7 @@
   "work:assets:custody:return",
   "work:attendance:approve",
   "work:attendance:correct:approve",
+  "work:attendance:correct:direct",
   "work:attendance:correct:request",
   "work:attendance:event:read",
   "work:attendance:event:record",

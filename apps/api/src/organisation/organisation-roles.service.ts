@@ -148,6 +148,8 @@ export interface Administrator {
   readonly correlationId: string;
   /** `administer` unless the caller holds only the product's employee-login grant (F5). */
   readonly scope: CallerScope;
+  /** Whether this session signed in with the second factor (a setup code then asks nothing more). */
+  readonly mfaSatisfied?: boolean;
 }
 
 export interface ProductRole {
@@ -329,6 +331,7 @@ export class OrganisationRolesService {
       product,
       correlationId: correlation,
       scope: administers ? 'administer' : 'employee-login',
+      mfaSatisfied: session.mfaSatisfied === true,
     });
   }
 

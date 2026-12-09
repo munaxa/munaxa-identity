@@ -26,11 +26,18 @@ import { loginLabel, tellAdministrators } from './administrator-notice.js';
  *     → 200 { accountId, code, expiresAt, organisation, employeeNumber }
  *
  * **Who may ask** is the two-step reset's administrator: the product's credential, the
- * administrator's own token, the administration grant held now, a session that passed a second
- * factor, and a fresh confirmation (`MFA_REAUTH_WINDOW`), spent by this one request. Or, with the
- * same token, second factor and confirmation, an employee-login caller (ADR-0016: the HR officer)
- * for a login that holds the product's employee role and nothing else; every code they give is
- * emailed to the organisation's administrators (owner decision of 2 Dec 2026).
+ * administrator's own token and the administration grant held now. Or, with the same token, an
+ * employee-login caller (ADR-0016: the HR officer) for a login that holds the product's employee
+ * role and nothing else; every code they give is emailed to the organisation's administrators
+ * (owner decision of 2 Dec 2026).
+ *
+ * **No second sign-in for each code** (owner decision, 9 Dec 2026: "do not ask the admin to sign in
+ * a second time"). A session that signed in with its second factor gives codes without confirming
+ * again. A session that signed in with a password alone confirms once (`MFA_REAUTH_WINDOW`, the
+ * sign-in itself counting when it is that recent), and that confirmation covers every code it
+ * gives within the window instead of being spent by one. What still bounds a code: only
+ * employee-only logins with no email, never one's own or a privileged one, the daily allowance,
+ * the chained audit trail and the email to every administrator.
  *
  * **For whom:**
  *
@@ -120,13 +127,9 @@ export class OrganisationSetupCodeService {
       return this.refused(admin, 'setup-code-unavailable', accountId);
     }
     if (accountId === admin.userId) return this.refused(admin, 'self-assignment', accountId);
-    const reauthentication = this.security.reauthentication;
-    const confirmed = await reauthentication.confirmedAt(
-      admin.tenantId,
-      admin.sessionId,
-      admin.sessionCreatedAt,
-    );
-    if (confirmed === undefined) return this.refused(admin, 'reauthentication-required', accountId);
+    if (!(await this.confirmed(admin))) {
+      return this.refused(admin, 'reauthentication-required', accountId);
+    }
 
     const userId = accountId as UserId;
     const row = await this.prisma.withTenant(admin.tenantId, (tx) =>
@@ -164,19 +167,6 @@ export class OrganisationSetupCodeService {
     if (await this.twoStep.privileged(admin.tenantId, userId)) {
       return this.refused(admin, 'privileged-account', accountId);
     }
-    // One confirmation, one code, however many requests arrive at once.
-    const claimed = await this.security.cache.setIfAbsent(
-      cacheKey(
-        'organisation',
-        'setup-code-step-up',
-        admin.tenantId,
-        admin.sessionId,
-        String(confirmed),
-      ),
-      1,
-      { ttl: reauthentication.windowMs },
-    );
-    if (!claimed) return this.refused(admin, 'reauthentication-required', accountId);
     if (!(await this.withinDailyAllowance(admin))) {
       return this.refused(admin, 'setup-code-limit', accountId);
     }
@@ -192,7 +182,6 @@ export class OrganisationSetupCodeService {
       employeeNumber: row.employeeNumber,
     });
     if (issued === undefined) return this.refused(admin, 'setup-code-unavailable', accountId);
-    await reauthentication.clear(admin.tenantId, admin.sessionId).catch(() => {});
     await this.security.audit.write(
       anonymousAuditEvent(admin.tenantId, toCorrelationId(admin.correlationId), {
         name: 'config.changed',
@@ -234,6 +223,20 @@ export class OrganisationSetupCodeService {
     if (admin.scope === 'administer') return grants.includes(admin.product.administrationGrant);
     if (!grants.includes(admin.product.employeeLoginGrant)) return false;
     return this.roles.withinScope(admin, userId, { holdsEmployeeRole: true });
+  }
+
+  /**
+   * A session that used its second factor, or one that confirmed (or signed in) within the window.
+   * Not spent by the code: the owner asked that an administrator is not made to sign in again.
+   */
+  private async confirmed(admin: Administrator): Promise<boolean> {
+    if (admin.mfaSatisfied === true) return true;
+    const at = await this.security.reauthentication.confirmedAt(
+      admin.tenantId,
+      admin.sessionId,
+      admin.sessionCreatedAt,
+    );
+    return at !== undefined;
   }
 
   /** Counts this code against the organisation's day; false once spent. */

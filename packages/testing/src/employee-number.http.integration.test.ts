@@ -526,22 +526,33 @@ describe('a login with an employee number and no email address (ADR-0015)', () =
 });
 
 describe('who may get a setup code', () => {
-  it('needs a fresh confirmation, spent by one code', async () => {
+  it('asks a session that used its second factor for nothing more (owner, 9 Dec)', async () => {
     const admin = await holding('work-org-admin');
     const login = await withoutEmail(admin);
-    // Long after the sign-in: no confirmation on record.
+    // Long after the sign-in, with no confirmation on record: two codes, no second sign-in.
     await asOwner(
       org.id,
       "update identity_session set created_at = now() - interval '1 day' where id = $1",
+      [sidOf(admin.token)],
+    );
+    expect((await api('POST', `/accounts/${login.id}/setup-code`, admin.token)).status).toBe(200);
+    expect((await api('POST', `/accounts/${login.id}/setup-code`, admin.token)).status).toBe(200);
+  });
+
+  it('asks a password-only session to confirm once, then not for each code (owner, 9 Dec)', async () => {
+    const admin = await holding('work-org-admin');
+    const login = await withoutEmail(admin);
+    await asOwner(
+      org.id,
+      "update identity_session set created_at = now() - interval '1 day', mfa_satisfied = false where id = $1",
       [sidOf(admin.token)],
     );
     const refused = await api('POST', `/accounts/${login.id}/setup-code`, admin.token);
     expect(refused).toMatchObject({ status: 403, body: { code: 'REAUTHENTICATION_REQUIRED' } });
     await reconfirm(admin.token);
     expect((await api('POST', `/accounts/${login.id}/setup-code`, admin.token)).status).toBe(200);
-    // The same confirmation does not make a second code.
-    const second = await api('POST', `/accounts/${login.id}/setup-code`, admin.token);
-    expect(second).toMatchObject({ status: 403, body: { code: 'REAUTHENTICATION_REQUIRED' } });
+    // The same confirmation also covers the next code within the window.
+    expect((await api('POST', `/accounts/${login.id}/setup-code`, admin.token)).status).toBe(200);
   });
 
   it('is never for an account with an address, an administrator, a privileged role or oneself', async () => {
@@ -664,12 +675,13 @@ describe('an employee-login caller and setup codes (Work walkthrough F5, ADR-001
     });
     await reconfirm(hr.token);
     expect((await api('POST', `/accounts/${colleague.id}/setup-code`, hr.token)).status).toBe(403);
-    // A colleague long signed in, with no confirmation on record.
+    // A colleague long signed in with a password only, with no confirmation on record. (A session
+    // signed in with two-step is not asked again: owner, 9 Dec 2026.)
     const later = await holding('work-hr-login');
     const employee = await withoutEmail(later);
     await asOwner(
       org.id,
-      "update identity_session set created_at = now() - interval '1 day' where id = $1",
+      "update identity_session set created_at = now() - interval '1 day', mfa_satisfied = false where id = $1",
       [sidOf(later.token)],
     );
     expect(await api('POST', `/accounts/${employee.id}/setup-code`, later.token)).toMatchObject({
