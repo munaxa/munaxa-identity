@@ -12,6 +12,7 @@
   "work:attendance:correct:approve",
   "work:attendance:correct:direct",
   "work:attendance:correct:request",
+  "work:attendance:correct:request-own",
   "work:attendance:event:read",
   "work:attendance:event:record",
   "work:attendance:event:record-own",

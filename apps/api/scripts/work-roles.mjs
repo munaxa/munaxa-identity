@@ -504,8 +504,9 @@ export const workRoles = (catalogue = workCatalogue()) => {
         'and placements, documents, letters, onboarding tasks, and raising leave and attendance ' +
         'records, and gives new hires their employee login. Reads the organisation structure so ' +
         'staff can be placed in departments and positions. Approves leave at the HR step, after ' +
-        'checking the balance, and overtime and reimbursement claims at the HR step, and ' +
-        'approves nothing else. Cannot import, export, merge or end ' +
+        'checking the balance, overtime and reimbursement claims at the HR step, and ' +
+        'employees’ requests to fix a missed punch (never their own), and approves nothing ' +
+        'else. Cannot import, export, merge or end ' +
         'employments, and gives no role but the employee role. Requires two-step verification.',
       grants: [
         ...module_('people').filter(
@@ -529,6 +530,9 @@ export const workRoles = (catalogue = workCatalogue()) => {
         // Owner decision, 2 Dec 2026: leave goes to the direct manager, then the HR officer, who
         // checks the balance. On a rule with ordered steps this decides the HR step only.
         ...named('work:leave:approve'),
+        // Owner, 10 Dec 2026: employees ask HR to fix a missed punch, and HR decides. Work refuses
+        // a decision by the person who asked and any decision on the decider's own day.
+        ...named('work:attendance:correct:approve'),
         ...prepares('attendance').filter((grant) => !grant.endsWith('-own')),
         ...prepares('onboarding'),
         ...prepares('letter').filter((grant) => grant !== 'work:letter:include-salary'),
@@ -648,7 +652,8 @@ export const workRoles = (catalogue = workCatalogue()) => {
           'work:identity:profile:read',
           'work:identity:preference:read',
           'work:identity:preference:manage',
-          // Owner, 9 Dec 2026: employees no longer ask for punch corrections; HR corrects.
+          // Owner, 10 Dec 2026: employees ask HR to fix a missed punch on their own day only
+          // (work:attendance:correct:request-own, through own()); never the open request.
           'work:performance:feedback:give',
         ),
       ],
