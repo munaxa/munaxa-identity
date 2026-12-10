@@ -246,10 +246,13 @@ describe('the production Work roles (C-3)', () => {
         'work:people:identifier:manage',
       ]),
     );
-    // Owner decision, 2 Dec 2026: the HR officer approves leave (the HR step), and nothing else.
+    // Owner decisions: 2 Dec 2026 the HR officer approves leave (the HR step); 10 Dec 2026 also
+    // employees' punch fix requests. Nothing else.
     expect(
-      role('work-hr-officer').grants.filter((grant) => /:(approve|export|import)$/.test(grant)),
-    ).toEqual(['work:leave:approve']);
+      role('work-hr-officer')
+        .grants.filter((grant) => /:(approve|export|import)$/.test(grant))
+        .sort(),
+    ).toEqual(['work:attendance:correct:approve', 'work:leave:approve']);
   });
 
   it('give the company doctor their own leave step and nothing else', () => {
