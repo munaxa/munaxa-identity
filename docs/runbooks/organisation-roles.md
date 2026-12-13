@@ -329,6 +329,27 @@ up again.
 number they already had). The product's screen says so. A reset hands the account to whoever knows
 the password, which is why the person is emailed and why administrators need a second one.
 
+## Blocking a person's sign-in (leavers, 13 Dec 2026)
+
+Owner decision of 13 Dec 2026: phone apps stay signed in until Sign out, so the organisation needs
+its own way to end a leaver's access. Code: `organisation-sign-in-block.service.ts`.
+
+    POST   /api/auth/organisation/products/:product/accounts/:accountId/sign-in-block
+           → 200 { accountId, blocked: true, sessionsEnded }
+    DELETE /api/auth/organisation/products/:product/accounts/:accountId/sign-in-block
+           → 200 { accountId, blocked: false }
+
+- Callers: the setup code's (`employeeLoginOfficer`): the product's administrator, or an
+  employee-login caller (HR) for a login holding only the employee role. Second factor, or a
+  confirmation within `MFA_REAUTH_WINDOW`.
+- Only a login this product made, never the caller's own (`SELF_ASSIGNMENT`), never a privileged
+  one (`PRIVILEGED_ACCOUNT`), never a home credential another organisation also uses
+  (`ACCOUNT_ELSEWHERE`). A linked membership is blocked in this organisation only.
+- Blocking disables the account here, bumps its token version and ends every session, refresh
+  token, reset link and setup code (`AccountLockdown.disable`). Both directions are idempotent.
+- Unblocking works only on a block this route made (`updated_by` starts `organisation-block:`): a
+  Munaxa operator's `account-disable` is the operator's to lift (`ACCOUNT_DISABLED`).
+
 ## Joining with an existing account (ADR-0010)
 
 A person has one account (their home: password, second factor) and a linked membership in each

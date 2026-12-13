@@ -165,7 +165,7 @@ const reconfirm = async (token: string, tenant = org.id): Promise<void> => {
 };
 
 const api = async (
-  method: 'POST' | 'PUT' | 'GET',
+  method: 'POST' | 'PUT' | 'GET' | 'DELETE',
   path: string,
   token: string,
   body?: Record<string, unknown>,
@@ -991,6 +991,93 @@ describe('Munaxa School staff with no email address (ADR-0015)', () => {
     });
     expect(await school('accounts/setup-code', { sub: staff.id })).toMatchObject({
       status: 404,
+    });
+  });
+});
+
+describe("blocking a leaver's sign-in (owner, 13 Dec 2026)", () => {
+  /** An employee-only login with a password of their own, signed in on the app. */
+  const signedInEmployee = async (by: { token: string }) => {
+    const login = await withoutEmail(by);
+    const code = await codeFor(by, login.id);
+    const redeemed = await native('setup-code', {
+      organization: org.key,
+      employee_number: login.employeeNumber,
+      code,
+    });
+    const chosen = `Own-Choice-${randomUUID()}`;
+    await native('password-reset/new-password', {
+      organization: org.key,
+      reset_token: redeemed.body.reset_token as string,
+      password: chosen,
+    });
+    const app = await native('password', {
+      organization: org.key,
+      identifier: login.employeeNumber,
+      password: chosen,
+    });
+    expect(app.status).toBe(200);
+    return { ...login, password: chosen, refresh: app.body.refresh_token as string };
+  };
+
+  it('HR ends every sign-in of an employee, who cannot sign in again until let back in', async () => {
+    const hr = await holding('work-hr-login');
+    const employee = await signedInEmployee(hr);
+    await reconfirm(hr.token);
+
+    const blocked = await api('POST', `/accounts/${employee.id}/sign-in-block`, hr.token);
+    expect(blocked).toMatchObject({ status: 200, body: { accountId: employee.id, blocked: true } });
+    expect(blocked.body.sessionsEnded).toBeGreaterThanOrEqual(1);
+
+    // The phone's next refresh is refused, and the password no longer signs in.
+    const refreshed = await native('token', {
+      grant_type: 'refresh_token',
+      refresh_token: employee.refresh,
+      organization: org.key,
+    });
+    expect(refreshed.status).toBe(400);
+    expect((await signIn(employee.employeeNumber, employee.password)).ok).toBe(false);
+    // Blocking again answers the same.
+    expect(
+      (await api('POST', `/accounts/${employee.id}/sign-in-block`, hr.token)).body,
+    ).toMatchObject({ blocked: true });
+
+    const unblocked = await api('DELETE', `/accounts/${employee.id}/sign-in-block`, hr.token);
+    expect(unblocked).toMatchObject({ status: 200, body: { blocked: false } });
+    expect((await signIn(employee.employeeNumber, employee.password)).ok).toBe(true);
+  });
+
+  it('never blocks oneself, an administrator, or a login holding more than the employee role (for HR)', async () => {
+    const admin = await holding('work-org-admin');
+    const hr = await holding('work-hr-login');
+    await reconfirm(hr.token);
+    await reconfirm(admin.token);
+    expect(await api('POST', `/accounts/${hr.id}/sign-in-block`, hr.token)).toMatchObject({
+      status: 403,
+    });
+    expect(
+      (await api('POST', `/accounts/${admin.id}/sign-in-block`, hr.token)).status,
+    ).toBeGreaterThanOrEqual(400);
+    const manager = await withoutEmail(admin);
+    await security.roles.assign({
+      tenantId: org.id,
+      userId: manager.id as UserId,
+      roleId: 'work-manager',
+      assignedAt: 0,
+    });
+    expect((await api('POST', `/accounts/${manager.id}/sign-in-block`, hr.token)).status).toBe(403);
+  });
+
+  it('never lifts a block Munaxa staff made', async () => {
+    const admin = await holding('work-org-admin');
+    const employee = await signedInEmployee(admin);
+    await security.lockdown.disable(org.id, employee.id as UserId);
+    await reconfirm(admin.token);
+    expect(
+      await api('DELETE', `/accounts/${employee.id}/sign-in-block`, admin.token),
+    ).toMatchObject({
+      status: 409,
+      body: { code: 'ACCOUNT_DISABLED' },
     });
   });
 });
