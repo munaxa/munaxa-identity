@@ -883,9 +883,16 @@ export class AuthService {
   public async logout(input: {
     readonly refreshToken?: string | undefined;
     readonly accessToken?: string | undefined;
+    /** The organisation key, for a sign-out that has only a refresh token (a phone app). */
+    readonly organisation?: string | undefined;
   }): Promise<void> {
     const claims = verifiedClaimsIgnoringExpiry(this.security, input.accessToken);
     const tenantId = claims?.tid;
+
+    if (tenantId === undefined && input.refreshToken !== undefined) {
+      await this.logoutByRefreshToken(input.refreshToken, input.organisation);
+      return;
+    }
 
     if (tenantId !== undefined && input.refreshToken !== undefined) {
       await this.security.refreshTokens
@@ -898,6 +905,39 @@ export class AuthService {
         .revokeSession(tenantId, claims.sub as UserId, claims.sid as SessionId, 'logout')
         .catch(() => false);
     }
+  }
+
+  /**
+   * A sign-out that carries only a refresh token: a phone app holds its access token in memory
+   * only, so after a restart (or offline) it has none. Without this the token was revoked on the
+   * phone alone and the session stayed live at Identity (security review L-1, 13 Dec 2026).
+   *
+   * The token is redeemed once to learn its session, and the session is then ended with every
+   * refresh token bound to it. Only the token's holder can do this, and it ends only that holder's
+   * own session. A token already used is a replay: rotation itself ends the lineage and the session.
+   */
+  private async logoutByRefreshToken(
+    refreshToken: string,
+    organisation: string | undefined,
+  ): Promise<void> {
+    if (organisation === undefined) return;
+    const tenantId = await this.organisation(organisation).catch(() => undefined);
+    if (tenantId === undefined) return;
+    let record;
+    try {
+      record = (await this.security.refreshTokens.rotate(tenantId, refreshToken)).issued.record;
+    } catch {
+      return;
+    }
+    if (record.sessionId === undefined) {
+      await this.security.refreshTokens
+        .revokeFamily(tenantId, record.familyId, 'logout')
+        .catch(() => undefined);
+      return;
+    }
+    await this.security.revocation
+      .revokeSession(tenantId, record.userId, record.sessionId, 'logout')
+      .catch(() => false);
   }
 
   /** The minimum a signed-in browser may be told about itself. Never a token, never a permission set. */

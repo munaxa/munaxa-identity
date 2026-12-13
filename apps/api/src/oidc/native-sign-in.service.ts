@@ -600,7 +600,11 @@ export class NativeSignInService {
     const text = (name: string): string | undefined =>
       typeof body[name] === 'string' ? (body[name] as string) : undefined;
     await this.auth
-      .logout({ refreshToken: text('refresh_token'), accessToken: text('access_token') })
+      .logout({
+        refreshToken: text('refresh_token'),
+        accessToken: text('access_token'),
+        organisation: text('organization'),
+      })
       .catch(() => undefined);
   }
 

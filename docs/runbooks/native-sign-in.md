@@ -101,7 +101,9 @@ id that is also an `IDENTITY_OIDC_CLIENTS` id, and `enabled` with no client.
    The same answer, with a new refresh token. Keep only the newest.
 
 4. Signing out on the device: `POST /api/auth/native/revoke` with `access_token` and
-   `refresh_token`. Always `200 {}` (RFC 7009); the session and its refresh tokens are ended.
+   `refresh_token`. Always `200 {}` (RFC 7009); the session and its refresh tokens are ended. An
+   app with no access token in memory (after a restart) sends `refresh_token` and `organization`
+   instead: the token is redeemed once to find its session, which is then ended (13 Dec 2026).
 
 Errors from the token endpoint: `401 invalid_client` (unknown client, or a `client_secret` was
 sent), `400 unsupported_grant_type`, `400 invalid_grant` (everything about a code or a refresh

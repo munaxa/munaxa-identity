@@ -496,6 +496,33 @@ describe('native sign-in (PKCE, no secret)', () => {
     expect(refreshed.status).toBe(400);
   });
 
+  it('signs the device out with only its refresh token and organisation (security review L-1, 13 Dec 2026)', async () => {
+    const who = await person();
+    const { verifier, challenge } = pkce();
+    const code = await codeFor(await browserSession(who.email), challenge, APP_LINK);
+    const issued = (await (
+      await token({
+        grant_type: 'authorization_code',
+        client_id: CLIENT,
+        code,
+        redirect_uri: APP_LINK,
+        code_verifier: verifier,
+      })
+    ).json()) as { access_token: string; refresh_token: string };
+    // A phone after a restart holds no access token: only the refresh token and its organisation.
+    const revoked = await fetch(`${base}/api/auth/native/revoke`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        refresh_token: issued.refresh_token,
+        organization: org.key,
+      }).toString(),
+    });
+    expect(revoked.status).toBe(200);
+    // The session itself ended at Identity, not only that one token.
+    expect((await introspect(issued.access_token)).active).toBe(false);
+  });
+
   it('refuses a wrong verifier, another redirect URI, a secret, and an unknown client', async () => {
     const who = await person();
     const session = await browserSession(who.email);
