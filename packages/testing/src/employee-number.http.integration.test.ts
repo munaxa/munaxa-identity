@@ -1068,6 +1068,22 @@ describe("blocking a leaver's sign-in (owner, 13 Dec 2026)", () => {
     expect((await api('POST', `/accounts/${manager.id}/sign-in-block`, hr.token)).status).toBe(403);
   });
 
+  it("never lifts a block Munaxa staff made on top of the organisation's (review L-4)", async () => {
+    const admin = await holding('work-org-admin');
+    const employee = await signedInEmployee(admin);
+    await reconfirm(admin.token);
+    expect((await api('POST', `/accounts/${employee.id}/sign-in-block`, admin.token)).status).toBe(
+      200,
+    );
+    await security.lockdown.disable(org.id, employee.id as UserId);
+    expect(
+      await api('DELETE', `/accounts/${employee.id}/sign-in-block`, admin.token),
+    ).toMatchObject({
+      status: 409,
+      body: { code: 'ACCOUNT_DISABLED' },
+    });
+  });
+
   it('never lifts a block Munaxa staff made', async () => {
     const admin = await holding('work-org-admin');
     const employee = await signedInEmployee(admin);
