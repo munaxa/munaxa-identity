@@ -660,6 +660,71 @@ export const workRoles = (catalogue = workCatalogue()) => {
     }),
   ];
 
+  /**
+   * Extra permissions beside a person's roles (owner, 13 Dec 2026: "if I want to add more
+   * permissions I can add beside their role"). Each is a small role for one task, given and taken
+   * like any other role, so every rule still applies: nobody approves what they prepared, and pay
+   * needs the salary viewer role. None reaches a grant Work refuses without a second factor, so none
+   * asks for two-step sign-in. They name the reads their task cannot be done without, and nothing
+   * more.
+   */
+  const extras = [
+    role({
+      key: 'work-extra-letters',
+      name: 'Munaxa Work - extra: issue letters',
+      description:
+        'Beside the person’s roles: asks for and issues letters for employees from the ' +
+        'company’s letter types, and reads issued letters. Cannot approve a letter, change ' +
+        'letter types or put a salary in a letter.',
+      grants: named(
+        'work:letter:read',
+        'work:letter:request',
+        'work:letter:issue',
+        'work:letter:template:read',
+        'work:people:person:read',
+        'work:employment:employment:read',
+      ),
+    }),
+    role({
+      key: 'work-extra-assets',
+      name: 'Munaxa Work - extra: hand over assets',
+      description:
+        'Beside the person’s roles: sees the company’s items and who holds them, hands an ' +
+        'item to an employee and records its return. Cannot add, retire or change items or kinds.',
+      grants: named(
+        'work:assets:asset:read',
+        'work:assets:category:read',
+        'work:assets:custody:read',
+        'work:assets:custody:assign',
+        'work:assets:custody:return',
+        'work:people:person:read',
+        'work:employment:employment:read',
+      ),
+    }),
+    role({
+      key: 'work-extra-announcements',
+      name: 'Munaxa Work - extra: write announcements',
+      description:
+        'Beside the person’s roles: writes, plans and sends company announcements for the app ' +
+        'and the employee website. Sees no read count.',
+      grants: named('work:announcements:announcement:manage'),
+    }),
+    role({
+      key: 'work-extra-punch-fixes',
+      name: 'Munaxa Work - extra: approve punch fixes',
+      description:
+        'Beside the person’s roles: reads attendance and approves or rejects employees’ ' +
+        'requests to fix a missed punch. Work refuses a decision on the person’s own day.',
+      grants: named(
+        'work:attendance:read',
+        'work:attendance:correct:approve',
+        'work:people:person:read',
+        'work:employment:employment:read',
+      ),
+    }),
+  ];
+  production.push(...extras);
+
   for (const { key, grants } of [...staging, ...testing, ...production]) {
     for (const grant of grants) {
       if (!declared.has(grant))

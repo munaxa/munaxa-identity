@@ -496,5 +496,49 @@
       "work:performance:review:read-own",
       "work:workflow:approval:read-own"
     ]
+  },
+  {
+    "key": "work-extra-letters",
+    "name": "Munaxa Work - extra: issue letters",
+    "description": "Beside the person’s roles: asks for and issues letters for employees from the company’s letter types, and reads issued letters. Cannot approve a letter, change letter types or put a salary in a letter.",
+    "grants": [
+      "work:employment:employment:read",
+      "work:letter:issue",
+      "work:letter:read",
+      "work:letter:request",
+      "work:letter:template:read",
+      "work:people:person:read"
+    ]
+  },
+  {
+    "key": "work-extra-assets",
+    "name": "Munaxa Work - extra: hand over assets",
+    "description": "Beside the person’s roles: sees the company’s items and who holds them, hands an item to an employee and records its return. Cannot add, retire or change items or kinds.",
+    "grants": [
+      "work:assets:asset:read",
+      "work:assets:category:read",
+      "work:assets:custody:assign",
+      "work:assets:custody:read",
+      "work:assets:custody:return",
+      "work:employment:employment:read",
+      "work:people:person:read"
+    ]
+  },
+  {
+    "key": "work-extra-announcements",
+    "name": "Munaxa Work - extra: write announcements",
+    "description": "Beside the person’s roles: writes, plans and sends company announcements for the app and the employee website. Sees no read count.",
+    "grants": ["work:announcements:announcement:manage"]
+  },
+  {
+    "key": "work-extra-punch-fixes",
+    "name": "Munaxa Work - extra: approve punch fixes",
+    "description": "Beside the person’s roles: reads attendance and approves or rejects employees’ requests to fix a missed punch. Work refuses a decision on the person’s own day.",
+    "grants": [
+      "work:attendance:correct:approve",
+      "work:attendance:read",
+      "work:employment:employment:read",
+      "work:people:person:read"
+    ]
   }
 ]
