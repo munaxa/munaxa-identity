@@ -17,6 +17,24 @@ The device has **its own session**, made at the token exchange with the factors 
 sign-in used. It appears in the person's sessions, and "sign out everywhere", a password change, an
 MFA reset or a disablement end it like any other.
 
+### How long a phone stays signed in (owner, 13 Dec 2026)
+
+A phone's session has **no practical time limit**: ten years without use and ten years from
+sign-in (`PHONE_SESSION_IDLE_MS`, `PHONE_SESSION_ABSOLUTE_MS`), set at sign-in and at every refresh,
+and the session's live refresh token gets the same deadline (it would otherwise run out
+`MUNAXA_REFRESH_TOKEN_TTL` after it was issued). The person types the password again only after:
+
+- Sign out in the app (also "Sign in with my password instead" on the app lock);
+- removing and installing the app again (the app forgets its keystore entry on a fresh install);
+- "sign out everywhere", or signing this phone out from the device list;
+- a password change or reset, an MFA reset, or the account being disabled;
+- a used refresh token presented again (reuse detection ends the session).
+
+Browser sessions are unchanged (15 minutes idle, 12 hours absolute). This is above the platform's
+ceiling for policy-made sessions (8 hours idle, 30 days) on purpose and only for a registered
+native client, whose refresh token is kept in the phone's keystore. Before this (6 Dec 2026) a
+phone's session was 8 hours idle and 30 days from sign-in.
+
 ## Configuration
 
 | Variable                  | Value                                                                                                                                                     |
@@ -140,9 +158,8 @@ window, and it ends the app's Identity session. The app keeps School's tokens on
   capability.
 - One direction only: a native refresh token presented at the browser's refresh route is not
   checked against the binding.
-- The binding lives only in the cache. Losing the cache (a flush, eviction, a failover without
-  persistence) signs every native user out at their next refresh: it fails closed. Plan cache
-  maintenance with that in mind.
+- The binding is in the cache and in the session row (`attributes.nativeClient`, 7 Dec 2026), so
+  losing the cache (a flush, eviction, a restart without persistence) no longer signs phones out.
 
 ## Enabling it (owner steps)
 
