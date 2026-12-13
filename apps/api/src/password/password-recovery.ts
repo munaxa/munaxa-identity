@@ -86,7 +86,7 @@ export interface PasswordRecoveryOptions {
    * One account per person (ADR-0010): where a linked membership's password lives, and where an
    * address's credential is when no organisation is named. Absent: every account is its own.
    */
-  readonly homes?: Pick<CredentialHomes, 'home' | 'signInHome' | 'join'>;
+  readonly homes?: Pick<CredentialHomes, 'home' | 'signInHome' | 'join' | 'memberships'>;
   /** Revoke every session and refresh lineage of the user. Must only touch this database. */
   readonly revokeCredentials: (tenantId: TenantId, userId: UserId) => Promise<void>;
   readonly limiter: Pick<RateLimiter, 'check'>;
@@ -853,6 +853,11 @@ export class PasswordRecovery {
       return { kind: 'unavailable' };
     }
 
+    // The reset ended every session in this organisation inside the transaction above. A person's
+    // sessions in the other organisations they belong to (ADR-0010) end too, as a password change
+    // does (`PasswordChange`): a phone holds its session for years (owner, 13 Dec 2026), so one
+    // left in a membership organisation would outlive the reset (security review M-1).
+    await this.#revokeMemberships(tenantId, ticket.userId);
     await this.#audit(
       tenantId,
       input.correlationId,
@@ -862,6 +867,23 @@ export class PasswordRecovery {
     );
     this.#schedule(() => this.#notifyChanged(tenantId, ticket.userId, input.correlationId));
     return { kind: 'completed' };
+  }
+
+  /** Ends the person's sessions in every organisation they belong to other than `tenantId`. */
+  async #revokeMemberships(tenantId: TenantId, userId: UserId): Promise<void> {
+    const memberships = await this.#options.homes
+      ?.memberships(tenantId, userId)
+      .catch(() => undefined);
+    for (const membership of memberships ?? []) {
+      if (membership.tenantId === tenantId) continue;
+      await this.#options
+        .revokeCredentials(membership.tenantId, membership.accountId)
+        .catch((error: unknown) => {
+          this.#log('error', 'auth.password_reset.membership_revoke_failed', {
+            error: error instanceof Error ? error.name : 'unknown',
+          });
+        });
+    }
   }
 
   /**

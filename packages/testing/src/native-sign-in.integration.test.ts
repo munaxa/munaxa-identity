@@ -306,9 +306,11 @@ describe('native sign-in (PKCE, no secret)', () => {
       }
     };
     const HOUR = 3_600_000;
+    const YEAR = 365 * 24 * HOUR;
     const first = await deadlines();
-    expect(first.idle - Date.now()).toBeGreaterThan(7 * HOUR);
-    expect(first.absolute - first.created).toBe(30 * 24 * HOUR);
+    // Owner, 13 Dec 2026: a phone stays signed in until Sign out; ten years is no practical limit.
+    expect(first.idle - Date.now()).toBeGreaterThan(9 * YEAR);
+    expect(first.absolute - first.created).toBe(10 * YEAR);
 
     // Twenty minutes without use: past the browser's window, well inside the phone's.
     await asOwner(
@@ -327,7 +329,81 @@ describe('native sign-in (PKCE, no secret)', () => {
     });
     expect(rotated.status).toBe(200);
     // The refresh slides the phone's window again, not the browser's 15 minutes.
-    expect((await deadlines()).idle - Date.now()).toBeGreaterThan(7 * HOUR);
+    expect((await deadlines()).idle - Date.now()).toBeGreaterThan(9 * YEAR);
+  });
+
+  it('keeps a phone signed in after more than 30 days without opening the app (owner, 13 Dec 2026)', async () => {
+    const who = await person();
+    const session = await browserSession(who.email);
+    const { verifier, challenge } = pkce();
+    const code = await codeFor(session, challenge);
+    const answer = await token({
+      grant_type: 'authorization_code',
+      client_id: CLIENT,
+      code,
+      redirect_uri: SCHEME,
+      code_verifier: verifier,
+    });
+    expect(answer.status).toBe(200);
+    const issued = (await answer.json()) as { access_token: string; refresh_token: string };
+    const sid = (
+      JSON.parse(Buffer.from(issued.access_token.split('.')[1] ?? '', 'base64url').toString()) as {
+        sid: string;
+      }
+    ).sid;
+    const liveTokenExpiry = async (): Promise<number> => {
+      const owner = await ownerPool.connect();
+      try {
+        await owner.query('begin');
+        await owner.query('select set_config($1, $2, true)', ['identity.tenant_id', org.id]);
+        const rows = await owner.query<{ expires: Date }>(
+          `select expires_at as expires from identity_refresh_token
+            where session_id = $1 and rotated_at is null and revoked_at is null`,
+          [sid],
+        );
+        await owner.query('commit');
+        const row = rows.rows[0];
+        if (row === undefined) throw new Error('live refresh token missing');
+        return row.expires.getTime();
+      } finally {
+        owner.release();
+      }
+    };
+    const DAY = 24 * 3_600_000;
+    // The refresh token does not run out after the deployment's 30 days.
+    expect((await liveTokenExpiry()) - Date.now()).toBeGreaterThan(9 * 365 * DAY);
+
+    // Forty days on: issued and last seen long ago, the phone opens the app again.
+    await asOwner(
+      org.id,
+      `update identity_session
+          set created_at = now() - interval '40 days',
+              last_seen_at = now() - interval '40 days'
+        where id = $1`,
+      [sid],
+    );
+    await asOwner(
+      org.id,
+      `update identity_refresh_token set issued_at = now() - interval '40 days' where session_id = $1`,
+      [sid],
+    );
+    const rotated = await token({
+      grant_type: 'refresh_token',
+      client_id: CLIENT,
+      refresh_token: issued.refresh_token,
+      organization: org.key,
+    });
+    expect(rotated.status).toBe(200);
+    expect((await liveTokenExpiry()) - Date.now()).toBeGreaterThan(9 * 365 * DAY);
+
+    // The spent token is still spent: presenting it again ends the session (reuse detection).
+    const replay = await token({
+      grant_type: 'refresh_token',
+      client_id: CLIENT,
+      refresh_token: issued.refresh_token,
+      organization: org.key,
+    });
+    expect(replay.status).toBe(400);
   });
 
   it('keeps a phone signed in when the cache forgets which app holds the session (owner test, 7 Dec 2026)', async () => {
@@ -418,6 +494,33 @@ describe('native sign-in (PKCE, no secret)', () => {
       organization: org.key,
     });
     expect(refreshed.status).toBe(400);
+  });
+
+  it('signs the device out with only its refresh token and organisation (security review L-1, 13 Dec 2026)', async () => {
+    const who = await person();
+    const { verifier, challenge } = pkce();
+    const code = await codeFor(await browserSession(who.email), challenge, APP_LINK);
+    const issued = (await (
+      await token({
+        grant_type: 'authorization_code',
+        client_id: CLIENT,
+        code,
+        redirect_uri: APP_LINK,
+        code_verifier: verifier,
+      })
+    ).json()) as { access_token: string; refresh_token: string };
+    // A phone after a restart holds no access token: only the refresh token and its organisation.
+    const revoked = await fetch(`${base}/api/auth/native/revoke`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        refresh_token: issued.refresh_token,
+        organization: org.key,
+      }).toString(),
+    });
+    expect(revoked.status).toBe(200);
+    // The session itself ended at Identity, not only that one token.
+    expect((await introspect(issued.access_token)).active).toBe(false);
   });
 
   it('refuses a wrong verifier, another redirect URI, a secret, and an unknown client', async () => {

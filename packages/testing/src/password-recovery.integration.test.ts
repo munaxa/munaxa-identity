@@ -497,6 +497,66 @@ describe('completing a reset', () => {
     );
   });
 
+  it("also ends the person's sessions in the other organisations they belong to (security review M-1, 13 Dec 2026)", async () => {
+    const requesting = await build();
+    const known = await freshAccount();
+    // The same person's linked membership in another organisation (ADR-0010), signed in there.
+    const member = await createAccount(otherTenant, known.identifier);
+    const there = await stack.sessions.create({
+      tenantId: otherTenant,
+      userId: member,
+      authMethods: ['password'],
+      mfaSatisfied: false,
+      tokenVersion: 1,
+    });
+    const thereRefresh = await stack.refreshTokens.issue({
+      tenantId: otherTenant,
+      userId: member,
+      tokenVersion: 1,
+      sessionId: there.id,
+    });
+    await requestLink(requesting, known.identifier, '203.0.113.41');
+    const { token } = tokenFrom(requesting.transport.sent[0]);
+
+    const memberships = [
+      {
+        tenantId: tenant,
+        organisationKey: ORG,
+        organisationName: ORG,
+        accountId: known.userId,
+        status: 'active',
+        home: true,
+      },
+      {
+        tenantId: otherTenant,
+        organisationKey: OTHER_ORG,
+        organisationName: OTHER_ORG,
+        accountId: member,
+        status: 'active',
+        home: false,
+      },
+    ];
+    const completing = await build({
+      homes: {
+        home: () => Promise.resolve(undefined),
+        signInHome: () => Promise.resolve(undefined),
+        join: () => Promise.resolve('unavailable'),
+        memberships: () => Promise.resolve(memberships),
+      } as unknown as PasswordRecoveryOptions['homes'],
+    });
+    expect(
+      await completing.recovery.complete({
+        organisation: ORG,
+        token,
+        password: NEW_PASSWORD,
+        correlationId,
+      }),
+    ).toEqual({ kind: 'completed' });
+
+    expect((await stack.sessions.validate(otherTenant, there.id)).valid).toBe(false);
+    await expect(stack.refreshTokens.rotate(otherTenant, thereRefresh.token)).rejects.toThrow();
+  });
+
   it('is single use', async () => {
     const built = await build();
     const known = await freshAccount();

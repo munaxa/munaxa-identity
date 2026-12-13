@@ -148,11 +148,18 @@ const s256 = (verifier: string): string =>
   createHash('sha256').update(verifier, 'ascii').digest().toString('base64url');
 
 /**
- * How long a session held by a phone app lasts (owner test, 6 Dec 2026: the Work app asked for the
- * password again after a short pause). Browser sessions keep the 15 minute idle window; a phone's
- * session, held in the phone's keystore behind the app's optional fingerprint or face lock, may go
- * unused for a working day and lasts at most 30 days from sign-in. Both are the platform's session
- * ceilings (`SESSION_POLICY_CEILING`: idle 8 hours, absolute 30 days), never above them.
+ * How long a session held by a phone app lasts (owner, 13 Dec 2026: "I don't want to enter username
+ * and password again unless the app was removed then installed or I tapped Sign out"). Browser
+ * sessions keep the 15 minute idle window and 12 hour limit. A phone's session has no practical
+ * time limit: ten years, both without use and from sign-in, so nothing on a calendar ever asks for
+ * the password. It still ends at once on Sign out, on "sign out everywhere" or the person's device
+ * list, on a password change or reset, an MFA reset, or the account being disabled (the refresh
+ * re-checks all of these), and when a used refresh token is presented again (reuse detection).
+ *
+ * This is above the platform's ceiling for policy-made sessions (`SESSION_POLICY_CEILING`: idle 8
+ * hours, absolute 30 days) on purpose and only for a session a registered native client holds: its
+ * refresh token lives in the phone's keystore, never in a browser, behind the phone's own screen
+ * lock and the app's optional fingerprint or face lock.
  */
 /** The session-row attribute that names the native client holding the session (S2-10). */
 export const NATIVE_CLIENT_ATTRIBUTE = 'nativeClient';
@@ -160,8 +167,9 @@ export const NATIVE_CLIENT_ATTRIBUTE = 'nativeClient';
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
-export const PHONE_SESSION_IDLE_MS = 8 * 60 * 60 * 1_000;
-export const PHONE_SESSION_ABSOLUTE_MS = 30 * 24 * 60 * 60 * 1_000;
+const PHONE_SESSION_YEARS = 10;
+export const PHONE_SESSION_IDLE_MS = PHONE_SESSION_YEARS * 365 * 24 * 60 * 60 * 1_000;
+export const PHONE_SESSION_ABSOLUTE_MS = PHONE_SESSION_IDLE_MS;
 
 @Injectable()
 export class NativeSignInService {
@@ -592,7 +600,11 @@ export class NativeSignInService {
     const text = (name: string): string | undefined =>
       typeof body[name] === 'string' ? (body[name] as string) : undefined;
     await this.auth
-      .logout({ refreshToken: text('refresh_token'), accessToken: text('access_token') })
+      .logout({
+        refreshToken: text('refresh_token'),
+        accessToken: text('access_token'),
+        organisation: text('organization'),
+      })
       .catch(() => undefined);
   }
 
@@ -681,15 +693,20 @@ export class NativeSignInService {
       await this.auth.logout({ refreshToken: rotated.refresh }).catch(() => undefined);
       return this.refuse(context, client, 'REFRESH_OTHER_CLIENT');
     }
-    // The refresh slid the idle window by the browser's 15 minutes; a phone's is longer.
+    // The refresh slid the idle window by the browser's 15 minutes; a phone's is much longer.
     if (rotated.ok) await this.keepForPhone(rotated.claims.tid, rotated.claims.sid, client);
     return this.answer(rotated, key, context, client);
   }
 
   /**
-   * Gives a session this phone now holds the phone's lifetime: idle 8 hours from now, and no
-   * longer than 30 days from its sign-in. Only a live (unrevoked) session is changed; validation
-   * reads these two deadlines from the row, so nothing else needs to know.
+   * Gives a session this phone now holds the phone's lifetime (`PHONE_SESSION_IDLE_MS`), counted
+   * from now for use and from its sign-in at most. Only a live (unrevoked) session is changed;
+   * validation reads these two deadlines from the row, so nothing else needs to know.
+   *
+   * The session's current refresh token (the one not yet used and not revoked) gets the same
+   * deadline: it would otherwise expire `MUNAXA_REFRESH_TOKEN_TTL` (30 days) after it was issued,
+   * and a phone left unopened that long would be asked for the password. Only that one token is
+   * changed; a used one stays used, so reuse detection is untouched.
    *
    * It also writes which native client holds the session into the session row (`attributes`), so
    * the binding outlives the cache: the cache entry lasts only the browser's 12 hours, and Testing's
@@ -711,14 +728,26 @@ export class NativeSignInService {
       if (row === null) return;
       const now = Date.now();
       const absolute = row.createdAt.getTime() + PHONE_SESSION_ABSOLUTE_MS;
+      const idle = new Date(Math.min(now + PHONE_SESSION_IDLE_MS, absolute));
       const attributes = (isRecord(row.attributes) ? row.attributes : {}) as Prisma.InputJsonObject;
-      await tx.identitySession.updateMany({
+      const kept = await tx.identitySession.updateMany({
         where: { tenantId: tenant, id: sessionId, revokedAt: null },
         data: {
-          idleExpiresAt: new Date(Math.min(now + PHONE_SESSION_IDLE_MS, absolute)),
+          idleExpiresAt: idle,
           absoluteExpiresAt: new Date(absolute),
           attributes: { ...attributes, [NATIVE_CLIENT_ATTRIBUTE]: client.clientId },
         },
+      });
+      if (kept.count === 0) return;
+      await tx.identityRefreshToken.updateMany({
+        where: {
+          tenantId: tenant,
+          sessionId,
+          rotatedAt: null,
+          revokedAt: null,
+          expiresAt: { gt: new Date(now) },
+        },
+        data: { expiresAt: idle },
       });
     });
   }

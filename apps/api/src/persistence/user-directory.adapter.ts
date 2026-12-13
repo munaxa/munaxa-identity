@@ -97,7 +97,12 @@ export class PrismaUserDirectory implements UserDirectoryPort {
         where: { tenantId, id: userId },
         data: {
           status: storedStatus(status),
-          ...(status === 'disabled' ? { disabledAt: new Date() } : {}),
+          // A disable from here (operator-cli, an automatic lockdown) is never one an organisation
+          // may lift: it overwrites the organisation's block marker (`OrganisationSignInBlockService`,
+          // which writes its marker after this), so "let them sign in again" refuses it (review L-4).
+          ...(status === 'disabled'
+            ? { disabledAt: new Date(), updatedBy: 'system:lockdown' }
+            : {}),
         },
       }),
     );
