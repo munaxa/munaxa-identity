@@ -1,11 +1,13 @@
 /**
  * The one frame every Identity page is drawn in: sign-in, second factor and password recovery.
  *
- * **Why it looks like Munaxa Docs.** Docs v2 has the approved sign-in layout: a muted page, one
- * card in the middle with the brand at its head, the controls a reader may need *before* signing
- * in at the top of the page, and a line under the card saying that access is audited. These pages
- * are the front door of every other product (Munaxa Control's operator console, Munaxa Work), so
- * they take the same layout.
+ * **Daylight split (owner, 14 Dec 2026).** A light page in two halves: a brand side, washed in the
+ * product's pale accent, with its lockup, one line about the product and a large faint Munaxa mark
+ * (always on the right, in Arabic too: owner); and a white side with the form and nothing around
+ * it. On a phone the brand side becomes a short band above the form. The controls a reader may need
+ * *before* signing in (the language) sit at the top of the form side, and a line under the form
+ * says that access is audited. These pages are the front door of every product (Munaxa Control's
+ * operator console, Docs, Work, School), so they all take this layout.
  *
  * **Whose colours.** A page a product sent the person to (`product.ts`: School, Work or Docs) is
  * drawn in that product's palette with its lockup, so leaving the app for its sign-in does not
@@ -17,13 +19,14 @@
  *
  * **Why still no script and no external file.** The page is served by the service that owns the
  * credential and must work with no JavaScript and nothing else to load. The styles are inline,
- * there is no web font (the system face), and the mark is a 1.2 KB data URI: the corporate
- * symbol from `assets/group/logos/symbol.png`, cropped to its artwork and reduced to 91x60 px.
+ * there is no web font (the system face), and the marks are data URIs: the corporate symbol from
+ * `assets/group/logos/symbol.png`, cropped to its artwork and reduced to 91x60 px, and the same
+ * artwork as a mask (`shield.ts`) for the faint mark, coloured by the palette.
  * The corporate identity has no lockup, so the wordmark is set as text beside it, which is what
  * the platform's own brand module tells corporate surfaces to do.
  *
- * **No theme toggle.** Docs has one because it has a script; here the colour scheme follows the
- * device (`prefers-color-scheme`), which needs none.
+ * **No theme toggle.** The colour scheme follows the device (`prefers-color-scheme`), which needs
+ * no script.
  */
 
 import { createHash } from 'node:crypto';
@@ -32,6 +35,7 @@ import { LOCKUPS } from './lockups.js';
 import { PRODUCT_NAMES, type Product } from './product.js';
 import { PRODUCT_LOOK_DARK, PRODUCT_LOOK_LIGHT } from './product-look.generated.js';
 import { SHIELD_MARK_MASK } from './shield.js';
+import { WATERMARK_MASK } from './watermark.js';
 
 export type Language = 'en' | 'ar';
 
@@ -48,9 +52,29 @@ const SYMBOL =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAFsAAAA8CAMAAAA+GTZJAAAAYFBMVEVFUHWXmqYjI3xpcYxMV3ldZoRxd5Hd19MJb28AAP9QWnsbNj86R257gZeKj6MA//9bY4RXX3t9gpi5ucIjMl8+SnF/f/8qOWYAAAA3RG9VVVX///1VVap/f39IVHdNWHqiKmfQAAAAIHRSTlPwIgNdmpUsDwIBdgTXUUYB2BcxHf+vAv4A/AMDAwLMr4Qed5QAAAPmSURBVHjanZjrdqwoEIU3qK2edHeSk5kRRPH933K42a1Sha74K1nVbD+LugEU88xKiWqxGkvVhv+OVlM1FrCNNxtSAoz0qNoGevCPRmUO4rNTttqbtXZmRhyc9N+4Nqp/iZ34rISzvs1LS4qDccjtvTSKy/dqqcR92D56MdNV7VkK7BejcZ+Snn5s7bB/dKOmi9qTqvV+MXB7rZaqOVidXWTbTWs7d2aLh2UF/1Q3ZGYHLi9pS1Vn0gNM2i+pqvzNgzWXfOK8TSzWIjlFmmUgzFUOjiveDtx1dIpRLWH14Be0R8rbPknW7bpR0h58OtWe1EIuHtYw/Ka1beYU5Ng3TWvHOPtUh9h/pUAGnmsb0NJrnEljaXsGjiz+KgbbgYeyIdUf5t3iAH7U7oxltWOcGXqvfVV51wVK+6OAPQz3tu9DajHit734XruXbUE6gc/Mbm7qAqXtfFnUdh7vmZqQPD5y2jzREfySx3FapPYeD5k9FsBnWpvlycGZ/NL1NgyxS0lf9DV0EXyO4PocHLsi9eVngmdVncX4f+zGbMG32nPz9Ux/i4VTt8njDf0D/LzBsfX2w+/nJCa/msuhs1DZNLetv12xuE1i9t1pZhPUxVn0+MKkgPApkMfgd6opcymNdOj4PPifFzh2M55qxVO0KmTAh7Lcdo0FcBcqvTlqT8o8FgBuzhFpbPsd+KsrYxOB6/SI2EJYsqUMjjaB4yVdYW267vEz2MSSXQTH6pD9D5199GT6d+BxTEraxyaoren9C1HoXuMZOJguGewdU+90cwk8aBvZIv9u6RZ/ay5BpsK4kcChmOrg3l2od4v7psKY5AbTPmqTO46nEgWyUEtZMwI4greJeHDf1fnV/9KL40GBjSS0UXsiy1LUntSDHjxRBg8eRxh3+J7dkVXFJfBaVWq2zBt4bNDbEZPqiV96vIORdAYsKXE7phymtstGkgMHMzfoR2p8E9skhE+QEjjovNbLq8Kz4LF7dVyMW+dv8ps250UOXMfM5qvlA/QnbY+Ls6JHinTCkRx4DRq77bYHoAeY5iZVAdwC+vTMNdIedw7/UAWPA3fykDvvT26kx91+f0Qz6dd/gAvzPweetLnxV+N+Ov6z4OskwoAvsCdDdAoV4vv035WB9LiukBeT+ojNgL9P8CS4FvjBOTZ5YN0Gk1SUGdlJtKauh3Lw3dmG+C5rOoxmnz1WdJ/kxVudF+jthhwm07twNbZXoj67eEqBtl29iP213bgXtze//+4njjzdMuqGkw4zzCuHdXO8jfQn6rXsOJnWOxZhpBf++tOddYRipcMcU/lB1/3ux991HG8C3uYk8z/xKNfsHzHiDgAAAABJRU5ErkJggg==';
 
 const FRAME_COPY = {
-  en: { dir: 'ltr', audited: 'Access is logged to the audit trail.', brand: 'Munaxa' },
+  en: {
+    dir: 'ltr',
+    audited: 'Access is logged to the audit trail.',
+    brand: 'Munaxa',
+    tagline: {
+      work: 'Your people, pay and time in one place.',
+      school: 'Your school day, from the first bell to the last.',
+      docs: 'Your documents, approved and in order.',
+      group: 'One account for every Munaxa app.',
+    },
+  },
   // "Munaxa" is never translated or transliterated (owner rule, 1 Dec 2026).
-  ar: { dir: 'rtl', audited: 'يُسجَّل كل دخول في سجل التدقيق.', brand: 'Munaxa' },
+  ar: {
+    dir: 'rtl',
+    audited: 'يُسجَّل كل دخول في سجل التدقيق.',
+    brand: 'Munaxa',
+    tagline: {
+      work: 'موظفوك ورواتبهم وأوقاتهم في مكان واحد.',
+      school: 'يومك المدرسي، من الجرس الأول حتى الأخير.',
+      docs: 'مستنداتك، معتمدة ومنظّمة.',
+      group: 'حساب واحد لكل تطبيقات Munaxa.',
+    },
+  },
 } as const;
 
 /**
@@ -89,19 +113,25 @@ const STYLES = `
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; }
-  body { min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column;
-         background: var(--background); color: var(--foreground);
+  body { min-height: 100vh; min-height: 100dvh; display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+         background: var(--card); color: var(--foreground);
          font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, Tahoma, "Noto Sans Arabic", sans-serif;
          -webkit-font-smoothing: antialiased; }
-  .top { display: flex; justify-content: flex-end; gap: .375rem; padding: 1rem 1.25rem; min-height: 4rem; }
-  .chip { display: inline-flex; align-items: center; height: 2rem; padding: 0 .75rem; border-radius: .375rem;
+  .side { position: relative; overflow: hidden; display: flex; flex-direction: column; padding: 3rem 4rem 5rem;
+          background: linear-gradient(160deg, var(--accent) 0%, var(--card) 72%); }
+  .side .mark { position: absolute; right: -8rem; top: 7rem; width: 36rem; height: 24rem; opacity: .07;
+                background: var(--primary); -webkit-mask: url(${WATERMARK_MASK}) center / contain no-repeat;
+                mask: url(${WATERMARK_MASK}) center / contain no-repeat; }
+  .side p { position: relative; margin: auto 0 0; max-width: 32rem; font-size: 2.75rem; line-height: 1.12;
+            letter-spacing: -.02em; font-weight: 700; color: var(--accent-foreground); }
+  .pane { display: flex; flex-direction: column; min-width: 0; }
+  .top { display: flex; justify-content: flex-end; gap: .375rem; padding: 2rem 4rem 0; min-height: 4rem; }
+  .chip { display: inline-flex; align-items: center; height: 2.125rem; padding: 0 .875rem; border-radius: 999px;
           border: 1px solid var(--border); background: var(--card); color: var(--foreground);
           font-size: .875rem; font-weight: 500; text-decoration: none; }
   .chip:hover { background: var(--accent); color: var(--accent-foreground); }
-  main { flex: 1; display: flex; align-items: center; justify-content: center; padding: 1.5rem; }
-  .card { width: 100%; max-width: 380px; display: flex; flex-direction: column; gap: 1.5rem; padding: 2rem;
-          background: var(--card); border: 1px solid var(--border); border-radius: 14px;
-          box-shadow: 0 24px 50px -30px rgb(var(--shadow-tint) / .25), 0 0 0 1px var(--border) inset; }
+  main { flex: 1; display: flex; align-items: center; justify-content: center; padding: 1.5rem 4rem; }
+  .card { width: 100%; max-width: 400px; display: flex; flex-direction: column; gap: 1.5rem; }
   .brand { display: flex; align-items: center; gap: .625rem; height: 30px; }
   .brand img { box-sizing: content-box; height: 26px; width: auto; display: block; padding: var(--symbol-pad); border-radius: 6px;
                background: var(--symbol-ground); }
@@ -109,27 +139,27 @@ const STYLES = `
   .brand b { color: var(--primary); }
   .lockup { display: flex; align-items: center; height: 32px; }
   .lockup img { height: 32px; width: auto; display: block; }
+  .side .lockup { height: 40px; } .side .lockup img { height: 40px; }
   .lockup .on-dark { display: none; }
   @media (prefers-color-scheme: dark) { .lockup .on-light { display: none; } .lockup .on-dark { display: block; } }
-  header { display: flex; flex-direction: column; gap: .25rem; }
-  h1 { font-size: 1.5rem; line-height: 2rem; font-weight: 600; margin: 0; }
+  header { display: flex; flex-direction: column; gap: .5rem; }
+  h1 { font-size: 2rem; line-height: 2.5rem; font-weight: 700; letter-spacing: -.02em; margin: 0; }
   p { margin: 0; }
-  .lead { color: var(--muted-foreground); font-size: .875rem; }
+  .lead { color: var(--muted-foreground); font-size: .9375rem; }
   .hint { color: var(--muted-foreground); font-size: .8125rem; margin: 0; }
-  form { display: flex; flex-direction: column; gap: 1.5rem; margin: 0; }
+  form { display: flex; flex-direction: column; gap: 1.125rem; margin: 0; }
   .field { display: flex; flex-direction: column; gap: .375rem; }
-  label { font: 500 .75rem/1rem ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-          text-transform: uppercase; letter-spacing: .025em; color: var(--muted-foreground); }
-  [dir="rtl"] label { font-family: inherit; letter-spacing: 0; font-size: .8125rem; }
+  label { font-size: .875rem; font-weight: 500; line-height: 1.25rem; color: var(--foreground); }
   label .req { color: var(--destructive); margin-inline-start: .125rem; }
-  input { width: 100%; height: 2.25rem; padding: 0 .75rem; font: inherit; font-size: .875rem;
-          color: var(--foreground); background: transparent; border: 1px solid var(--input); border-radius: .375rem;
+  input { width: 100%; height: 3rem; padding: 0 .875rem; font: inherit; font-size: .9375rem;
+          color: var(--foreground); background: transparent; border: 1px solid var(--input); border-radius: .625rem;
           box-shadow: 0 1px 2px 0 rgb(16 24 40 / .05); }
+  input:focus { outline: none; border-color: var(--ring); box-shadow: 0 0 0 4px rgb(var(--shadow-tint) / .14); }
   input:focus-visible, .button:focus-visible, button:focus-visible, a:focus-visible {
           outline: 2px solid var(--ring); outline-offset: 2px; }
-  button, .button { display: inline-flex; align-items: center; justify-content: center; width: 100%; height: 2.25rem;
-          padding: 0 1rem; font: inherit; font-size: .875rem; font-weight: 500; cursor: pointer; text-decoration: none;
-          border: 0; border-radius: .375rem; background: var(--primary); color: var(--primary-foreground); }
+  button, .button { display: inline-flex; align-items: center; justify-content: center; width: 100%; height: 3rem;
+          padding: 0 1rem; font: inherit; font-size: .9375rem; font-weight: 600; cursor: pointer; text-decoration: none;
+          border: 0; border-radius: .625rem; background: var(--primary); color: var(--primary-foreground); }
   button:hover, .button:hover { background: var(--primary-hover); }
   .button.secondary { background: transparent; color: var(--foreground); border: 1px solid var(--input); }
   .button.secondary:hover { background: var(--background); }
@@ -138,38 +168,49 @@ const STYLES = `
   .alert { padding: 1rem; font-size: .875rem; border-radius: .5rem; border: 1px solid; }
   .alert.danger { border-color: rgb(239 68 68 / .3); background: rgb(239 68 68 / .1); }
   .alert.info { border-color: rgb(14 165 233 / .3); background: rgb(14 165 233 / .1); }
-  .link { font-size: .875rem; color: var(--link); text-underline-offset: 3px; }
+  .link { font-size: .875rem; font-weight: 500; color: var(--link); text-decoration: none; text-align: center; }
+  .link:hover { text-decoration: underline; text-underline-offset: 3px; }
   .links { display: flex; flex-direction: column; gap: .5rem; }
   .secret code, .codes code { font-size: 1.05rem; letter-spacing: .05em; word-break: break-all; direction: ltr; }
   .secret { padding: .75rem; border-radius: .5rem; background: var(--background); }
   .codes { columns: 2; margin: 0; padding-inline-start: 1.25rem; }
   .qr { display: block; margin: .5rem auto; max-width: 100%; height: auto; border: 1px solid var(--input); border-radius: .5rem; }
   .actions { display: flex; flex-direction: column; gap: .5rem; }
-  .audited { margin: 0 0 1.25rem; text-align: center; font-size: .75rem; color: var(--muted-foreground); }
-  .shield { position: relative; width: 64px; height: 72px; margin: 0 auto .75rem; }
-  .shield svg { display: block; }
-  .shield path { fill: var(--primary); }
-  .shield path.halo { fill: var(--primary); opacity: .18; }
-  .shield i { position: absolute; left: 50%; top: 47%; width: 30px; height: 20px; transform: translate(-50%, -50%);
-              background: var(--primary-foreground);
+  .audited { margin: 0 0 1.5rem; text-align: center; font-size: .75rem; color: var(--muted-foreground); }
+  .shield { position: relative; width: 56px; height: 56px; margin: 0 0 .75rem; border-radius: 16px;
+            background: var(--accent); }
+  .shield svg { display: none; }
+  .shield i { position: absolute; left: 50%; top: 50%; width: 30px; height: 20px; transform: translate(-50%, -50%);
+              background: var(--primary);
               -webkit-mask: url(${SHIELD_MARK_MASK}) center / contain no-repeat;
               mask: url(${SHIELD_MARK_MASK}) center / contain no-repeat; }
-  header.centred { align-items: center; text-align: center; }
+  header.centred { align-items: flex-start; text-align: start; }
   .otp-field { container-type: inline-size; }
-  .otp { --gap: .5rem; --cell: min(3rem, calc((100cqw - 5 * var(--gap)) / 6)); position: relative; direction: ltr;
-         width: calc(6 * var(--cell) + 5 * var(--gap)); height: 3.25rem; margin-inline: auto; overflow: clip; }
+  .otp { --gap: .625rem; --cell: min(3.25rem, calc((100cqw - 5 * var(--gap)) / 6)); position: relative; direction: ltr;
+         width: calc(6 * var(--cell) + 5 * var(--gap)); height: 3.75rem; overflow: clip; }
   .otp .cells { position: absolute; inset: 0; display: flex; gap: var(--gap); pointer-events: none; }
-  .otp .cells span { flex: 0 0 var(--cell); border: 1px solid var(--input); border-radius: .5rem;
+  .otp .cells span { flex: 0 0 var(--cell); border: 1px solid var(--input); border-radius: .75rem;
                      background: var(--card); box-shadow: 0 1px 2px 0 rgb(16 24 40 / .05); }
-  .otp:focus-within .cells span { border-color: var(--ring); box-shadow: 0 0 0 1px var(--ring); }
+  .otp:focus-within .cells span { border-color: var(--ring); box-shadow: 0 0 0 3px rgb(var(--shadow-tint) / .14); }
   .otp input { position: absolute; top: 0; left: 0; width: calc(100% + var(--cell) + var(--gap)); height: 100%;
                padding: 0 0 0 calc((var(--cell) - 1ch) / 2); border: 0; border-radius: 0; background: transparent;
                box-shadow: none; outline: none; color: var(--foreground);
                font: 600 1.375rem/1 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
                letter-spacing: calc(var(--cell) + var(--gap) - 1ch); }
-  details.alt summary { cursor: pointer; font-size: .875rem; color: var(--link); text-align: center; }
+  details.alt summary { cursor: pointer; font-size: .875rem; font-weight: 500; color: var(--link); }
   details.alt[open] summary { margin-bottom: .75rem; }
-  @media (max-width: 420px) { main { padding: 1rem; } .card { padding: 1.5rem; } }
+  .side .lockup, .side .brand { position: relative; }
+  @media (max-width: 960px) {
+    body { display: flex; flex-direction: column; }
+    .side { padding: 1.5rem 1.5rem 1.75rem; }
+    .side .lockup { height: 32px; } .side .lockup img { height: 32px; }
+    .side .mark { width: 15rem; height: 10rem; top: .5rem; right: -4rem; }
+    .side p { margin-top: .875rem; font-size: 1rem; line-height: 1.5rem; font-weight: 500; max-width: 17rem; }
+    .pane { flex: 1; }
+    .top { position: absolute; top: 0; inset-inline-end: 0; padding: 1.25rem 1.25rem 0; min-height: 0; }
+    main { align-items: flex-start; padding: 1.75rem 1.5rem 1.5rem; }
+  }
+  @media (max-width: 960px) and (min-width: 600px) { main { padding-top: 3rem; } }
 `;
 
 /**
@@ -255,14 +296,20 @@ export const frame = (options: FrameOptions): string => {
 <style>${STYLES}</style>
 </head>
 <body>
+<aside class="side">
+  ${brandMark(options.product, copy.brand)}
+  <span class="mark" aria-hidden="true"></span>
+  <p>${escapeHtml(copy.tagline[options.product ?? 'group'])}</p>
+</aside>
+<div class="pane">
 <div class="top">${switchLink}</div>
 <main>
   <div class="card">
-    ${brandMark(options.product, copy.brand)}
 ${options.body}
   </div>
 </main>
 <p class="audited">${escapeHtml(copy.audited)}</p>
+</div>
 </body>
 </html>`;
 };
