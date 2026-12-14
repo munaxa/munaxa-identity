@@ -20,6 +20,7 @@ import { NativeExchangeService, TOKEN_EXCHANGE_GRANT } from './native-exchange.s
 import { OidcAccountsService } from './oidc-accounts.service.js';
 import { OidcOrganisationsService } from './oidc-organisations.service.js';
 import { OidcSetupCodeService } from './oidc-setup-code.service.js';
+import { OidcSignInRuleService } from './oidc-sign-in-rule.service.js';
 import {
   OidcProviderService,
   type AuthorizeQuery,
@@ -36,6 +37,7 @@ import {
  *                                                            a native app's sign-in for one (ADR-0013)
  *     POST /api/auth/oidc/accounts                           client: invite a member of its organisation
  *     POST /api/auth/oidc/accounts/setup-code                client: setup code for its no-email login
+ *     POST /api/auth/oidc/sign-in-rule                       client: read or set the passkey rule (ADR-0018)
  *     POST /api/auth/oidc/organisations                      client: a new customer's own organisation
  *
  * All five answer 404 unless `IDENTITY_OIDC_PROVIDER=enabled`; `accounts` also needs
@@ -47,6 +49,7 @@ export class OidcProviderController {
     private readonly oidc: OidcProviderService,
     private readonly accounts: OidcAccountsService,
     private readonly setupCodes: OidcSetupCodeService,
+    private readonly signInRule: OidcSignInRuleService,
     private readonly organisations: OidcOrganisationsService,
     private readonly exchange: NativeExchangeService,
   ) {}
@@ -217,6 +220,25 @@ export class OidcProviderController {
     }
     if (outcome.status === 401) response.setHeader('www-authenticate', 'Basic realm="identity"');
     if (outcome.status === 429) response.setHeader('retry-after', '3600');
+    response.status(outcome.status).json({ error: outcome.error });
+  }
+
+  /** The organisation's passkey rule, read or set by a product's own administrator (ADR-0018). */
+  @Post('sign-in-rule')
+  public async signInRuleOf(
+    @Body() body: Record<string, unknown>,
+    @Headers('authorization') authorization: string | undefined,
+    @Req() request: Request,
+    @Res() response: Response,
+  ): Promise<void> {
+    if (!this.signInRule.enabled) throw new NotFoundException();
+    const outcome = await this.signInRule.answer(body ?? {}, authorization, contextOf(request));
+    response.setHeader('cache-control', 'no-store');
+    if (outcome.ok) {
+      response.status(200).json(outcome.body);
+      return;
+    }
+    if (outcome.status === 401) response.setHeader('www-authenticate', 'Basic realm="identity"');
     response.status(outcome.status).json({ error: outcome.error });
   }
 

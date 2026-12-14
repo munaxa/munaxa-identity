@@ -75,6 +75,17 @@ kept by default and a company able to switch passwords off once people have a pa
   with a passkey still works on those hosts.
 - Open, the owner's call: whether an emailed password reset should also remove passkeys.
 
+## School's setting (14 Dec 2026)
+
+School's administrators sign in to School and their roles live in School, so School cannot use the
+organisation API (which takes a Work administrator's own token). School reads and sets the rule the
+way it already invites staff and issues setup codes: `POST /api/auth/oidc/sign-in-rule` with its
+client secret, for the organisation it serves only, by a client in `IDENTITY_OIDC_INVITE_CLIENTS`,
+with School's own user id in the audit event. School lets only its school administrators change it.
+Identity cannot ask that administrator to confirm it is them; that is accepted because the rule only
+ever refuses the password of somebody who already has a passkey, so no setting locks anybody out.
+The rule is the organisation's: a company with Work and School sees the same setting in both.
+
 ## Not changed
 
 - A password session already signed in stays signed in when a rule is switched on (phones stay

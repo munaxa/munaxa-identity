@@ -242,6 +242,8 @@ beforeAll(async () => {
     IDENTITY_OIDC_CLIENT_SECRETS: `${SCHOOL}=${SCHOOL_SECRET}`,
     IDENTITY_OIDC_ACCOUNT_INVITES: 'enabled',
     IDENTITY_OIDC_INVITE_CLIENTS: SCHOOL,
+    // School's passkey rule (ADR-0018, POST /api/auth/oidc/sign-in-rule).
+    IDENTITY_PASSKEYS: 'enabled',
     EDGE_PASSWORD_RESET_PER_IP_LIMIT: '10000',
     PASSWORD_RESET_REQUESTS_PER_IP: '10000',
   };
@@ -992,6 +994,58 @@ describe('Munaxa School staff with no email address (ADR-0015)', () => {
     expect(await school('accounts/setup-code', { sub: staff.id })).toMatchObject({
       status: 404,
     });
+  });
+});
+
+describe("Munaxa School sets the organisation's passkey rule (ADR-0018)", () => {
+  it('reads the rule and the counts, then sets it, for its own organisation only', async () => {
+    const read = await school('sign-in-rule', {});
+    expect(read).toMatchObject({
+      status: 200,
+      body: { passkeys_available: true, password_rule: 'everyone' },
+    });
+    expect(read.body.stats).toMatchObject({ people: expect.any(Number), people_with_passkey: 0 });
+
+    const set = await school('sign-in-rule', {
+      password_rule: 'passkey-holders',
+      requested_by: 'school-admin-1',
+    });
+    expect(set).toMatchObject({ status: 200, body: { password_rule: 'passkey-holders' } });
+    expect(await school('sign-in-rule', {})).toMatchObject({
+      body: { password_rule: 'passkey-holders' },
+    });
+    const audited = await asOwner(
+      org.id,
+      `select 1 from identity_audit_event
+        where event_name = 'security.policy.changed' and event::text like '%sign-in.password-rule%'
+          and event::text like $1 and event::text like '%school-admin-1%'`,
+      [`%oidc-client:${SCHOOL}%`],
+    );
+    expect(audited.length).toBeGreaterThan(0);
+    expect((await school('sign-in-rule', { password_rule: 'everyone' })).body.password_rule).toBe(
+      'everyone',
+    );
+  });
+
+  it('refuses another organisation, a made-up rule and a wrong secret', async () => {
+    expect(await school('sign-in-rule', { organisation: other.key })).toMatchObject({
+      status: 403,
+      body: { error: 'organisation_not_served' },
+    });
+    expect(await school('sign-in-rule', { password_rule: 'nobody' })).toMatchObject({
+      status: 400,
+      body: { error: 'invalid_request' },
+    });
+    const wrong = await fetch(`${base}/api/auth/oidc/sign-in-rule`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Basic ${Buffer.from(`${SCHOOL}:wrong-secret`).toString('base64')}`,
+      },
+      body: JSON.stringify({ password_rule: 'passkey-holders' }),
+    });
+    expect(wrong.status).toBe(401);
+    expect((await school('sign-in-rule', {})).body.password_rule).toBe('everyone');
   });
 });
 
