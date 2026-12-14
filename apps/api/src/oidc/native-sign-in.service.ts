@@ -1,4 +1,4 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 
 import { parseNativeClients, type IdentityEnvironment, type NativeClient } from '@identity/config';
@@ -16,6 +16,7 @@ import type { Logger } from 'pino';
 
 import { AuthService, type LoginResult } from '../auth/auth.service.js';
 import { MfaFlowService } from '../mfa/mfa-flow.service.js';
+import { PasskeyService } from '../passkeys/passkey.service.js';
 import { resolvePrincipal } from '../auth/principal.js';
 import { safeReturnTo } from '../auth/auth.controller.js';
 import { PrismaService } from '../persistence/prisma.service.js';
@@ -114,7 +115,7 @@ const LOGIN_HINT = /^[^\s@<>"]{1,200}@[^\s@<>"]{1,200}$/;
 
 /** The in-app form's answer: an HTTP status and a JSON body. */
 export interface NativeFormOutcome {
-  readonly status: 200 | 400 | 401 | 403 | 429 | 503;
+  readonly status: 200 | 400 | 401 | 403 | 404 | 409 | 429 | 503;
   readonly body: Readonly<Record<string, unknown>>;
   readonly retryAfterSeconds?: number;
 }
@@ -183,6 +184,7 @@ export class NativeSignInService {
     private readonly auth: AuthService,
     private readonly mfa: MfaFlowService,
     private readonly sso: SsoService,
+    @Optional() private readonly passkeys?: PasskeyService,
   ) {
     // Startup has already refused a configuration with problems (`nativeClientIssues`).
     this.clients = parseNativeClients(
@@ -467,6 +469,77 @@ export class NativeSignInService {
     return this.signedIn(outcome.value, client, context);
   }
 
+  // -----------------------------------------------------------------------------------------------
+  // Passkeys in the app (ADR-0018): Android's Credential Manager, or the iPhone's own sheet
+  // -----------------------------------------------------------------------------------------------
+
+  /** A challenge for the app's passkey request, and the handle to finish it with. */
+  public async passkeyOptions(
+    body: Readonly<Record<string, unknown>>,
+    context: OidcRequestContext,
+  ): Promise<NativeFormOutcome> {
+    const passkeys = this.passkeys;
+    if (passkeys === undefined || !passkeys.enabled) {
+      return { status: 404, body: { error: 'not_found' } };
+    }
+    const client = this.formClient(body, context);
+    if (client === undefined) return { status: 401, body: { error: 'invalid_client' } };
+    const started = await passkeys.signInOptions(client.clientId);
+    if (!started.ok) return { status: 503, body: { error: 'temporarily_unavailable' } };
+    return {
+      status: 200,
+      body: {
+        handle: started.value.handle,
+        options: started.value.options,
+        expires_in: started.value.expiresInSeconds,
+      },
+    };
+  }
+
+  /**
+   * The signed answer from the phone. What follows is what follows a password: tokens, or the
+   * person's organisations to pick from. A passkey is two-step on its own, so never a code.
+   */
+  public async passkey(
+    body: Readonly<Record<string, unknown>>,
+    context: OidcRequestContext,
+  ): Promise<NativeFormOutcome> {
+    const passkeys = this.passkeys;
+    if (passkeys === undefined || !passkeys.enabled) {
+      return { status: 404, body: { error: 'not_found' } };
+    }
+    const client = this.formClient(body, context);
+    if (client === undefined) return { status: 401, body: { error: 'invalid_client' } };
+    const organisation = body.organization;
+    if (
+      typeof body.handle !== 'string' ||
+      (organisation !== undefined &&
+        (typeof organisation !== 'string' || !ORGANISATION.test(organisation.trim().toLowerCase())))
+    ) {
+      return { status: 400, body: { error: 'invalid_request' } };
+    }
+    const outcome = await passkeys.signIn({
+      handle: body.handle,
+      client: client.clientId,
+      response: body.credential,
+      organisation: typeof organisation === 'string' ? organisation.trim() : undefined,
+      context,
+    });
+    if (!outcome.ok) {
+      switch (outcome.refusal) {
+        case 'invalid-request':
+          return { status: 400, body: { error: 'invalid_request' } };
+        case 'expired':
+          return { status: 400, body: { error: 'expired' } };
+        case 'unavailable':
+          return { status: 503, body: { error: 'temporarily_unavailable' } };
+        default:
+          return { status: 400, body: { error: 'invalid_passkey' } };
+      }
+    }
+    return this.next(outcome.value, client, context);
+  }
+
   /** What the sign-in answered, as the app reads it. Nothing tells a wrong address from a wrong password. */
   private async next(
     result: LoginResult,
@@ -507,6 +580,9 @@ export class NativeSignInService {
       }
       case 'password-change-required':
         return { status: 400, body: { error: 'password_change_required' } };
+      case 'passkey-required':
+        // The password was right, but this organisation asks this person for their passkey.
+        return { status: 400, body: { error: 'passkey_required' } };
       case 'rate-limited':
         return {
           status: 429,

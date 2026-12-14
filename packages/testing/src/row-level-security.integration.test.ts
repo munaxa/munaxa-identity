@@ -223,6 +223,10 @@ describe('what Identity deliberately does not copy from Munaxa Work', () => {
       'identity_credential_home',
       'identity_identifier_elsewhere',
       'identity_join_organisation',
+      // ADR-0018: a passkey sign-in starts with nothing but the passkey's id. One lookup answers
+      // whose it is (only for a live organisation), and a trigger keeps its directory in step.
+      'identity_passkey_directory_sync',
+      'identity_passkey_owner',
       'identity_person_duplicates',
       'identity_person_memberships',
       'identity_person_merge',
@@ -243,6 +247,10 @@ describe('what Identity deliberately does not copy from Munaxa Work', () => {
     }
     // And the runtime role cannot read the person table, even by setting the policy's switch.
     await expect(app.client.query('select * from identity_person')).rejects.toThrow(
+      /permission denied/i,
+    );
+    // Nor the passkey directory: only `identity_passkey_owner` reads it, one id at a time.
+    await expect(app.client.query('select * from identity_passkey_directory')).rejects.toThrow(
       /permission denied/i,
     );
     // The customer writer belongs to the operator, not to the runtime role (review 02, S2-11).

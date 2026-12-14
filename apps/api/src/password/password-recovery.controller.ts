@@ -388,6 +388,18 @@ export class PasswordRecoveryController {
         }
         response.status(422).json({ code: outcome.code, violations: outcome.violations });
         return;
+      case 'passkey-required':
+        // Owner rule 3 (ADR-0018): an organisation that turned passwords off for this person does
+        // not let an email bring one back. Their HR's setup code adds a passkey instead.
+        if (form) {
+          withPageCsp(response)
+            .status(403)
+            .type('html')
+            .send(resetPage({ language, organisation, token, product, error: 'passkey' }));
+          return;
+        }
+        response.status(403).json({ code: 'AUTH_PASSKEY_REQUIRED' });
+        return;
       case 'disabled':
         notFound(response);
         return;

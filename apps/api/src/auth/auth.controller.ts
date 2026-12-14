@@ -1,4 +1,16 @@
-import { Body, Controller, Get, HttpCode, Inject, Post, Query, Req, Res } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  Inject,
+  NotFoundException,
+  Optional,
+  Post,
+  Query,
+  Req,
+  Res,
+} from '@nestjs/common';
 import type { Logger } from 'pino';
 import { toCorrelationId } from '@munaxa/types';
 import type { Request, Response } from 'express';
@@ -17,9 +29,15 @@ import {
   ORGANISATION_HINT_COOKIE,
   ORGANISATION_KEY_SHAPE,
   clearOrganisationChoiceCookie,
+  clearPasskeyCookie,
   issueOrganisationChoiceCookie,
+  issuePasskeyCookie,
+  PASSKEY_COOKIE,
+  PASSKEY_LATER_COOKIE,
   rememberOrganisation,
 } from './cookies.js';
+import { PasskeyService } from '../passkeys/passkey.service.js';
+import { PASSKEY_OFFER_PATH, withPasskeyPageCsp } from '../ui/passkeys.page.js';
 import { chooseOrganisationPage, switchOrganisationPage } from '../ui/organisation.page.js';
 import type { LoginResult } from './auth.service.js';
 import { withPageCsp } from '../ui/layout.js';
@@ -41,6 +59,7 @@ export class AuthController {
   public constructor(
     private readonly auth: AuthService,
     @Inject(LOGGER) private readonly logger: Logger,
+    @Optional() private readonly passkeys?: PasskeyService,
   ) {}
 
   /**
@@ -105,11 +124,13 @@ export class AuthController {
         : remembered !== undefined && ORGANISATION_KEY_SHAPE.test(remembered)
           ? remembered
           : undefined;
-    withPageCsp(response)
+    const passkeys = this.passkeys?.enabled === true;
+    (passkeys ? withPasskeyPageCsp(response) : withPageCsp(response))
       .status(200)
       .type('html')
       .send(
         signInPage({
+          passkeys,
           language: language === 'ar' ? 'ar' : 'en',
           returnTo: safeReturnTo(returnTo),
           error: knownError(error),
@@ -141,6 +162,87 @@ export class AuthController {
       ...(userAgent(request) === undefined ? {} : { userAgent: userAgent(request) }),
     });
 
+    await this.answerLogin(result, body, request, response, 'password');
+  }
+
+  /**
+   * Sign in with a passkey (ADR-0018). The sign-in page's script posts the browser's signed answer
+   * as a form field, with the same `returnTo`, language, product and fixed organisation as the
+   * password form, so what follows (a product, the organisation list, the error page) is the same.
+   * A JSON caller gets the JSON answers `POST /api/auth/login` gives.
+   */
+  @Post('passkey')
+  @HttpCode(200)
+  public async passkey(
+    @Body() body: Record<string, unknown>,
+    @Req() request: Request,
+    @Res() response: Response,
+  ): Promise<void> {
+    const passkeys = this.passkeys;
+    if (passkeys === undefined || !passkeys.enabled) throw new NotFoundException();
+    const handle = cookie(request, PASSKEY_COOKIE) ?? '';
+    clearPasskeyCookie(response);
+    const organisation = fixedOrganisation({ ...body, organisation_fixed: '1' });
+    const outcome = await passkeys.signIn({
+      handle,
+      client: WEB_CLIENT,
+      response: body.credential,
+      organisation,
+      context: {
+        correlationId: correlation(request),
+        ipAddress: request.ip,
+        userAgent: userAgent(request),
+      },
+    });
+    if (!outcome.ok) {
+      response.setHeader('cache-control', 'no-store');
+      const form = wantsHtml(request, body);
+      if (form !== undefined) {
+        const language = typeof body.lang === 'string' && body.lang === 'ar' ? 'ar' : 'en';
+        const product = signInProductOf(body.product);
+        response.redirect(
+          303,
+          `/api/auth/login?lang=${language}&error=passkey-invalid${
+            organisation === undefined ? '' : `&organisation=${encodeURIComponent(organisation)}`
+          }&returnTo=${encodeURIComponent(form)}${product === undefined ? '' : `&product=${product}`}`,
+        );
+        return;
+      }
+      response
+        .status(outcome.refusal === 'invalid-request' ? 400 : 401)
+        .json({ code: 'AUTH_PASSKEY_REFUSED' });
+      return;
+    }
+    await this.answerLogin(outcome.value, body, request, response, 'passkey');
+  }
+
+  /** "Sign in with a passkey" starts here: a challenge, its handle in a short cookie. */
+  @Post('passkey/options')
+  @HttpCode(200)
+  public async passkeyOptions(@Res() response: Response): Promise<void> {
+    const passkeys = this.passkeys;
+    if (passkeys === undefined || !passkeys.enabled) throw new NotFoundException();
+    const started = await passkeys.signInOptions(WEB_CLIENT);
+    response.setHeader('cache-control', 'no-store');
+    if (!started.ok) {
+      response.status(503).json({ code: 'AUTH_UNAVAILABLE' });
+      return;
+    }
+    issuePasskeyCookie(response, started.value.handle, started.value.expiresInSeconds);
+    response.json({
+      options: started.value.options,
+      expiresInSeconds: started.value.expiresInSeconds,
+    });
+  }
+
+  /** What a sign-in answered, as a browser form or a JSON caller reads it. */
+  private async answerLogin(
+    result: LoginResult,
+    body: Record<string, unknown>,
+    request: Request,
+    response: Response,
+    method: 'password' | 'passkey',
+  ): Promise<void> {
     const form = wantsHtml(request, body);
 
     if (!result.ok && result.failure.kind === 'choose-organisation') {
@@ -228,6 +330,25 @@ export class AuthController {
     rememberOrganisation(response, optional(body.organisation));
 
     if (form !== undefined) {
+      // Asked once on this browser after a password sign-in: add a passkey? (owner rule 4).
+      if (
+        method === 'password' &&
+        this.passkeys !== undefined &&
+        // Passkeys are added only on Identity's own host (security review L-4).
+        this.passkeys.onOwnHost(request.headers.host) &&
+        cookie(request, PASSKEY_LATER_COOKIE) === undefined &&
+        (await this.passkeys.shouldOffer(result.claims.tid, result.claims.sub))
+      ) {
+        const language = typeof body.lang === 'string' && body.lang === 'ar' ? 'ar' : 'en';
+        const product = signInProductOf(body.product);
+        response.redirect(
+          303,
+          `${PASSKEY_OFFER_PATH}?lang=${language}&returnTo=${encodeURIComponent(form)}${
+            product === undefined ? '' : `&product=${product}`
+          }`,
+        );
+        return;
+      }
       response.redirect(303, form);
       return;
     }
@@ -501,6 +622,10 @@ const refuse = (response: Response, failure: LoginFailure): void => {
     case 'password-change-required':
       response.status(401).json({ code: 'AUTH_PASSWORD_POLICY' });
       return;
+    case 'passkey-required':
+      // Only after the password was proven: this organisation asks for the person's passkey.
+      response.status(401).json({ code: 'AUTH_PASSKEY_REQUIRED' });
+      return;
     case 'session-too-large':
       // Not a credential failure: the details were right. Saying so discloses nothing a correct
       // password has not already earned, and it is the only way the person can be told why.
@@ -518,6 +643,9 @@ const refuse = (response: Response, failure: LoginFailure): void => {
       response.status(401).json({ code: 'AUTH_INVALID_CREDENTIALS' });
   }
 };
+
+/** The client name a browser's passkey challenges are bound to (an app's is its own id). */
+const WEB_CLIENT = 'web';
 
 const text = (value: unknown): string => (typeof value === 'string' ? value : '');
 const optional = (value: unknown): string | undefined =>
@@ -576,6 +704,8 @@ const reasonCode = (failure: LoginFailure): string => {
       return 'unavailable';
     case 'session-too-large':
       return 'too-large';
+    case 'passkey-required':
+      return 'passkey';
     default:
       return 'invalid';
   }
@@ -589,7 +719,9 @@ const knownError = (value: string | undefined): SignInPageOptions['error'] =>
   value === 'unavailable' ||
   value === 'sso' ||
   value === 'too-large' ||
-  value === 'choice'
+  value === 'choice' ||
+  value === 'passkey' ||
+  value === 'passkey-invalid'
     ? value
     : undefined;
 

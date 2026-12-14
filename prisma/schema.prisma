@@ -60,6 +60,7 @@ model IdentityTenant {
   ssoConnections IdentitySsoConnection[]
   ssoDomains     IdentitySsoDomain[]
   oidcClients    IdentityOidcClientOrganisation[]
+  signInRule     IdentityOrganisationSignIn?
 
   @@map("identity_tenant")
 }
@@ -127,6 +128,7 @@ model IdentityAccount {
   assignments      IdentityRoleAssignment[]
   mfaEnrollments   IdentityMfaEnrollment[]
   mfaRecoveryCodes IdentityMfaRecoveryCode[]
+  passkeys         IdentityPasskey[]
 
   @@unique([tenantId, identifierNormalized], map: "uq_identity_account_identifier")
   /// NULLs are distinct in a PostgreSQL unique index, so this binds exactly the federated rows
@@ -402,4 +404,44 @@ model IdentityMfaRecoveryCode {
   @@unique([tenantId, accountId, keyId, codeHash], map: "uq_identity_mfa_recovery_code")
   @@index([tenantId, accountId], map: "ix_identity_mfa_recovery_code_account")
   @@map("identity_mfa_recovery_code")
+}
+
+/// One passkey (WebAuthn credential) of a person's credential, on their home account (ADR-0018).
+/// Only the public key is stored. `identity_passkey_directory` (no model: the runtime role cannot
+/// read it) maps the credential id to this row's organisation, kept in step by a trigger and read
+/// only through `identity_passkey_owner`.
+model IdentityPasskey {
+  id           String    @id
+  tenantId     String    @map("tenant_id")
+  accountId    String    @map("account_id")
+  credentialId String    @map("credential_id") @db.VarChar(1400)
+  publicKey    Bytes     @map("public_key")
+  signCount    BigInt    @default(0) @map("sign_count")
+  transports   String[]  @default([])
+  aaguid       String?   @db.VarChar(36)
+  deviceType   String    @map("device_type") @db.VarChar(16)
+  backedUp     Boolean   @default(false) @map("backed_up")
+  name         String    @db.VarChar(100)
+  addedVia     String    @map("added_via") @db.VarChar(16)
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  lastUsedAt   DateTime? @map("last_used_at") @db.Timestamptz(6)
+
+  account IdentityAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, credentialId], map: "uq_identity_passkey_credential")
+  @@index([tenantId, accountId], map: "ix_identity_passkey_account")
+  @@map("identity_passkey")
+}
+
+/// An organisation's rule for passwords once a person has a passkey (ADR-0018). No row: `everyone`.
+model IdentityOrganisationSignIn {
+  tenantId     String   @id @map("tenant_id")
+  /// `everyone`, `admins-and-hr` or `passkey-holders`.
+  passwordRule String   @default("everyone") @map("password_rule") @db.VarChar(24)
+  updatedAt    DateTime @default(now()) @map("updated_at") @db.Timestamptz(6)
+  updatedBy    String?  @map("updated_by")
+
+  tenant IdentityTenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@map("identity_organisation_sign_in")
 }

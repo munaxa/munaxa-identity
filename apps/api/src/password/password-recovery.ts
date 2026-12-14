@@ -34,6 +34,7 @@ import {
   joinInvitationEmail,
   passwordChangedEmail,
   twoStepResetEmail,
+  passkeyAddedEmail,
   passwordResetCodeEmail,
   passwordResetEmail,
   type EmailLocale,
@@ -176,6 +177,11 @@ export type CompleteOutcome =
    * (`join`) instead of setting a second password. Testing B-4: this used to answer as a dead link.
    */
   | { readonly kind: 'join-required' }
+  /**
+   * The person's organisation asks them to sign in with a passkey (owner rule 3, ADR-0018): an
+   * email does not bring a password back. Not while a setup code's window is open.
+   */
+  | { readonly kind: 'passkey-required' }
   | {
       readonly kind: 'password-rejected';
       readonly code: string;
@@ -183,6 +189,21 @@ export type CompleteOutcome =
     }
   | { readonly kind: 'unavailable' }
   | { readonly kind: 'disabled' };
+
+/** Thrown inside `complete`'s unit of work when the organisation asks for a passkey (ADR-0018). */
+class PasskeyRequired extends Error {
+  public constructor() {
+    super('the organisation asks this person for a passkey');
+    this.name = 'PasskeyRequired';
+  }
+}
+
+export interface PasskeyRuleHooks {
+  /** `token`: the reset token about to set the password. */
+  readonly passwordMaySet: (tenantId: TenantId, userId: UserId, token: string) => Promise<boolean>;
+  /** `token`: the reset token the setup code was exchanged for; only it opens the window. */
+  readonly setupCodeRedeemed: (tenantId: TenantId, userId: UserId, token: string) => Promise<void>;
+}
 
 /** Thrown inside `complete`'s unit of work to roll it back when the link must join instead. */
 class JoinRequired extends Error {
@@ -506,6 +527,17 @@ export class PasswordRecovery {
     this.#privileged = check;
   }
 
+  #passkeyRule: PasskeyRuleHooks | undefined;
+
+  /**
+   * The passkey rule's two hooks (ADR-0018, wired by `PasskeyService`): whether a new password may
+   * be set for this account (refused when an organisation asks them for a passkey and no setup
+   * code's window is open), and the window a redeemed setup code opens. Unwired: no rule.
+   */
+  public usePasskeyRule(hooks: PasskeyRuleHooks): void {
+    this.#passkeyRule = hooks;
+  }
+
   /**
    * The setup code typed with the organisation and employee number. Right: the code is spent and a
    * reset token is issued (as for an app's reset code), with which the new password is set
@@ -604,6 +636,8 @@ export class PasswordRecovery {
       record.userId,
       { kind: 'setup-code-confirmed', via: input.via },
     );
+    // A lost phone (owner rule 3): the new password may sign in once, for a while, to add a passkey.
+    await this.#passkeyRule?.setupCodeRedeemed(record.tenantId, record.userId, token);
     return {
       kind: 'redeemed',
       token,
@@ -799,6 +833,12 @@ export class PasswordRecovery {
         if (await this.#claimedElsewhere(tenantId, ticket.userId)) {
           throw new JoinRequired();
         }
+        if (
+          this.#passkeyRule !== undefined &&
+          !(await this.#passkeyRule.passwordMaySet(tenantId, ticket.userId, input.token))
+        ) {
+          throw new PasskeyRequired();
+        }
         await this.#reset.complete(tenantId, input.token, input.password);
         // The link reached this person's mailbox and came back: the address is theirs. Docs and
         // School find their user by it, so the id token may now say it is checked.
@@ -817,6 +857,17 @@ export class PasswordRecovery {
       });
     } catch (error) {
       if (error instanceof JoinRequired) return { kind: 'join-required' };
+      if (error instanceof PasskeyRequired) {
+        await this.#audit(
+          tenantId,
+          input.correlationId,
+          'auth.password.reset.completed',
+          'failure',
+          ticket.userId,
+          { reason: 'passkey-required' },
+        );
+        return { kind: 'passkey-required' };
+      }
       if (isPlatformError(error) && error.code === 'AUTH_RESET_TOKEN_INVALID') {
         await this.#audit(
           tenantId,
@@ -1315,6 +1366,46 @@ export class PasswordRecovery {
       return true;
     } catch (error) {
       this.#log('warn', 'auth.two_step_reset.notice_failed', {
+        correlationId,
+        error: (error as Error).name,
+      });
+      return false;
+    }
+  }
+
+  /**
+   * Tell a person a passkey was added to their account (ADR-0018, security review M-1), at their
+   * own address, in their own language. `false` when it could not be sent (no transport, a login
+   * with no email address, a delivery failure). Never throws: the passkey is added either way.
+   */
+  public async notifyPasskeyAdded(
+    tenantId: TenantId,
+    userId: UserId,
+    correlationId: CorrelationId,
+    passkey: { readonly name: string },
+  ): Promise<boolean> {
+    const transport = this.#options.transport;
+    if (transport === undefined) return false;
+    try {
+      const account = await this.#options.directory.findById(tenantId, userId);
+      if (account === undefined || !EMAIL.test(account.identifier)) return false;
+      const locale = (await this.#localeOf(tenantId, userId)) ?? 'en';
+      const manage = new URL('/api/auth/passkeys', new URL(this.#options.resetUrl).origin);
+      manage.searchParams.set('lang', locale);
+      await this.#send(
+        transport,
+        { tenantId, userId, identifier: account.identifier },
+        passkeyAddedEmail({
+          locale,
+          when: new Date(),
+          passkey: passkey.name,
+          manageUrl: manage.toString(),
+        }),
+        'security.passkey-added',
+      );
+      return true;
+    } catch (error) {
+      this.#log('warn', 'auth.passkey_added.notice_failed', {
         correlationId,
         error: (error as Error).name,
       });

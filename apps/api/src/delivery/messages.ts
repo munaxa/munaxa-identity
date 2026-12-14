@@ -307,6 +307,48 @@ export const passwordChangedEmail = (input: {
 };
 
 /**
+ * A passkey was added to the person's account (ADR-0018, security review M-1): sent every time, so
+ * a passkey added by somebody who learnt the password is seen at once.
+ */
+export const passkeyAddedEmail = (input: {
+  readonly locale: EmailLocale;
+  readonly when: Date;
+  readonly passkey: string;
+  readonly manageUrl: string;
+}): RenderedEmail => {
+  const name = productName(undefined, input.locale);
+  const stamp = input.when
+    .toISOString()
+    .replace('T', ' ')
+    .replace(/\.\d+Z$/, ' UTC');
+  return input.locale === 'ar'
+    ? render({
+        locale: 'ar',
+        subject: `أُضيف مفتاح مرور إلى حسابك على ${name}`,
+        paragraphs: [
+          `أُضيف مفتاح المرور "${input.passkey}" إلى حسابك في ${stamp}. يمكن الآن تسجيل الدخول به بالبصمة أو الوجه أو قفل الشاشة.`,
+        ],
+        link: { href: input.manageUrl, label: 'لم أكن أنا: راجع مفاتيح المرور' },
+        after: [
+          'إذا لم تضفه أنت، فأزله من صفحة مفاتيح المرور وغيّر كلمة المرور وتواصل مع المسؤول.',
+        ],
+        other: 'A passkey was added to your Munaxa account.',
+      })
+    : render({
+        locale: 'en',
+        subject: `A passkey was added to your ${name} account`,
+        paragraphs: [
+          `The passkey "${input.passkey}" was added to your account on ${stamp}. It can now sign you in with a fingerprint, face or screen lock.`,
+        ],
+        link: { href: input.manageUrl, label: 'This was not me: review my passkeys' },
+        after: [
+          'If you did not add it, remove it on your Passkeys page, change your password and contact your administrator.',
+        ],
+        other: 'أُضيف مفتاح مرور إلى حسابك على Munaxa.',
+      });
+};
+
+/**
  * The notices to a person about their two-step sign-in being reset by their organisation's
  * administrator (lost device): `done` when it happened, `requested` when one administrator asked
  * and a second must agree (the person is an administrator themselves). Fixed wording, no name of

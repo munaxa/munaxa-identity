@@ -23,6 +23,8 @@ import {
  *     POST /api/auth/native/password    from the app's own sign-in form (ADR-0012); no cookie
  *     POST /api/auth/native/organization  the organisation picked after the password; no cookie
  *     POST /api/auth/native/two-step    the two-step code; no cookie
+ *     POST /api/auth/native/passkey/options  a passkey challenge (ADR-0018); no cookie
+ *     POST /api/auth/native/passkey     the phone's signed answer; then as after a password
  */
 @Controller('auth/native')
 export class NativeSignInController {
@@ -147,6 +149,26 @@ export class NativeSignInController {
   ): Promise<void> {
     this.requireEnabled();
     send(response, await this.native.twoStep(body ?? {}, contextOf(request)));
+  }
+
+  @Post('passkey/options')
+  public async passkeyOptions(
+    @Body() body: Record<string, unknown>,
+    @Req() request: Request,
+    @Res() response: Response,
+  ): Promise<void> {
+    this.requireEnabled();
+    send(response, await this.native.passkeyOptions(body ?? {}, contextOf(request)));
+  }
+
+  @Post('passkey')
+  public async passkey(
+    @Body() body: Record<string, unknown>,
+    @Req() request: Request,
+    @Res() response: Response,
+  ): Promise<void> {
+    this.requireEnabled();
+    send(response, await this.native.passkey(body ?? {}, contextOf(request)));
   }
 
   private requireEnabled(): void {

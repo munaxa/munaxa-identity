@@ -25,6 +25,7 @@ import {
   isMfa,
   isRefusedNativeForm,
   NATIVE_ACCOUNT_PREFIX,
+  NATIVE_PASSKEY_ROUTES,
   NATIVE_RESET_ROUTES,
   typedOrganisation,
   type AuthEdgeDecision,
@@ -73,6 +74,8 @@ const SERVER_TO_SERVER_ROUTES: ReadonlySet<string> = new Set([
   // A forgotten password, reset on the app's own screens with a code (ADR-0014): JSON from the
   // app, no cookie read or set. The reset limits below apply to them as to the web pages.
   ...NATIVE_RESET_ROUTES,
+  // A passkey sign-in from the app (ADR-0018): JSON, no cookie read or set; on the sign-in budget.
+  ...NATIVE_PASSKEY_ROUTES,
 ]);
 
 /**

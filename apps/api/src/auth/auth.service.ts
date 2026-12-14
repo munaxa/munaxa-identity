@@ -1,4 +1,4 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import type { AccessTokenClaims } from '@munaxa/auth';
 import type { LoginOutcome } from '@munaxa/auth';
 import { defaultPasswordHasher, dummyPasswordHash, sha256Hex } from '@munaxa/crypto';
@@ -14,6 +14,8 @@ import { NO_ORGANISATION_SCOPE } from './address-lockout.js';
 import { resolvePrincipal, verifiedClaimsIgnoringExpiry, type Principal } from './principal.js';
 import { tokenGrants } from './product-grants.js';
 import { SESSION_COOKIE_LIMIT_BYTES, sessionCookieBytes } from './session-size.js';
+import { PasskeyStore } from '../passkeys/passkey-store.js';
+import { SignInRules } from '../passkeys/sign-in-rules.js';
 
 /**
  * The authentication flow, end to end.
@@ -66,6 +68,11 @@ export type LoginFailure =
       };
     }
   | { readonly kind: 'password-change-required' }
+  /**
+   * The password was right, but this organisation asks this person to sign in with their passkey
+   * (ADR-0018). Said only after the password was proven, so it tells nobody without it anything.
+   */
+  | { readonly kind: 'passkey-required' }
   | { readonly kind: 'rate-limited'; readonly retryAfterSeconds: number }
   | { readonly kind: 'unknown-organisation' }
   /**
@@ -153,11 +160,18 @@ export interface RefreshRequest {
 
 @Injectable()
 export class AuthService {
+  private readonly rules: SignInRules;
+
   public constructor(
     @Inject(SECURITY_STACK) private readonly security: SecurityStack,
     @Inject(ENVIRONMENT) private readonly environment: IdentityEnvironment,
     private readonly prisma: PrismaService,
-  ) {}
+    @Optional() rules?: SignInRules,
+  ) {
+    // Built here when nothing injected one (a test constructing the service by hand): the same rule,
+    // read from the same table.
+    this.rules = rules ?? new SignInRules(security, prisma, new PasskeyStore(prisma));
+  }
 
   public get sessionCookieMaxAge(): number {
     return this.environment.SESSION_COOKIE_MAX_AGE;
@@ -322,7 +336,12 @@ export class AuthService {
         } catch (error) {
           return { ok: false, failure: await this.failureOf(error) };
         }
-        return this.continueAs(proven, { tenantId, userId: member.userId }, request);
+        return this.continueAs(
+          proven,
+          { tenantId, userId: member.userId },
+          { tenantId: home.tenantId, userId: home.userId },
+          request,
+        );
       });
     }
 
@@ -335,6 +354,18 @@ export class AuthService {
       );
     } catch (error) {
       return { ok: false, failure: await this.failureOf(error) };
+    }
+
+    // The password is right. This organisation may still ask this person for their passkey
+    // instead (ADR-0018); checked before a second-factor challenge, so none is issued for it.
+    if (
+      outcome.status !== 'password-change-required' &&
+      (await this.rules.passwordRefused(
+        { tenantId, userId: outcome.account.userId },
+        { tenantId, userId: outcome.account.userId },
+      ))
+    ) {
+      return { ok: false, failure: { kind: 'passkey-required' } };
     }
 
     if (outcome.status === 'mfa-required') {
@@ -406,6 +437,7 @@ export class AuthService {
       case 'mfa-required':
       case 'choose-organisation':
       case 'password-change-required':
+      case 'passkey-required':
         await lockout.clear(scope, identifier);
         return result;
       default:
@@ -457,6 +489,7 @@ export class AuthService {
   private async continueAs(
     proven: ProvenCredential | 'password-change-required',
     target: { readonly tenantId: TenantId; readonly userId: UserId },
+    home: { readonly tenantId: TenantId; readonly userId: UserId },
     request: {
       readonly ipAddress?: string | undefined;
       readonly userAgent?: string | undefined;
@@ -468,6 +501,26 @@ export class AuthService {
     const member = await this.security.directory.findById(target.tenantId, target.userId);
     if (member === undefined || member.status !== 'active') {
       return { ok: false, failure: { kind: 'invalid-credentials' } };
+    }
+    // A passkey is a second factor in itself (ADR-0018, owner rule 1): the phone, and the
+    // fingerprint, face or screen lock that unlocked it. Nothing more is asked.
+    if (proven.authMethods.includes('passkey')) {
+      return this.completeSignIn({
+        tenantId: target.tenantId,
+        userId: target.userId,
+        tokenVersion: member.tokenVersion,
+        authMethods: proven.authMethods,
+        mfaSatisfied: true,
+        ipAddress: request.ipAddress,
+        userAgent: request.userAgent,
+      });
+    }
+    // The organisation signed in to decides whether this person's password still opens it.
+    if (
+      proven.authMethods.includes('password') &&
+      (await this.rules.passwordRefused(target, home))
+    ) {
+      return { ok: false, failure: { kind: 'passkey-required' } };
     }
     const owed =
       proven.mfaOwed ||
@@ -537,7 +590,12 @@ export class AuthService {
     ).filter((membership) => membership.status === 'active');
     const only = memberships.length === 1 ? memberships[0] : undefined;
     if (only !== undefined) {
-      return this.continueAs(proven, { tenantId: only.tenantId, userId: only.accountId }, request);
+      return this.continueAs(
+        proven,
+        { tenantId: only.tenantId, userId: only.accountId },
+        { tenantId: home.tenantId, userId: outcome.account.userId },
+        request,
+      );
     }
     if (memberships.length === 0) {
       return { ok: false, failure: { kind: 'invalid-credentials' } };
@@ -562,6 +620,73 @@ export class AuthService {
         })),
       },
     };
+  }
+
+  /**
+   * Sign in with a passkey that `PasskeyService` has already verified (ADR-0018): the person proved
+   * their home credential with it, and nothing else is asked, a second factor included. Then, as
+   * after a password, the organisation they named (an app that remembers it, a product page that
+   * carries it), their only one, or a choice among theirs.
+   */
+  public async passkeySignIn(input: {
+    readonly home: { readonly tenantId: TenantId; readonly userId: UserId };
+    readonly organisation?: string | undefined;
+    readonly ipAddress?: string | undefined;
+    readonly userAgent?: string | undefined;
+  }): Promise<LoginResult> {
+    try {
+      const account = await this.security.directory.findById(
+        input.home.tenantId,
+        input.home.userId,
+      );
+      if (account === undefined || account.status !== 'active') {
+        return { ok: false, failure: { kind: 'invalid-credentials' } };
+      }
+      const proven: ProvenCredential = { mfaOwed: false, authMethods: ['passkey'] };
+      const memberships = (
+        await this.security.homes.memberships(input.home.tenantId, input.home.userId)
+      ).filter((membership) => membership.status === 'active');
+      const wanted = input.organisation?.trim().toLowerCase();
+      const target =
+        wanted !== undefined && wanted !== ''
+          ? memberships.find((membership) => membership.organisationKey.toLowerCase() === wanted)
+          : memberships.length === 1
+            ? memberships[0]
+            : undefined;
+      if (target !== undefined) {
+        return await this.continueAs(
+          proven,
+          { tenantId: target.tenantId, userId: target.accountId },
+          input.home,
+          input,
+        );
+      }
+      if ((wanted !== undefined && wanted !== '') || memberships.length === 0) {
+        return { ok: false, failure: { kind: 'invalid-credentials' } };
+      }
+      const issued = await this.security.organisationChoices.issue({
+        homeTenantId: input.home.tenantId,
+        homeUserId: input.home.userId,
+        homeTokenVersion: account.tokenVersion,
+        mfaOwed: false,
+        authMethods: proven.authMethods,
+        userAgent: input.userAgent,
+      });
+      return {
+        ok: false,
+        failure: {
+          kind: 'choose-organisation',
+          token: issued.token,
+          ttlMs: issued.ttlMs,
+          organisations: memberships.map((membership) => ({
+            key: membership.organisationKey,
+            name: membership.organisationName,
+          })),
+        },
+      };
+    } catch (error) {
+      return { ok: false, failure: await this.failureOf(error) };
+    }
   }
 
   /** The organisations offered by a choice still pending in this browser (to draw the list). */
@@ -612,6 +737,7 @@ export class AuthService {
       return await this.continueAs(
         { mfaOwed: record.mfaOwed, authMethods: record.authMethods },
         { tenantId: target.tenantId, userId: target.accountId },
+        { tenantId: record.homeTenantId, userId: record.homeUserId },
         input,
       );
     } catch (error) {
@@ -700,6 +826,23 @@ export class AuthService {
         ok: false,
         failure: { kind: 'sign-in-required', organisation: target.organisationKey },
       };
+    }
+    // A session a password opened does not carry the person into an organisation that asks them
+    // for their passkey (ADR-0018): they sign in there with it.
+    if (!principal.session.authMethods.includes('passkey')) {
+      const home = await this.security.homes.home(principal.tenantId, principal.userId);
+      if (
+        home === undefined ||
+        (await this.rules.passwordRefused(
+          { tenantId: target.tenantId, userId: target.accountId },
+          { tenantId: home.tenantId, userId: home.userId },
+        ))
+      ) {
+        return {
+          ok: false,
+          failure: { kind: 'sign-in-required', organisation: target.organisationKey },
+        };
+      }
     }
 
     const session = await this.security.sessions.create({
