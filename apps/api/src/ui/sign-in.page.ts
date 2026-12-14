@@ -88,6 +88,7 @@ const productTitle = (product: Product, language: 'en' | 'ar'): string =>
 const COPY = {
   en: {
     title: 'Sign in to Munaxa',
+    welcome: 'Welcome back',
     lead: 'Use your Munaxa account to continue. Only Munaxa Identity sees your password.',
     identifier: 'Email address',
     password: 'Password',
@@ -119,6 +120,7 @@ const COPY = {
   },
   ar: {
     title: 'تسجيل الدخول إلى Munaxa',
+    welcome: 'أهلًا بعودتك',
     lead: 'استخدم حساب Munaxa للمتابعة. لا يرى كلمة المرور إلا Munaxa Identity.',
     identifier: 'البريد الإلكتروني',
     password: 'كلمة المرور',
@@ -240,7 +242,7 @@ export const signInPage = (options: SignInPageOptions): string => {
       href: `?lang=${other}${byNumber ? '&amp;with=number' : ''}&amp;returnTo=${encodeURIComponent(options.returnTo)}${carried}`,
     },
     body: `    <header>
-      <h1>${escape(title)}</h1>
+      <h1>${escape(copy.welcome)}</h1>
       <p class="lead">${escape(copy.lead)}</p>
     </header>
     ${alert('danger', 'alert', messageFor(options.error, copy))}
