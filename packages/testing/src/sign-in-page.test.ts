@@ -14,13 +14,15 @@ const base = { language: 'en', returnTo: '/', organisationRequired: true } as co
 describe('the product a sign-in is for', () => {
   it('titles the page for Munaxa Work, in both languages, and carries it', () => {
     const en = signInPage({ ...base, product: 'work' });
-    expect(en).toContain('<h1>Sign in to Munaxa Work</h1>');
+    expect(en).toContain('<title>Sign in to Munaxa Work</title>');
+    expect(en).toContain('<h1>Welcome back</h1>');
+    expect(en).toContain('Your people, pay and time in one place.');
     expect(en).toContain('<input type="hidden" name="product" value="work">');
     expect(en).toContain('&amp;product=work');
     expect(signInPage({ ...base, language: 'ar', product: 'work' })).toContain(
       'تسجيل الدخول إلى Munaxa Work',
     );
-    expect(signInPage(base)).toContain('<h1>Sign in to Munaxa</h1>');
+    expect(signInPage(base)).toContain('<title>Sign in to Munaxa</title>');
   });
 
   it('knows only its fixed products', () => {
@@ -35,7 +37,7 @@ describe('the product a sign-in is for', () => {
   it("is drawn in the product's colours and lockup, and the company's otherwise", () => {
     const school = signInPage({ ...base, product: 'school' });
     expect(school).toContain('<html lang="en" dir="ltr" data-product="school">');
-    expect(school).toContain('<h1>Sign in to Munaxa School</h1>');
+    expect(school).toContain('<title>Sign in to Munaxa School</title>');
     expect(school).toContain('<div class="lockup" role="img" aria-label="Munaxa School">');
     expect(school).not.toContain('<div class="brand"');
     const group = signInPage(base);
@@ -107,5 +109,22 @@ describe('no organisation box (owner, 1 Dec 2026)', () => {
     for (const value of ['"><script>', '', ' nour', 'a'.repeat(200), undefined, 7]) {
       expect(rememberedOrganisation(value)).toBeUndefined();
     }
+  });
+});
+
+describe('the Daylight split frame (owner, 14 Dec 2026)', () => {
+  it('puts the brand, a line about the product and the faint mark on the brand side', () => {
+    const page = signInPage({ ...base, product: 'school', language: 'ar' });
+    expect(page).toContain('<aside class="side">');
+    expect(page).toContain('<span class="mark" aria-hidden="true"></span>');
+    expect(page).toContain('يومك المدرسي، من الجرس الأول حتى الأخير.');
+    expect(page).toContain('<h1>أهلًا بعودتك</h1>');
+  });
+
+  it('keeps the faint mark on the right in Arabic too', () => {
+    // A physical side, not inline-end, which would move it left in Arabic (owner, 14 Dec 2026).
+    expect(signInPage({ ...base, language: 'ar' })).toMatch(
+      /\.side \.mark \{ position: absolute; right: /,
+    );
   });
 });
