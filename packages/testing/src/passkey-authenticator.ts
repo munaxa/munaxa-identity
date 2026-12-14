@@ -40,6 +40,8 @@ export class SoftwareAuthenticator {
     { namedCurve: 'prime256v1' },
   );
   private userHandle: Buffer | undefined;
+  /** The signature counter the next answer carries (0: this authenticator keeps none). */
+  public counter = 0;
 
   /** `origin`: the web origin, or an Android app's `android:apk-key-hash:…`. */
   public constructor(
@@ -103,11 +105,17 @@ export class SoftwareAuthenticator {
     };
   }
 
-  public get(challenge: string, origin = this.origin): Record<string, unknown> {
+  public get(
+    challenge: string,
+    origin = this.origin,
+    options: { readonly verified?: boolean } = {},
+  ): Record<string, unknown> {
+    const count = Buffer.alloc(4);
+    count.writeUInt32BE(this.counter);
     const authData = Buffer.concat([
       sha256(this.rpId),
-      Buffer.from([0x01 | 0x04 | 0x08 | 0x10]),
-      Buffer.alloc(4),
+      Buffer.from([0x01 | (options.verified === false ? 0 : 0x04) | 0x08 | 0x10]),
+      count,
     ]);
     const clientData = Buffer.from(JSON.stringify({ type: 'webauthn.get', challenge, origin }));
     const signature = sign(

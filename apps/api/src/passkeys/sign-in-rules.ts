@@ -1,3 +1,4 @@
+import { sha256Hex } from '@munaxa/crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import { WORK_PRIVILEGED_ROLES } from '@identity/config';
 import { cacheKey, type TenantId, type UserId } from '@munaxa/types';
@@ -122,12 +123,21 @@ export class SignInRules {
     );
   }
 
-  /** A setup code was spent for this credential: its new password may sign in for a while. */
-  public async openSetupGrace(home: {
-    readonly tenantId: TenantId;
-    readonly userId: UserId;
-  }): Promise<void> {
-    await this.security.cache.set(this.graceKey(home), Date.now(), { ttl: SETUP_GRACE_MS });
+  /**
+   * A setup code was spent for this credential (owner rule 3): for `SETUP_GRACE_MS` its new
+   * password may sign in, so the person adds a passkey on the new phone; adding one closes the
+   * window. `resetToken`: the reset token the code was exchanged for, the only one that may set a
+   * password while the organisation asks for a passkey (security review L-1).
+   */
+  public async openSetupGrace(
+    home: { readonly tenantId: TenantId; readonly userId: UserId },
+    resetToken?: string,
+  ): Promise<void> {
+    await this.security.cache.set(
+      this.graceKey(home),
+      { at: Date.now(), token: resetToken === undefined ? '' : sha256Hex(resetToken) },
+      { ttl: SETUP_GRACE_MS },
+    );
   }
 
   public async closeSetupGrace(home: {
@@ -141,7 +151,22 @@ export class SignInRules {
     readonly tenantId: TenantId;
     readonly userId: UserId;
   }): Promise<boolean> {
-    return (await this.security.cache.get<number>(this.graceKey(home))) !== undefined;
+    return (await this.security.cache.get<unknown>(this.graceKey(home))) !== undefined;
+  }
+
+  /** Whether `resetToken` is the one the open setup code window was made for. */
+  public async setupGraceToken(
+    home: { readonly tenantId: TenantId; readonly userId: UserId },
+    resetToken: string,
+  ): Promise<boolean> {
+    const grace = await this.security.cache.get<{ token?: unknown }>(this.graceKey(home));
+    return (
+      typeof grace === 'object' &&
+      grace !== null &&
+      typeof grace.token === 'string' &&
+      grace.token !== '' &&
+      grace.token === sha256Hex(resetToken)
+    );
   }
 
   /**

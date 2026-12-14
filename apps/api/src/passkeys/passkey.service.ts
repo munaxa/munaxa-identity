@@ -59,6 +59,9 @@ import { SignInRules } from './sign-in-rules.js';
  * each time; a counter that goes backwards means the key was copied, and the sign-in is refused
  * (the library refuses it; `recordUse` refuses a race). Synced passkeys send 0 and are not counted.
  */
+/** The client name of a browser ceremony on Identity's pages. */
+export const WEB_CLIENT = 'web';
+
 export const PASSKEY_CHALLENGE_TTL_MS = 5 * 60 * 1_000;
 const HANDLE = /^[A-Za-z0-9_-]{43}$/;
 const CREDENTIAL_ID = /^[A-Za-z0-9_-]{16,1400}$/;
@@ -212,15 +215,16 @@ export class PasskeyService {
     // Owner rule 3: an email reset does not bring a refused password back; HR's setup code opens a
     // short window in which the new password signs in once, to add a passkey on the new phone.
     security.recovery.usePasskeyRule({
-      passwordMaySet: async (tenantId, userId) => {
+      passwordMaySet: async (tenantId, userId, token) => {
         const home = await this.security.homes.home(tenantId, userId);
         if (home === undefined) return true;
-        if (await this.rules.inSetupGrace(home)) return true;
-        return !(await this.coveredAnywhere(home));
+        if (!(await this.coveredAnywhere(home))) return true;
+        // Only the setup code's own reset token, never an emailed link (security review L-1).
+        return this.rules.setupGraceToken(home, token);
       },
-      setupCodeRedeemed: async (tenantId, userId) => {
+      setupCodeRedeemed: async (tenantId, userId, token) => {
         const home = await this.security.homes.home(tenantId, userId);
-        if (home !== undefined) await this.rules.openSetupGrace(home);
+        if (home !== undefined) await this.rules.openSetupGrace(home, token);
       },
     });
   }
@@ -233,13 +237,39 @@ export class PasskeyService {
     return passkeyRpId(this.environment);
   }
 
-  /** The web origin (Identity's own) and each Android app's signing key. */
-  public get origins(): readonly string[] {
-    const web = new URL(this.environment.MUNAXA_TOKEN_ISSUER).origin;
+  /**
+   * Whether a browser request reached Identity on its own host, not through a product host that
+   * also serves Identity's pages (security review L-4): passkeys are added and removed on the web
+   * only there, where no product's own script runs beside the page.
+   */
+  public onOwnHost(host: string | undefined): boolean {
+    return (
+      host !== undefined &&
+      host.trim().toLowerCase() === new URL(this.environment.MUNAXA_TOKEN_ISSUER).host.toLowerCase()
+    );
+  }
+
+  /** Identity's own web origin. */
+  public get webOrigin(): string {
+    return new URL(this.environment.MUNAXA_TOKEN_ISSUER).origin;
+  }
+
+  /**
+   * The origins one ceremony accepts (security review L-3): a browser's (`web`) only Identity's
+   * own origin and its related web origins; a native client only Identity's origin (the iPhone's
+   * in-app sheet, with Associated Domains) and the signing keys of the Android apps that sign in
+   * as that client (`IDENTITY_PASSKEY_ANDROID_APPS`).
+   */
+  public originsFor(client: string): readonly string[] {
+    const web = this.webOrigin;
+    if (client === WEB_CLIENT) {
+      return [web, ...this.webOrigins.filter((origin) => origin !== web)];
+    }
     return [
       web,
-      ...this.webOrigins.filter((origin) => origin !== web),
-      ...this.androidApps.flatMap((app) => app.fingerprints.map((print) => androidOrigin(print))),
+      ...this.androidApps
+        .filter((app) => app.clientId === undefined || app.clientId === client)
+        .flatMap((app) => app.fingerprints.map((print) => androidOrigin(print))),
     ];
   }
 
@@ -329,7 +359,7 @@ export class PasskeyService {
       verification = await verifyAuthenticationResponse({
         response: response as unknown as AuthenticationResponseJSON,
         expectedChallenge: challenge.challenge,
-        expectedOrigin: [...this.origins],
+        expectedOrigin: [...this.originsFor(challenge.client)],
         expectedRPID: this.rpId,
         requireUserVerification: true,
         credential: {
@@ -514,7 +544,7 @@ export class PasskeyService {
       verification = await verifyRegistrationResponse({
         response: response as unknown as RegistrationResponseJSON,
         expectedChallenge: challenge.challenge,
-        expectedOrigin: [...this.origins],
+        expectedOrigin: [...this.originsFor(challenge.client)],
         expectedRPID: this.rpId,
         requireUserPresence: true,
         requireUserVerification: true,
@@ -559,6 +589,18 @@ export class PasskeyService {
       synced: added.deviceType === 'multiDevice',
       ...(home.tenantId === input.member.tenantId ? {} : { organisation: input.member.tenantId }),
     });
+    // The person hears of every new passkey at their own address (security review M-1): one added
+    // by somebody else with their password stands out at once.
+    await this.security.recovery
+      .notifyPasskeyAdded(
+        home.tenantId,
+        home.userId,
+        toCorrelationId(input.context.correlationId),
+        {
+          name: added.name,
+        },
+      )
+      .catch(() => false);
     return ok(added);
   }
 
@@ -594,6 +636,22 @@ export class PasskeyService {
     if (!held.some((passkey) => passkey.id === id)) return 'not-found';
     if (held.length === 1 && (await this.coveredAnywhere(home))) return 'last-required';
     if (!(await this.store.remove(home.tenantId, home.userId, id))) return 'not-found';
+    // Whatever that passkey signed in stays signed in no longer (security review L-2): every other
+    // session of the person ends, in every organisation; this one, which removed it, stays.
+    await this.security.revocation.revokeOtherSessions(
+      member.tenantId,
+      member.userId,
+      member.sessionId,
+      'mfa-changed',
+    );
+    for (const membership of await this.security.homes.memberships(home.tenantId, home.userId)) {
+      if (membership.tenantId === member.tenantId) continue;
+      await this.security.revocation.revokeAllForUser(
+        membership.tenantId,
+        membership.accountId,
+        'mfa-changed',
+      );
+    }
     await this.audit(home.tenantId, context, 'auth.mfa.removed', 'success', home.userId, {
       method: 'passkey',
       passkey: id,

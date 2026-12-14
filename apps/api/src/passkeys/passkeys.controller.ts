@@ -28,7 +28,12 @@ import {
 } from '../ui/passkeys.page.js';
 import { productOf, type Product } from '../ui/product.js';
 import { SIGNED_IN_PATH } from '../ui/signed-in.page.js';
-import { PasskeyService, type PasskeyContext, type PasskeyRefusal } from './passkey.service.js';
+import {
+  PasskeyService,
+  WEB_CLIENT,
+  type PasskeyContext,
+  type PasskeyRefusal,
+} from './passkey.service.js';
 
 /**
  * The person's own passkeys, on Identity's web pages (owner request, 14 Dec 2026; ADR-0018).
@@ -66,6 +71,14 @@ export class PasskeysController {
     this.requireEnabled();
     const view = viewOf(language, returnTo, product);
     await this.html(request, response, async () => {
+      if (!this.passkeys.onOwnHost(request.headers.host)) {
+        // A product host serving Identity's pages: the Passkeys page lives on Identity's own.
+        response.redirect(
+          303,
+          `${this.passkeys.webOrigin}${pageHref(PASSKEYS_PATH, ownView(view))}`,
+        );
+        return;
+      }
       const principal = await this.principal(request);
       if (principal === undefined) {
         this.toSignIn(response, view, PASSKEYS_PATH);
@@ -107,6 +120,9 @@ export class PasskeysController {
     this.requireEnabled();
     await this.json(response, async () => {
       const principal = await this.principal(request);
+      if (!this.passkeys.onOwnHost(request.headers.host)) {
+        return [403, { code: 'PASSKEY_WRONG_HOST' }];
+      }
       if (principal === undefined) return [401, { code: 'AUTH_UNAUTHENTICATED' }];
       if (!(await this.passkeys.mayChange(principal, principal.session.createdAt))) {
         return [403, { code: 'PASSKEY_CONFIRM_REQUIRED' }];
@@ -134,6 +150,9 @@ export class PasskeysController {
     this.requireEnabled();
     await this.json(response, async () => {
       const principal = await this.principal(request);
+      if (!this.passkeys.onOwnHost(request.headers.host)) {
+        return [403, { code: 'PASSKEY_WRONG_HOST' }];
+      }
       if (principal === undefined) return [401, { code: 'AUTH_UNAUTHENTICATED' }];
       if (!(await this.passkeys.mayChange(principal, principal.session.createdAt))) {
         return [403, { code: 'PASSKEY_CONFIRM_REQUIRED' }];
@@ -167,6 +186,13 @@ export class PasskeysController {
         this.toSignIn(response, view, PASSKEYS_PATH);
         return;
       }
+      if (!this.passkeys.onOwnHost(request.headers.host)) {
+        response.redirect(
+          303,
+          `${this.passkeys.webOrigin}${pageHref(PASSKEYS_PATH, ownView(view))}`,
+        );
+        return;
+      }
       const back = (extra: string): void => {
         response.redirect(303, `${pageHref(PASSKEYS_PATH, view)}${extra}`);
       };
@@ -195,8 +221,9 @@ export class PasskeysController {
     const view = viewOf(language, returnTo, product);
     await this.html(request, response, async () => {
       const principal = await this.principal(request);
-      // Nobody to offer to, or they have one already: straight on.
+      // Nobody to offer to, they have one already, or not on Identity's own host: straight on.
       if (
+        !this.passkeys.onOwnHost(request.headers.host) ||
         principal === undefined ||
         !(await this.passkeys.shouldOffer(principal.tenantId, principal.userId))
       ) {
@@ -284,7 +311,6 @@ export class PasskeysController {
   }
 }
 
-const WEB_CLIENT = 'web';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const refusal = (reason: PasskeyRefusal): readonly [number, Record<string, unknown>] => {
@@ -333,6 +359,9 @@ const viewOfBody = (body: Record<string, unknown>): View =>
     typeof body.returnTo === 'string' ? body.returnTo : undefined,
     typeof body.product === 'string' ? body.product : undefined,
   );
+
+/** The same page on Identity's own host: the destination is on the product host, so it is dropped. */
+const ownView = (view: View): View => ({ ...view, returnTo: SIGNED_IN_PATH });
 
 const pageHref = (path: string, view: View): string =>
   `${path}?lang=${view.language}${view.product === undefined ? '' : `&product=${view.product}`}&returnTo=${encodeURIComponent(view.returnTo)}`;

@@ -334,6 +334,8 @@ export class AuthController {
       if (
         method === 'password' &&
         this.passkeys !== undefined &&
+        // Passkeys are added only on Identity's own host (security review L-4).
+        this.passkeys.onOwnHost(request.headers.host) &&
         cookie(request, PASSKEY_LATER_COOKIE) === undefined &&
         (await this.passkeys.shouldOffer(result.claims.tid, result.claims.sub))
       ) {

@@ -34,6 +34,7 @@ import {
   joinInvitationEmail,
   passwordChangedEmail,
   twoStepResetEmail,
+  passkeyAddedEmail,
   passwordResetCodeEmail,
   passwordResetEmail,
   type EmailLocale,
@@ -198,8 +199,10 @@ class PasskeyRequired extends Error {
 }
 
 export interface PasskeyRuleHooks {
-  readonly passwordMaySet: (tenantId: TenantId, userId: UserId) => Promise<boolean>;
-  readonly setupCodeRedeemed: (tenantId: TenantId, userId: UserId) => Promise<void>;
+  /** `token`: the reset token about to set the password. */
+  readonly passwordMaySet: (tenantId: TenantId, userId: UserId, token: string) => Promise<boolean>;
+  /** `token`: the reset token the setup code was exchanged for; only it opens the window. */
+  readonly setupCodeRedeemed: (tenantId: TenantId, userId: UserId, token: string) => Promise<void>;
 }
 
 /** Thrown inside `complete`'s unit of work to roll it back when the link must join instead. */
@@ -634,7 +637,7 @@ export class PasswordRecovery {
       { kind: 'setup-code-confirmed', via: input.via },
     );
     // A lost phone (owner rule 3): the new password may sign in once, for a while, to add a passkey.
-    await this.#passkeyRule?.setupCodeRedeemed(record.tenantId, record.userId);
+    await this.#passkeyRule?.setupCodeRedeemed(record.tenantId, record.userId, token);
     return {
       kind: 'redeemed',
       token,
@@ -832,7 +835,7 @@ export class PasswordRecovery {
         }
         if (
           this.#passkeyRule !== undefined &&
-          !(await this.#passkeyRule.passwordMaySet(tenantId, ticket.userId))
+          !(await this.#passkeyRule.passwordMaySet(tenantId, ticket.userId, input.token))
         ) {
           throw new PasskeyRequired();
         }
@@ -1363,6 +1366,46 @@ export class PasswordRecovery {
       return true;
     } catch (error) {
       this.#log('warn', 'auth.two_step_reset.notice_failed', {
+        correlationId,
+        error: (error as Error).name,
+      });
+      return false;
+    }
+  }
+
+  /**
+   * Tell a person a passkey was added to their account (ADR-0018, security review M-1), at their
+   * own address, in their own language. `false` when it could not be sent (no transport, a login
+   * with no email address, a delivery failure). Never throws: the passkey is added either way.
+   */
+  public async notifyPasskeyAdded(
+    tenantId: TenantId,
+    userId: UserId,
+    correlationId: CorrelationId,
+    passkey: { readonly name: string },
+  ): Promise<boolean> {
+    const transport = this.#options.transport;
+    if (transport === undefined) return false;
+    try {
+      const account = await this.#options.directory.findById(tenantId, userId);
+      if (account === undefined || !EMAIL.test(account.identifier)) return false;
+      const locale = (await this.#localeOf(tenantId, userId)) ?? 'en';
+      const manage = new URL('/api/auth/passkeys', new URL(this.#options.resetUrl).origin);
+      manage.searchParams.set('lang', locale);
+      await this.#send(
+        transport,
+        { tenantId, userId, identifier: account.identifier },
+        passkeyAddedEmail({
+          locale,
+          when: new Date(),
+          passkey: passkey.name,
+          manageUrl: manage.toString(),
+        }),
+        'security.passkey-added',
+      );
+      return true;
+    } catch (error) {
+      this.#log('warn', 'auth.passkey_added.notice_failed', {
         correlationId,
         error: (error as Error).name,
       });

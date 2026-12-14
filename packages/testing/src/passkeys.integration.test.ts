@@ -108,7 +108,7 @@ const request = (cookies: Record<string, string> = {}, body: Record<string, unkn
   ({
     cookies,
     body,
-    headers: { 'user-agent': UA, 'content-type': 'application/json' },
+    headers: { 'user-agent': UA, 'content-type': 'application/json', host: 'localhost:4001' },
     ip: '198.51.100.9',
   }) as never;
 
@@ -374,6 +374,118 @@ describe('passkeys', () => {
     expect(await passkeys.list({ tenantId: org.id, userId: people.employee.id })).toHaveLength(0);
     // And it no longer signs in.
     expect((await passkeySignIn(phone)).recorded.status).toBe(401);
+  });
+
+  it('adds and removes passkeys on the web only on Identity’s own host (review L-4)', async () => {
+    const session = cookieValue(await passwordSignIn(people.other.email), SESSION)!;
+    const options = response();
+    await pageController.registrationOptions(
+      {
+        ...(request({ [SESSION]: session }) as object),
+        headers: { host: 'localhost:3001' },
+      } as never,
+      options.res,
+    );
+    expect([options.recorded.status, options.recorded.body]).toEqual([
+      403,
+      { code: 'PASSKEY_WRONG_HOST' },
+    ]);
+    const page = response();
+    await pageController.page(
+      'en',
+      undefined,
+      'work',
+      undefined,
+      undefined,
+      {
+        ...(request({ [SESSION]: session }) as object),
+        headers: { host: 'localhost:3001' },
+      } as never,
+      page.res,
+    );
+    expect(page.recorded.status).toBe(303);
+    expect(page.recorded.redirect).toMatch(/^http:\/\/localhost:4001\/api\/auth\/passkeys\?/);
+  });
+
+  it('refuses to add a passkey on a session that did not sign in recently', async () => {
+    const signedIn = await passwordSignIn(people.other.email);
+    const session = cookieValue(signedIn, SESSION)!;
+    const claims = security.tokens.verifyAccessToken(session);
+    const validation = await security.sessions.validate(org.id, claims.sid!, {
+      tokenVersion: claims.ver,
+    });
+    if (!validation.valid) throw new Error('expected a session');
+    // Ten minutes later, with no confirmation since.
+    expect(
+      await security.reauthentication.isRecent(
+        org.id,
+        claims.sid!,
+        validation.session.createdAt - 10 * 60_000,
+      ),
+    ).toBe(false);
+    expect(
+      await passkeys.mayChange(
+        { tenantId: org.id, userId: people.other.id, sessionId: claims.sid! },
+        validation.session.createdAt - 10 * 60_000,
+      ),
+    ).toBe(false);
+  });
+
+  it('refuses an answer without user verification, and a counter that went backwards', async () => {
+    const session = cookieValue(await passwordSignIn(people.other.email), SESSION)!;
+    const counting = new SoftwareAuthenticator();
+    expect((await addPasskey(session, counting)).status).toBe(200);
+
+    const options = response();
+    await authController.passkeyOptions(options.res);
+    const handle = cookieValue(options.recorded, PASSKEY_COOKIE)!;
+    const challenge = (options.recorded.body as { options: { challenge: string } }).options
+      .challenge;
+    const unverified = counting.get(challenge, undefined, { verified: false });
+    const signIn = response();
+    await authController.passkey(
+      { credential: JSON.stringify(unverified), organisation: org.key },
+      request({ [PASSKEY_COOKIE]: handle }),
+      signIn.res,
+    );
+    expect(signIn.recorded.status).toBe(401);
+
+    counting.counter = 5;
+    expect((await passkeySignIn(counting)).recorded.status).toBe(200);
+    counting.counter = 3;
+    expect((await passkeySignIn(counting)).recorded.status).toBe(401);
+  });
+
+  it('ends the other sessions when a passkey is removed (review L-2)', async () => {
+    const older = cookieValue(await passwordSignIn(people.other.email), SESSION)!;
+    const current = cookieValue(await passwordSignIn(people.other.email), SESSION)!;
+    const [held] = await passkeys.list({ tenantId: org.id, userId: people.other.id });
+    const removed = response();
+    await pageController.remove(
+      { id: held!.id, lang: 'en' },
+      request({ [SESSION]: current }),
+      removed.res,
+    );
+    expect(removed.recorded.redirect).toContain('notice=removed');
+    const check = async (token: string) => {
+      const claims = security.tokens.verifyAccessToken(token);
+      return (await security.sessions.validate(org.id, claims.sid!, { tokenVersion: claims.ver }))
+        .valid;
+    };
+    expect(await check(older)).toBe(false);
+    expect(await check(current)).toBe(true);
+  });
+
+  it('lets only the setup code’s own reset token set a password for a covered person (review L-1)', async () => {
+    await rules.setRule(org.id, 'passkey-holders', 'test');
+    const session = cookieValue(await passwordSignIn(people.other.email), SESSION)!;
+    expect((await addPasskey(session, new SoftwareAuthenticator())).status).toBe(200);
+    const home = { tenantId: org.id, userId: people.other.id };
+    await rules.openSetupGrace(home, 'setup-code-reset-token');
+    expect(await rules.setupGraceToken(home, 'setup-code-reset-token')).toBe(true);
+    expect(await rules.setupGraceToken(home, 'emailed-link-token')).toBe(false);
+    await rules.closeSetupGrace(home);
+    await rules.setRule(org.id, 'everyone', 'test');
   });
 
   it('serves the Android statement only when an app is configured', () => {

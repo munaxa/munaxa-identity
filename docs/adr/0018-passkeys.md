@@ -42,8 +42,9 @@ kept by default and a company able to switch passwords off once people have a pa
 5. **Lost phone** (owner rule 3). Synced passkeys come back on a new phone by themselves (iCloud
    Keychain, Google Password Manager), and a phone nearby can sign in with the QR code (hybrid).
    Otherwise: an **employee** gets the existing setup code from HR (ADR-0015/0016); redeeming it
-   opens a 30-minute window in which their new password signs in once, so they add a passkey on
-   the new phone (adding one closes the window). An **administrator or HR person** cannot get a
+   opens a 30-minute window in which their new password signs in, so they add a passkey on the
+   new phone (adding one closes the window). Only the reset token that setup code was exchanged
+   for may set the password of a covered person. An **administrator or HR person** cannot get a
    setup code (review M-1 of 2 Dec); their path is the existing two-step reset by two
    administrators, which now also removes every passkey, so the person signs in with their
    password and adds a new one. An emailed "Forgot password" link cannot set a password for a
@@ -61,6 +62,18 @@ kept by default and a company able to switch passwords off once people have a pa
    iPhone: until Munaxa has an Apple developer account (Associated Domains needs a Team ID), the app
    opens Identity's sign-in page in Apple's sign-in sheet (`/api/auth/native/authorize`), which has
    the passkey button; with the account, the same native routes serve it.
+
+## After the security review (14 Dec 2026, 0 C/H, 1 M, 4 L)
+
+- Every passkey added is emailed to the person ("A passkey was added", M-1).
+- Removing a passkey ends every other session of the person, in every organisation (L-2).
+- Each ceremony accepts only its own origins: a browser Identity's origin and the related web
+  origins; a native client Identity's origin and the signing keys of the Android apps configured
+  for that client (`<package>|<fingerprints>|<client id>`) (L-3).
+- On the web, passkeys are added and removed only on Identity's own host; a product host that
+  serves Identity's pages redirects the Passkeys page there and gets no offer (L-4). Signing in
+  with a passkey still works on those hosts.
+- Open, the owner's call: whether an emailed password reset should also remove passkeys.
 
 ## Not changed
 

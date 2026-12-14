@@ -55,20 +55,20 @@ describe('passkey settings (ADR-0018)', () => {
 
   it('reads Android apps as package|fingerprint, ; between apps', () => {
     const parsed = parsePasskeyAndroidApps(
-      `com.munaxa.work|${FINGERPRINT.toLowerCase()};com.munaxa.school|${FINGERPRINT},${FINGERPRINT}`,
+      `com.munaxa.work|${FINGERPRINT.toLowerCase()}|work-mobile;com.munaxa.school|${FINGERPRINT},${FINGERPRINT}`,
     );
     expect(parsed.problems).toEqual([]);
     expect(parsed.apps).toEqual([
-      { packageName: 'com.munaxa.work', fingerprints: [FINGERPRINT] },
+      { packageName: 'com.munaxa.work', fingerprints: [FINGERPRINT], clientId: 'work-mobile' },
       { packageName: 'com.munaxa.school', fingerprints: [FINGERPRINT, FINGERPRINT] },
     ]);
   });
 
   it('refuses a malformed app, a short fingerprint and a package listed twice', () => {
     expect(parsePasskeyAndroidApps('work|AB:CD').problems).toHaveLength(1);
-    expect(parsePasskeyAndroidApps(`com.munaxa.work|${FINGERPRINT}|extra`).problems).toHaveLength(
-      1,
-    );
+    expect(
+      parsePasskeyAndroidApps(`com.munaxa.work|${FINGERPRINT}|bad client`).problems,
+    ).toHaveLength(1);
     expect(
       parsePasskeyAndroidApps(`com.munaxa.work|${FINGERPRINT};com.munaxa.work|${FINGERPRINT}`)
         .problems,

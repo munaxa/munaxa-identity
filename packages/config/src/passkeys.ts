@@ -10,8 +10,10 @@ import { oneOf, string } from '@munaxa/config';
  *                                    is bound to this name for ever, so it is set once.
  *     IDENTITY_PASSKEY_ANDROID_APPS  Munaxa's Android apps allowed to use these passkeys on their
  *                                    own screen (Android Credential Manager):
- *                                    `<package>|<SHA-256 fingerprint>[,<fingerprint>…]`, `;` between
- *                                    apps, the fingerprint as keytool prints it. Published in
+ *                                    `<package>|<SHA-256 fingerprint>[,<fingerprint>…][|<client id>]`,
+ *                                    `;` between apps, the fingerprint as keytool prints it, the
+ *                                    client id the app signs in as (IDENTITY_NATIVE_CLIENTS; without
+ *                                    it, any native client may use that app's key). Published in
  *                                    https://<rp id>/.well-known/assetlinks.json, and each signing
  *                                    key becomes an accepted origin
  *                                    `android:apk-key-hash:<base64url of the SHA-256>`.
@@ -69,6 +71,8 @@ export interface PasskeyAndroidApp {
   readonly packageName: string;
   /** Upper-case hex pairs joined by `:`, as keytool prints them. */
   readonly fingerprints: readonly string[];
+  /** The native client this app signs in as; undefined: any native client. */
+  readonly clientId?: string;
 }
 
 const PACKAGE = /^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+$/;
@@ -85,19 +89,22 @@ export const parsePasskeyAndroidApps = (
     .split(';')
     .map((part) => part.trim())
     .filter((part) => part !== '')) {
-    const [packageName = '', prints = '', ...rest] = entry.split('|').map((part) => part.trim());
+    const [packageName = '', prints = '', clientId, ...rest] = entry
+      .split('|')
+      .map((part) => part.trim());
     const fingerprints = prints
       .split(',')
       .map((print) => print.trim().toUpperCase())
       .filter((print) => print !== '');
     if (
       rest.length > 0 ||
+      (clientId !== undefined && !/^[A-Za-z0-9._-]{1,64}$/.test(clientId)) ||
       !PACKAGE.test(packageName) ||
       fingerprints.length === 0 ||
       !fingerprints.every((print) => FINGERPRINT.test(print))
     ) {
       problems.push(
-        'IDENTITY_PASSKEY_ANDROID_APPS: each app is <package>|<SHA-256 fingerprint>[,<fingerprint>…], the fingerprint 32 hex pairs joined by ":".',
+        'IDENTITY_PASSKEY_ANDROID_APPS: each app is <package>|<SHA-256 fingerprint>[,<fingerprint>…][|<client id>], the fingerprint 32 hex pairs joined by ":".',
       );
       continue;
     }
@@ -105,7 +112,7 @@ export const parsePasskeyAndroidApps = (
       problems.push(`IDENTITY_PASSKEY_ANDROID_APPS: ${packageName} is listed twice.`);
       continue;
     }
-    apps.push({ packageName, fingerprints });
+    apps.push({ packageName, fingerprints, ...(clientId === undefined ? {} : { clientId }) });
   }
   return { apps, problems };
 };
