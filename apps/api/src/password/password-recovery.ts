@@ -203,6 +203,17 @@ export interface PasskeyRuleHooks {
   readonly passwordMaySet: (tenantId: TenantId, userId: UserId, token: string) => Promise<boolean>;
   /** `token`: the reset token the setup code was exchanged for; only it opens the window. */
   readonly setupCodeRedeemed: (tenantId: TenantId, userId: UserId, token: string) => Promise<void>;
+  /**
+   * The password was set with `token`. When that token came from an emailed link (not a setup
+   * code), every passkey of the person goes (owner, 14 Dec 2026: whoever read the mailbox may also
+   * have added one). Answers how many were removed, for the notice email.
+   */
+  readonly passwordReset: (
+    tenantId: TenantId,
+    userId: UserId,
+    token: string,
+    correlationId: CorrelationId,
+  ) => Promise<number>;
 }
 
 /** Thrown inside `complete`'s unit of work to roll it back when the link must join instead. */
@@ -909,6 +920,12 @@ export class PasswordRecovery {
     // does (`PasswordChange`): a phone holds its session for years (owner, 13 Dec 2026), so one
     // left in a membership organisation would outlive the reset (security review M-1).
     await this.#revokeMemberships(tenantId, ticket.userId);
+    const passkeysRemoved = await this.#removePasskeys(
+      tenantId,
+      ticket.userId,
+      input.token,
+      input.correlationId,
+    );
     await this.#audit(
       tenantId,
       input.correlationId,
@@ -916,7 +933,9 @@ export class PasswordRecovery {
       'success',
       ticket.userId,
     );
-    this.#schedule(() => this.#notifyChanged(tenantId, ticket.userId, input.correlationId));
+    this.#schedule(() =>
+      this.#notifyChanged(tenantId, ticket.userId, input.correlationId, passkeysRemoved),
+    );
     return { kind: 'completed' };
   }
 
@@ -1455,10 +1474,33 @@ export class PasswordRecovery {
     return told;
   }
 
+  /** The passkeys an emailed reset removes (`PasskeyRuleHooks.passwordReset`); never fails it. */
+  async #removePasskeys(
+    tenantId: TenantId,
+    userId: UserId,
+    token: string,
+    correlationId: CorrelationId,
+  ): Promise<number> {
+    const hooks = this.#passkeyRule;
+    if (hooks === undefined) return 0;
+    try {
+      return await hooks.passwordReset(tenantId, userId, token, correlationId);
+    } catch (error) {
+      // The password is already set and every session ended; a passkey left behind is reported
+      // as an operational event, never by undoing the reset.
+      this.#log('error', 'auth.password_reset.passkeys_not_removed', {
+        correlationId,
+        error: (error as Error).name,
+      });
+      return 0;
+    }
+  }
+
   async #notifyChanged(
     tenantId: TenantId,
     userId: UserId,
     correlationId: CorrelationId,
+    passkeysRemoved = 0,
   ): Promise<void> {
     const transport = this.#options.transport;
     if (transport === undefined) return;
@@ -1471,7 +1513,12 @@ export class PasswordRecovery {
       await this.#send(
         transport,
         { tenantId, userId, identifier: account.identifier },
-        passwordChangedEmail({ locale, when: new Date(), forgotUrl: forgot.toString() }),
+        passwordChangedEmail({
+          locale,
+          when: new Date(),
+          forgotUrl: forgot.toString(),
+          passkeysRemoved,
+        }),
         'security.password-changed',
       );
     } catch (error) {

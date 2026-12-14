@@ -75,6 +75,17 @@ kept by default and a company able to switch passwords off once people have a pa
   with a passkey still works on those hosts.
 - Open, the owner's call: whether an emailed password reset should also remove passkeys.
 
+## An emailed reset removes the passkeys (owner, 14 Dec 2026)
+
+Review M-1 follow-up, owner answer "Yes": a password reset by emailed link also removes every
+passkey of the person (at their credential home), so a passkey added by somebody who learnt the
+password does not outlive the reset. It is audited as `auth.mfa.removed` (method `passkey`, reason
+`password-reset-email`), and the "password changed" email says the passkeys went too. A reset
+token that came from a setup code (remembered for 24 hours when the code is redeemed) keeps them:
+that is how a person adds a passkey on a new phone. People the organisation's rule covers cannot
+reset by email at all, so nothing changes for them. A failure to remove is logged and never undoes
+the reset.
+
 ## School's setting (14 Dec 2026)
 
 School's administrators sign in to School and their roles live in School, so School cannot use the

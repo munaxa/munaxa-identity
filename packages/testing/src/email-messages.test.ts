@@ -113,5 +113,14 @@ describe('the reset and password-changed notices', () => {
     const ar = passwordChangedEmail({ locale: 'ar', when, forgotUrl: LINK });
     expect(ar.subject).toBe('تم تغيير كلمة مرور Munaxa');
     expect(ar.html).toContain('dir="rtl"');
+    expect(en.text).not.toContain('passkeys');
+  });
+
+  it('says when an emailed reset removed the passkeys too (owner, 14 Dec 2026)', () => {
+    const when = new Date('2026-12-14T10:00:00Z');
+    const en = passwordChangedEmail({ locale: 'en', when, forgotUrl: LINK, passkeysRemoved: 2 });
+    expect(en.text).toContain('All your passkeys were removed too.');
+    const ar = passwordChangedEmail({ locale: 'ar', when, forgotUrl: LINK, passkeysRemoved: 1 });
+    expect(ar.text).toContain('أُزيلت أيضًا جميع مفاتيح المرور');
   });
 });

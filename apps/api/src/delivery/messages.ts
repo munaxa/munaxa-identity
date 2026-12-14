@@ -281,17 +281,27 @@ export const passwordChangedEmail = (input: {
   readonly locale: EmailLocale;
   readonly when: Date;
   readonly forgotUrl: string;
+  /** Passkeys an emailed reset removed (ADR-0018, owner 14 Dec 2026); 0 or absent says nothing. */
+  readonly passkeysRemoved?: number | undefined;
 }): RenderedEmail => {
   const name = productName(undefined, input.locale);
   const stamp = input.when
     .toISOString()
     .replace('T', ' ')
     .replace(/\.\d+Z$/, ' UTC');
+  const removed = (input.passkeysRemoved ?? 0) > 0;
   return input.locale === 'ar'
     ? render({
         locale: 'ar',
         subject: `تم تغيير كلمة مرور ${name}`,
-        paragraphs: [`تم تغيير كلمة مرورك في ${stamp}، وسُجّل الخروج من جميع الأجهزة.`],
+        paragraphs: [
+          `تم تغيير كلمة مرورك في ${stamp}، وسُجّل الخروج من جميع الأجهزة.`,
+          ...(removed
+            ? [
+                'وأُزيلت أيضًا جميع مفاتيح المرور الخاصة بك. سجّل الدخول بكلمة المرور الجديدة ثم أضف مفتاحًا جديدًا.',
+              ]
+            : []),
+        ],
         link: { href: input.forgotUrl, label: 'لم أكن أنا: طلب رابط جديد' },
         after: ['إذا لم تكن أنت من غيّرها، فاطلب رابطًا جديدًا وتواصل مع المسؤول.'],
         other: 'Your Munaxa password was changed and every device was signed out.',
@@ -299,7 +309,14 @@ export const passwordChangedEmail = (input: {
     : render({
         locale: 'en',
         subject: `Your ${name} password was changed`,
-        paragraphs: [`Your password was changed on ${stamp}, and every device was signed out.`],
+        paragraphs: [
+          `Your password was changed on ${stamp}, and every device was signed out.`,
+          ...(removed
+            ? [
+                'All your passkeys were removed too. Sign in with your new password, then add a new passkey.',
+              ]
+            : []),
+        ],
         link: { href: input.forgotUrl, label: 'This was not me: get a new link' },
         after: ['If this was not you, request a new link and contact your administrator.'],
         other: 'تم تغيير كلمة مرور Munaxa الخاصة بك وسُجّل الخروج من جميع الأجهزة.',
