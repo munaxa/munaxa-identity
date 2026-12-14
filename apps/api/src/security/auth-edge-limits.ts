@@ -71,6 +71,12 @@ export const NATIVE_RESET_ROUTES: readonly string[] = [
   '/api/auth/native/setup-code',
 ];
 
+/** A passkey sign-in from the app (ADR-0018): Credential Manager's answer, JSON, no cookie. */
+export const NATIVE_PASSKEY_ROUTES: readonly string[] = [
+  '/api/auth/native/passkey/options',
+  '/api/auth/native/passkey',
+];
+
 /** Two-step settings, my devices and my password, from the app's own session (ADR-0014). */
 export const NATIVE_ACCOUNT_PREFIX = '/api/auth/native/account/';
 
@@ -79,6 +85,7 @@ const NATIVE_FORM_ROUTES: ReadonlySet<string> = new Set([
   '/api/auth/native/organization',
   '/api/auth/native/two-step',
   ...NATIVE_RESET_ROUTES,
+  ...NATIVE_PASSKEY_ROUTES,
 ]);
 
 /** Whether this request to the native sign-in form is one the form refuses before anything else. */
@@ -145,6 +152,15 @@ export const SSO_ROUTES: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   // session (ADR-0010): steps of a sign-in, on the sign-in budget.
   ['/api/auth/login/organisation', new Set(['POST'])],
   ['/api/auth/organisations/switch', new Set(['POST'])],
+  // A passkey sign-in (ADR-0018): a challenge, then the signed answer, on the web and in the app.
+  // No identifier is typed, so the per-address budget is the limit; a wrong signature cannot be
+  // guessed into a right one, and the challenge is spent on every attempt.
+  ['/api/auth/passkey/options', new Set(['POST'])],
+  ['/api/auth/passkey', new Set(['POST'])],
+  ...NATIVE_PASSKEY_ROUTES.map((route): [string, ReadonlySet<string>] => [
+    route,
+    new Set(['POST']),
+  ]),
 ]);
 
 /** Routes that check a second factor or a password inside a session, each with its method. */
@@ -167,6 +183,13 @@ export const MFA_ROUTES: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ['/api/auth/native/account/two-step/confirm', new Set(['POST'])],
   ['/api/auth/native/account/two-step/off', new Set(['POST'])],
   ['/api/auth/native/account/two-step/recovery-codes', new Set(['POST'])],
+  // Adding and removing a passkey (ADR-0018), on the web page and from the app.
+  ['/api/auth/passkeys/registration/options', new Set(['POST'])],
+  ['/api/auth/passkeys/registration', new Set(['POST'])],
+  ['/api/auth/passkeys/remove', new Set(['POST'])],
+  ['/api/auth/native/account/passkeys/options', new Set(['POST'])],
+  ['/api/auth/native/account/passkeys', new Set(['POST'])],
+  ['/api/auth/native/account/passkeys/remove', new Set(['POST'])],
 ]);
 
 /**

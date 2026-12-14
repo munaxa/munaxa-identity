@@ -198,3 +198,58 @@ export const issueOrganisationChoiceCookie = (
 export const clearOrganisationChoiceCookie = (response: Response): void => {
   setCookies(response, [clearCookie(ORGANISATION_CHOICE_COOKIE, '/')]);
 };
+
+/**
+ * The handle of a passkey sign-in in progress (ADR-0018): which single-use challenge the browser was
+ * given. Same shape as the second-factor challenge cookie: `__Host-`, `HttpOnly`, `SameSite=Strict`,
+ * as short-lived as the challenge. It authorises nothing alone: the passkey's signature over the
+ * challenge is what signs somebody in.
+ */
+export const PASSKEY_COOKIE = '__Host-mx_passkey';
+
+export const issuePasskeyCookie = (
+  response: Response,
+  handle: string,
+  ttlSeconds: number,
+): void => {
+  setCookies(response, [
+    {
+      name: PASSKEY_COOKIE,
+      value: handle,
+      options: {
+        path: '/',
+        maxAgeSeconds: ttlSeconds,
+        secure: true,
+        httpOnly: true,
+        sameSite: 'strict',
+      },
+    },
+  ]);
+};
+
+export const clearPasskeyCookie = (response: Response): void => {
+  setCookies(response, [clearCookie(PASSKEY_COOKIE, '/')]);
+};
+
+/**
+ * "Not now" to the passkey offer after a password sign-in (owner rule 4, 14 Dec 2026): this browser
+ * is not asked again for 30 days. Remembers nothing about who said it.
+ */
+export const PASSKEY_LATER_COOKIE = '__Host-mx_pklater';
+export const PASSKEY_LATER_SECONDS = 30 * 24 * 60 * 60;
+
+export const rememberPasskeyLater = (response: Response): void => {
+  setCookies(response, [
+    {
+      name: PASSKEY_LATER_COOKIE,
+      value: '1',
+      options: {
+        path: '/',
+        maxAgeSeconds: PASSKEY_LATER_SECONDS,
+        secure: true,
+        httpOnly: true,
+        sameSite: 'lax',
+      },
+    },
+  ]);
+};

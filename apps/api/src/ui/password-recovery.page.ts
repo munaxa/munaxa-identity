@@ -42,6 +42,8 @@ const COPY = {
     newLink: 'Ask for a new link',
     policy: 'That password does not meet the requirements. Choose a longer, less common password.',
     breached: 'That password has appeared in a data breach. Choose a different one.',
+    passkey:
+      'Your organisation asks you to sign in with a passkey, so a password cannot be set by email. Ask your HR or administrator for a setup code to add a passkey on your new phone.',
     signIn: 'Back to sign in',
     doneTitle: 'Password changed',
     done: 'Your password has been changed and every device has been signed out. Sign in with your new password.',
@@ -78,6 +80,8 @@ const COPY = {
     newLink: 'طلب رابط جديد',
     policy: 'كلمة المرور لا تستوفي المتطلبات. اختر كلمة أطول وأقل شيوعًا.',
     breached: 'ظهرت كلمة المرور هذه في تسريب بيانات. اختر كلمة أخرى.',
+    passkey:
+      'تطلب مؤسستك تسجيل الدخول بمفتاح مرور، لذا لا يمكن تعيين كلمة مرور عبر البريد الإلكتروني. اطلب من الموارد البشرية أو المسؤول رمز إعداد لإضافة مفتاح مرور على هاتفك الجديد.',
     signIn: 'العودة إلى تسجيل الدخول',
     doneTitle: 'تم تغيير كلمة المرور',
     done: 'تم تغيير كلمة المرور وتسجيل الخروج من جميع الأجهزة. سجّل الدخول بكلمة المرور الجديدة.',
@@ -148,7 +152,7 @@ export const forgotPage = (options: {
   );
 };
 
-export type ResetError = 'mismatch' | 'policy' | 'breached' | 'unavailable' | undefined;
+export type ResetError = 'mismatch' | 'policy' | 'breached' | 'unavailable' | 'passkey' | undefined;
 
 export const resetPage = (options: {
   readonly language: Language;
@@ -168,7 +172,9 @@ export const resetPage = (options: {
           ? copy.breached
           : options.error === 'unavailable'
             ? copy.unavailable
-            : undefined;
+            : options.error === 'passkey'
+              ? copy.passkey
+              : undefined;
   return shell(
     options.language,
     copy.resetTitle,

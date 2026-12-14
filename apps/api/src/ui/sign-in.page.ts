@@ -21,6 +21,7 @@
 
 import { alert, escapeHtml as escape, field, frame } from './layout.js';
 import { PRODUCT_NAMES, pageProduct, productOf, type Product } from './product.js';
+import { passkeyScript, signInPasskeyBlock } from './passkeys.page.js';
 
 export interface SignInPageOptions {
   readonly language: 'en' | 'ar';
@@ -35,6 +36,8 @@ export interface SignInPageOptions {
     | 'sso'
     | 'too-large'
     | 'choice'
+    | 'passkey'
+    | 'passkey-invalid'
     | undefined;
   /**
    * Whether this deployment has no default organisation, so a product-named organisation is carried
@@ -72,6 +75,12 @@ export interface SignInPageOptions {
    * their number.
    */
   readonly employeeNumber?: boolean | undefined;
+  /**
+   * Whether passkeys are on (ADR-0018): the "Sign in with a passkey" button, the browser's passkey
+   * suggestion in the address box, and the one script that drives them. The caller must then send
+   * `PASSKEY_PAGE_CSP` rather than `PAGE_CSP`.
+   */
+  readonly passkeys?: boolean | undefined;
 }
 
 export type SignInProduct = Product;
@@ -116,6 +125,9 @@ const COPY = {
     setupCode: 'First time, or have a setup code from your manager?',
     tooLarge:
       'Your details were accepted, but your account holds more access than a browser sign-in can carry, so you were not signed in. Ask your administrator to review your roles (reference: session too large).',
+    passkey:
+      'Your organisation asks you to sign in with your passkey: use "Sign in with a passkey". Lost your phone? Ask your HR or administrator.',
+    passkeyInvalid: 'That passkey was not accepted. Try again, or sign in with your password.',
   },
   ar: {
     title: 'تسجيل الدخول إلى Munaxa',
@@ -143,6 +155,9 @@ const COPY = {
     setupCode: 'أول مرة، أو لديك رمز إعداد من مديرك؟',
     tooLarge:
       'قُبلت بياناتك، لكن حسابك يحمل صلاحيات أكثر مما يتّسع له تسجيل الدخول في المتصفح، لذا لم يتم تسجيل دخولك. اطلب من المسؤول مراجعة أدوارك (المرجع: الجلسة كبيرة جدًا).',
+    passkey:
+      'تطلب مؤسستك تسجيل الدخول بمفتاح المرور: استخدم «تسجيل الدخول بمفتاح المرور». فقدت هاتفك؟ تواصل مع الموارد البشرية أو المسؤول.',
+    passkeyInvalid: 'لم يُقبل مفتاح المرور. حاول مرة أخرى أو سجّل الدخول بكلمة المرور.',
   },
 } as const;
 
@@ -169,6 +184,10 @@ const messageFor = (error: SignInPageOptions['error'], copy: Copy): string | und
       return copy.tooLarge;
     case 'choice':
       return copy.choice;
+    case 'passkey':
+      return copy.passkey;
+    case 'passkey-invalid':
+      return copy.passkeyInvalid;
     default:
       return undefined;
   }
@@ -244,7 +263,18 @@ export const signInPage = (options: SignInPageOptions): string => {
       <p class="lead">${escape(copy.lead)}</p>
     </header>
     ${alert('danger', 'alert', messageFor(options.error, copy))}
-    ${options.error === undefined && options.reason === 'mfa' ? alert('info', 'status', copy.stepUp) : ''}
+    ${options.error === undefined && options.reason === 'mfa' ? alert('info', 'status', copy.stepUp) : ''}${
+      options.passkeys === true
+        ? `
+    ${signInPasskeyBlock({
+      language: options.language,
+      returnTo: options.returnTo,
+      product: options.product,
+      // Only an organisation the password form would carry too (a product named it).
+      organisation: !byNumber && options.organisationRequired ? options.organisation : undefined,
+    })}`
+        : ''
+    }
     <form method="post" action="/api/auth/login">
     <input type="hidden" name="returnTo" value="${escape(options.returnTo)}">
     <input type="hidden" name="lang" value="${options.language}">${
@@ -259,7 +289,9 @@ export const signInPage = (options: SignInPageOptions): string => {
         : `${field(
             'identifier',
             copy.identifier,
-            '<input id="identifier" name="identifier" type="email" autocomplete="username" required autofocus>',
+            `<input id="identifier" name="identifier" type="email" autocomplete="${
+              options.passkeys === true ? 'username webauthn' : 'username'
+            }" required autofocus>`,
             true,
           )}`
     }
@@ -291,6 +323,11 @@ export const signInPage = (options: SignInPageOptions): string => {
         ? `
     <p class="divider">${escape(copy.or)}</p>
     <a class="button secondary" href="/api/auth/sso?lang=${options.language}&amp;returnTo=${encodeURIComponent(options.returnTo)}">${escape(copy.company)}</a>`
+        : ''
+    }${
+      options.passkeys === true
+        ? `
+    ${passkeyScript()}`
         : ''
     }`,
   });

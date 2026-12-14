@@ -26,6 +26,7 @@ import { OIDC_PROVIDER_FIELDS, oidcProviderIssues } from './oidc-provider.js';
 import { SSO_FIELDS, ssoIssues } from './sso.js';
 import { ORGANISATION_API_FIELDS, organisationApiIssues } from './organisation-api.js';
 import { NATIVE_CLIENT_FIELDS, nativeClientIssues } from './native-clients.js';
+import { PASSKEY_FIELDS, passkeyIssues } from './passkeys.js';
 import { WORK_PRIVILEGED_ROLES } from './work-roles.js';
 
 /**
@@ -276,6 +277,8 @@ export const IDENTITY_SCHEMA = extendConfig(
     ...ORGANISATION_API_FIELDS,
     /** Sign-in for Munaxa's native apps (PKCE, no secret); see `native-clients.ts`. */
     ...NATIVE_CLIENT_FIELDS,
+    /** Passkeys (WebAuthn) on Identity's pages and in Munaxa's apps; see `passkeys.ts`. */
+    ...PASSKEY_FIELDS,
   },
   {
     refine: (resolved) => {
@@ -340,6 +343,7 @@ export const IDENTITY_SCHEMA = extendConfig(
       issues.push(...oidcProviderIssues(resolved));
       issues.push(...organisationApiIssues(resolved));
       issues.push(...nativeClientIssues(resolved));
+      issues.push(...passkeyIssues(resolved));
       return issues;
     },
   },

@@ -44,6 +44,13 @@ import { OrganisationSignInBlockController } from './organisation/organisation-s
 import { OrganisationSignInBlockService } from './organisation/organisation-sign-in-block.service.js';
 import { OrganisationSetupCodeService } from './organisation/organisation-setup-code.service.js';
 import { OrganisationTwoStepController } from './organisation/organisation-two-step.controller.js';
+import { AssetLinksController } from './passkeys/asset-links.controller.js';
+import { NativePasskeysController } from './passkeys/native-passkeys.controller.js';
+import { OrganisationSignInRuleController } from './passkeys/organisation-sign-in-rule.controller.js';
+import { PasskeyStore } from './passkeys/passkey-store.js';
+import { PasskeyService } from './passkeys/passkey.service.js';
+import { PasskeysController } from './passkeys/passkeys.controller.js';
+import { SignInRules } from './passkeys/sign-in-rules.js';
 import { OrganisationTwoStepService } from './organisation/organisation-two-step.service.js';
 import { SsoService } from './sso/sso.service.js';
 import { ENVIRONMENT, LOGGER, SECURITY_STACK } from './tokens.js';
@@ -74,6 +81,10 @@ import { ENVIRONMENT, LOGGER, SECURITY_STACK } from './tokens.js';
     OrganisationTwoStepController,
     OrganisationSetupCodeController,
     OrganisationSignInBlockController,
+    PasskeysController,
+    NativePasskeysController,
+    AssetLinksController,
+    OrganisationSignInRuleController,
   ],
   providers: [
     PrismaService,
@@ -93,6 +104,9 @@ import { ENVIRONMENT, LOGGER, SECURITY_STACK } from './tokens.js';
     OrganisationTwoStepService,
     OrganisationSetupCodeService,
     OrganisationSignInBlockService,
+    PasskeyStore,
+    SignInRules,
+    PasskeyService,
     EdgeMiddleware,
     RequestLogMiddleware,
     { provide: ENVIRONMENT, useFactory: (): IdentityEnvironment => loadEnvironment() },

@@ -38,6 +38,7 @@
     "@nestjs/core": "^11.0.0",
     "@nestjs/platform-express": "^11.0.0",
     "@prisma/client": "^6.2.0",
+    "@simplewebauthn/server": "^14.2.0",
     "cookie-parser": "^1.4.7",
     "ioredis": "^5.11.1",
     "pg": "^8.13.1",

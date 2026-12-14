@@ -1,4 +1,4 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import { anonymousAuditEvent } from '@munaxa/audit';
 import type { RoleAssignment } from '@munaxa/interfaces';
 import { cacheKey, toCorrelationId, type TenantId, type UserId } from '@munaxa/types';
@@ -6,6 +6,7 @@ import { cacheKey, toCorrelationId, type TenantId, type UserId } from '@munaxa/t
 import { SECURITY_STACK } from '../tokens.js';
 import type { SecurityStack } from '../platform/security.js';
 import { PrismaService } from '../persistence/prisma.service.js';
+import { PasskeyStore } from '../passkeys/passkey-store.js';
 
 import {
   ADMINISTERED_PRODUCTS,
@@ -157,11 +158,15 @@ export const privilegedAccount = async (
 
 @Injectable()
 export class OrganisationTwoStepService {
+  private readonly passkeys: PasskeyStore;
+
   public constructor(
     @Inject(SECURITY_STACK) private readonly security: SecurityStack,
     @Inject(PrismaService) private readonly prisma: PrismaService,
     private readonly roles: OrganisationRolesService,
+    @Optional() passkeys?: PasskeyStore,
   ) {
+    this.passkeys = passkeys ?? new PasskeyStore(prisma);
     // Setup codes are refused at redemption for an account that became privileged since (M-1).
     this.security.recovery.usePrivilegedCheck((tenantId, userId) =>
       this.privileged(tenantId, userId),
@@ -206,7 +211,10 @@ export class OrganisationTwoStepService {
         const enrolled = await mfa
           .verifier(admin.tenantId, userId)
           .isEnrolled(admin.tenantId, userId);
-        if (!enrolled) throw new Refused('not-enrolled');
+        // A passkey is a second factor too (ADR-0018): a lost phone that held the person's only
+        // passkey is reset the same way, so they sign in with their password and add a new one.
+        const passkeys = await this.passkeys.count(admin.tenantId, userId);
+        if (!enrolled && passkeys === 0) throw new Refused('not-enrolled');
 
         // The confirmation is spent here, once every check that does not change anything passed:
         // one confirmation, one request, however many arrive at once (M1).
@@ -251,8 +259,14 @@ export class OrganisationTwoStepService {
           kind: 'user',
           id: admin.userId,
         });
-        await mfa.enroller(admin.tenantId, userId).remove(admin.tenantId, userId, 'totp');
-        await mfa.verifier(admin.tenantId, userId).remove(admin.tenantId, userId, 'totp');
+        if (enrolled) {
+          await mfa.enroller(admin.tenantId, userId).remove(admin.tenantId, userId, 'totp');
+          await mfa.verifier(admin.tenantId, userId).remove(admin.tenantId, userId, 'totp');
+        }
+        // Every passkey goes too: the lost phone's among them, and the organisation's passkey
+        // rule no longer applies to the person until they add a new one (owner rule 3).
+        const passkeysRemoved =
+          passkeys === 0 ? 0 : await this.passkeys.removeAll(admin.tenantId, userId);
         await this.security.audit.write(
           anonymousAuditEvent(admin.tenantId, toCorrelationId(admin.correlationId), {
             name: 'auth.mfa.removed',
@@ -260,7 +274,8 @@ export class OrganisationTwoStepService {
             actor: { kind: 'user', id: admin.userId },
             target: { type: 'account', id: userId },
             payload: {
-              method: 'totp',
+              method: enrolled ? (passkeysRemoved > 0 ? 'totp+passkey' : 'totp') : 'passkey',
+              passkeysRemoved,
               reason: 'organisation-admin-recovery',
               product: admin.product.key,
               via: 'organisation-api',

@@ -24,3 +24,4 @@ export {
 } from './oidc-provider.js';
 export { WORK_PRIVILEGED_ROLES } from './work-roles.js';
 export { isNativeRedirectUri, parseNativeClients, type NativeClient } from './native-clients.js';
+export { parsePasskeyAndroidApps, passkeyRpId, type PasskeyAndroidApp } from './passkeys.js';

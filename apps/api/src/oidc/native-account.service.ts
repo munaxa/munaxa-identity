@@ -492,6 +492,8 @@ export class NativeAccountService {
       case 'invalid-token':
       case 'join-required':
         return { status: 400, body: { error: 'expired' } };
+      case 'passkey-required':
+        return { status: 403, body: { error: 'passkey_required' } };
       case 'disabled':
         return { status: 400, body: { error: 'reset_not_offered' } };
       default:

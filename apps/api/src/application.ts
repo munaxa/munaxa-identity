@@ -5,6 +5,7 @@ import cookieParser from 'cookie-parser';
 import type { IdentityEnvironment } from '@identity/config';
 
 import { AppModule } from './app.module.js';
+import { ASSET_LINKS_ROUTE } from './passkeys/asset-links.controller.js';
 
 /**
  * The application exactly as `main.ts` serves it: proxy trust, cookies, both body encodings and the
@@ -29,6 +30,7 @@ export const createApplication = async (
   app.useBodyParser('urlencoded', { extended: false });
   // The public origin routes /api/auth/* here; the prefix is part of the issuer URL and of the
   // refresh cookie's path, so it is not something a deployment may vary independently.
-  app.setGlobalPrefix('api');
+  // One exception: Android reads the passkey statement at the host's root (ADR-0018).
+  app.setGlobalPrefix('api', { exclude: [ASSET_LINKS_ROUTE] });
   return app;
 };
