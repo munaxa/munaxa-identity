@@ -86,6 +86,7 @@ beforeAll(async () => {
     IDENTITY_NATIVE_CLIENTS: `${CLIENT}|https://work.example.test/app/signed-in`,
     IDENTITY_PASSKEYS: 'enabled',
     IDENTITY_PASSKEY_ANDROID_APPS: `${PACKAGE}|${FINGERPRINT}`,
+    IDENTITY_PASSKEY_WEB_ORIGINS: 'http://localhost:3001',
   };
   saved = { ...process.env };
   for (const key of Object.keys(process.env)) {
@@ -143,6 +144,12 @@ describe('passkeys in the Android app (ADR-0018)', () => {
       },
     ]);
     expect((await fetch(`${base}/api/.well-known/assetlinks.json`)).status).toBe(404);
+  });
+
+  it('publishes the related web origins at the host root', async () => {
+    const response = await fetch(`${base}/.well-known/webauthn`);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ origins: ['http://localhost:3001'] });
   });
 
   it('adds a passkey from the app session, signed for the app', async () => {

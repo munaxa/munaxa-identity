@@ -45,6 +45,8 @@ const environment = loadEnvironment({
   CSRF_TRUSTED_ORIGINS: 'http://localhost:3001',
   REDIS_URL: process.env.TEST_REDIS_URL ?? 'redis://localhost:6379',
   IDENTITY_PASSKEYS: 'enabled',
+  // Work's own host serves Identity's sign-in pages too (the edge routes /api/auth/* there).
+  IDENTITY_PASSKEY_WEB_ORIGINS: 'http://localhost:3001',
 });
 
 class SoftwareAuthenticator extends Authenticator {
@@ -274,6 +276,12 @@ describe('passkeys', () => {
     const { recorded } = await passkeySignIn(phone, 'https://evil.example');
     expect(recorded.status).toBe(401);
     expect(cookieValue(recorded, SESSION)).toBeUndefined();
+  });
+
+  it('accepts the same passkey on a related origin (Work host serving the sign-in page)', async () => {
+    const { recorded } = await passkeySignIn(phone, 'http://localhost:3001');
+    expect(recorded.status).toBe(200);
+    expect(passkeys.relatedOrigins()).toEqual(['http://localhost:3001']);
   });
 
   it('refuses a passkey nobody registered, alike', async () => {

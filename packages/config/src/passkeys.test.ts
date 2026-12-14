@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { parsePasskeyAndroidApps, passkeyIssues, passkeyRpId } from './passkeys.js';
+import {
+  parsePasskeyAndroidApps,
+  parsePasskeyWebOrigins,
+  passkeyIssues,
+  passkeyRpId,
+} from './passkeys.js';
 
 const FINGERPRINT = Array.from({ length: 32 }, (_, i) =>
   i.toString(16).padStart(2, '0').toUpperCase(),
@@ -73,5 +78,15 @@ describe('passkey settings (ADR-0018)', () => {
         resolved({ IDENTITY_PASSKEYS: 'disabled', IDENTITY_PASSKEY_ANDROID_APPS: 'x|y' }),
       ),
     ).toHaveLength(1);
+  });
+
+  it('reads related web origins: exact origins only, https in production', () => {
+    expect(
+      parsePasskeyWebOrigins('https://work.munaxa.com, https://control.munaxa.com/', true),
+    ).toEqual({ origins: ['https://work.munaxa.com', 'https://control.munaxa.com'], problems: [] });
+    expect(parsePasskeyWebOrigins('https://work.munaxa.com/app', true).problems).toHaveLength(1);
+    expect(parsePasskeyWebOrigins('http://work.munaxa.com', true).problems).toHaveLength(1);
+    expect(parsePasskeyWebOrigins('http://localhost:3001', false).problems).toEqual([]);
+    expect(parsePasskeyWebOrigins('work.munaxa.com', false).problems).toHaveLength(1);
   });
 });

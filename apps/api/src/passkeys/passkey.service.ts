@@ -23,6 +23,7 @@ import {
 } from '@simplewebauthn/server';
 import {
   parsePasskeyAndroidApps,
+  parsePasskeyWebOrigins,
   passkeyRpId,
   type IdentityEnvironment,
   type PasskeyAndroidApp,
@@ -191,6 +192,7 @@ const defaultName = (
 @Injectable()
 export class PasskeyService {
   private readonly androidApps: readonly PasskeyAndroidApp[];
+  private readonly webOrigins: readonly string[];
 
   public constructor(
     @Inject(SECURITY_STACK) private readonly security: SecurityStack,
@@ -203,6 +205,10 @@ export class PasskeyService {
   ) {
     // Startup has already refused a value with problems (`passkeyIssues`).
     this.androidApps = parsePasskeyAndroidApps(environment.IDENTITY_PASSKEY_ANDROID_APPS).apps;
+    this.webOrigins = parsePasskeyWebOrigins(
+      environment.IDENTITY_PASSKEY_WEB_ORIGINS,
+      environment.MUNAXA_ENV === 'production',
+    ).origins;
     // Owner rule 3: an email reset does not bring a refused password back; HR's setup code opens a
     // short window in which the new password signs in once, to add a passkey on the new phone.
     security.recovery.usePasskeyRule({
@@ -232,6 +238,7 @@ export class PasskeyService {
     const web = new URL(this.environment.MUNAXA_TOKEN_ISSUER).origin;
     return [
       web,
+      ...this.webOrigins.filter((origin) => origin !== web),
       ...this.androidApps.flatMap((app) => app.fingerprints.map((print) => androidOrigin(print))),
     ];
   }
@@ -240,6 +247,14 @@ export class PasskeyService {
    * The Digital Asset Links statement Android reads at `https://<rp id>/.well-known/assetlinks.json`
    * before an app may use these passkeys. Only when passkeys are on and an app is configured.
    */
+  /**
+   * WebAuthn related origins (`https://<rp id>/.well-known/webauthn`): the other sites that serve
+   * Identity's own pages under their own name, so a browser lets them use these passkeys.
+   */
+  public relatedOrigins(): readonly string[] {
+    return this.enabled ? this.webOrigins : [];
+  }
+
   public assetLinks(): readonly unknown[] {
     if (!this.enabled) return [];
     return this.androidApps.map((app) => ({

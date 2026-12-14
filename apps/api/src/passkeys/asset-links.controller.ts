@@ -5,6 +5,8 @@ import { PasskeyService } from './passkey.service.js';
 
 /** Served outside the `api` prefix (`createApplication`): Android reads it at the domain's root. */
 export const ASSET_LINKS_ROUTE = '.well-known/assetlinks.json';
+/** WebAuthn related origins, also at the root. */
+export const RELATED_ORIGINS_ROUTE = '.well-known/webauthn';
 
 /**
  * `GET /.well-known/assetlinks.json` on Identity's host (ADR-0018): the Digital Asset Links
@@ -22,5 +24,18 @@ export class AssetLinksController {
     if (statements.length === 0) throw new NotFoundException();
     response.setHeader('cache-control', 'public, max-age=300');
     response.status(200).type('application/json').send(JSON.stringify(statements));
+  }
+
+  /**
+   * `GET /.well-known/webauthn`: the sites, besides Identity's own host, that serve Identity's
+   * sign-in pages (the edge routes `work.munaxa.com/api/auth/*` here), so browsers that support
+   * related origins let those pages use passkeys made for Identity's host. 404 when there are none.
+   */
+  @Get(RELATED_ORIGINS_ROUTE)
+  public relatedOrigins(@Res() response: Response): void {
+    const origins = this.passkeys.relatedOrigins();
+    if (origins.length === 0) throw new NotFoundException();
+    response.setHeader('cache-control', 'public, max-age=300');
+    response.status(200).type('application/json').send(JSON.stringify({ origins }));
   }
 }

@@ -14,7 +14,12 @@ kept by default and a company able to switch passwords off once people have a pa
    (`id.munaxa.com`, `id.test.munaxa.com`; `IDENTITY_PASSKEY_RP_ID` may name a parent domain, set
    once). Passkeys are discoverable (`residentKey: required`), always with user verification, no
    attestation (`none`). Library: `@simplewebauthn/server`. Off unless `IDENTITY_PASSKEYS=enabled`:
-   every route then answers 404 and the sign-in page shows no button.
+   every route then answers 404 and the sign-in page shows no button. The edge also serves
+   Identity's pages on product hosts (`work.munaxa.com/api/auth/*`, the Control operator host);
+   those origins are listed in `IDENTITY_PASSKEY_WEB_ORIGINS` and published as WebAuthn related
+   origins at `https://<rp id>/.well-known/webauthn`, so the same passkeys work there (Chrome,
+   Edge, Safari; a browser without related-origin support shows an error and the password stays).
+   The RP id stays Identity's own host because Android reads `assetlinks.json` on it.
 2. **Stored on the person's credential**, like the password (ADR-0010 home account):
    `identity_passkey` holds the public key, the counter, transports, the AAGUID (only to name it:
    "iCloud Keychain", "Google Password Manager"), synced or not, and when it was used. At most 20
