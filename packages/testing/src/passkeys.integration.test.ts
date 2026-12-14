@@ -488,6 +488,37 @@ describe('passkeys', () => {
     await rules.setRule(org.id, 'everyone', 'test');
   });
 
+  it('removes every passkey at a reset by emailed link, and none at a setup code’s (owner, 14 Dec)', async () => {
+    const session = cookieValue(await passwordSignIn(people.other.email), SESSION)!;
+    expect((await addPasskey(session, new SoftwareAuthenticator())).status).toBe(200);
+    const who = { tenantId: org.id, userId: people.other.id };
+    const held = (await passkeys.list(who)).length;
+    expect(held).toBeGreaterThan(0);
+
+    // A setup code's reset token: kept, it is how a new phone gets a passkey.
+    await rules.markSetupToken('setup-code-reset-token-2');
+    expect(
+      await passkeys.afterPasswordReset(
+        org.id,
+        people.other.id,
+        'setup-code-reset-token-2',
+        randomUUID(),
+      ),
+    ).toBe(0);
+    expect(await passkeys.list(who)).toHaveLength(held);
+
+    // An emailed link's token: all of them go.
+    expect(
+      await passkeys.afterPasswordReset(
+        org.id,
+        people.other.id,
+        'emailed-link-token-2',
+        randomUUID(),
+      ),
+    ).toBe(held);
+    expect(await passkeys.list(who)).toHaveLength(0);
+  });
+
   it('serves the Android statement only when an app is configured', () => {
     expect(passkeys.assetLinks()).toEqual([]);
   });

@@ -141,6 +141,7 @@ export const SSO_ROUTES: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   // A product inviting a member of its organisation: a client-authenticated write that sends email.
   ['/api/auth/oidc/accounts', new Set(['POST'])],
   ['/api/auth/oidc/accounts/setup-code', new Set(['POST'])],
+  ['/api/auth/oidc/sign-in-rule', new Set(['POST'])],
   // A product creating a new customer's organisation: client-authenticated, bounded per client.
   ['/api/auth/oidc/organisations', new Set(['POST'])],
   // A native app's sign-in: the browser leg that issues codes, and the token and revoke calls.

@@ -42,6 +42,9 @@ export const isPasswordRule = (value: unknown): value is PasswordRule =>
 /** How long a spent setup code lets a passkey-only person's new password sign in. */
 export const SETUP_GRACE_MS = 30 * 60 * 1_000;
 
+/** Longer than any reset token lives, so a setup code's token is always known as one. */
+export const SETUP_TOKEN_MS = 24 * 60 * 60 * 1_000;
+
 /** The roles that make somebody "admins and HR" for the rule, besides an administration grant. */
 const ADMIN_AND_HR_ROLES: ReadonlySet<string> = new Set<string>(WORK_PRIVILEGED_ROLES);
 
@@ -214,6 +217,23 @@ export class SignInRules {
       }
     }
     return { people: rows.length, peopleWithPasskey, adminsAndHr, adminsAndHrWithPasskey };
+  }
+
+  /**
+   * Remembers that `resetToken` came from a setup code, not an emailed link, for as long as such a
+   * token can be used: an emailed reset removes the person's passkeys (owner, 14 Dec 2026), a setup
+   * code's does not (it is how a person adds one on a new phone).
+   */
+  public async markSetupToken(resetToken: string): Promise<void> {
+    await this.security.cache.set(this.setupTokenKey(resetToken), 1, { ttl: SETUP_TOKEN_MS });
+  }
+
+  public async fromSetupCode(resetToken: string): Promise<boolean> {
+    return (await this.security.cache.get<unknown>(this.setupTokenKey(resetToken))) !== undefined;
+  }
+
+  private setupTokenKey(resetToken: string): string {
+    return cacheKey('auth', 'passkey-setup-token', sha256Hex(resetToken));
   }
 
   private graceKey(home: { readonly tenantId: TenantId; readonly userId: UserId }): string {

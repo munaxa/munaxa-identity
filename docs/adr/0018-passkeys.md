@@ -75,6 +75,28 @@ kept by default and a company able to switch passwords off once people have a pa
   with a passkey still works on those hosts.
 - Open, the owner's call: whether an emailed password reset should also remove passkeys.
 
+## An emailed reset removes the passkeys (owner, 14 Dec 2026)
+
+Review M-1 follow-up, owner answer "Yes": a password reset by emailed link also removes every
+passkey of the person (at their credential home), so a passkey added by somebody who learnt the
+password does not outlive the reset. It is audited as `auth.mfa.removed` (method `passkey`, reason
+`password-reset-email`), and the "password changed" email says the passkeys went too. A reset
+token that came from a setup code (remembered for 24 hours when the code is redeemed) keeps them:
+that is how a person adds a passkey on a new phone. People the organisation's rule covers cannot
+reset by email at all, so nothing changes for them. A failure to remove is logged and never undoes
+the reset.
+
+## School's setting (14 Dec 2026)
+
+School's administrators sign in to School and their roles live in School, so School cannot use the
+organisation API (which takes a Work administrator's own token). School reads and sets the rule the
+way it already invites staff and issues setup codes: `POST /api/auth/oidc/sign-in-rule` with its
+client secret, for the organisation it serves only, by a client in `IDENTITY_OIDC_INVITE_CLIENTS`,
+with School's own user id in the audit event. School lets only its school administrators change it.
+Identity cannot ask that administrator to confirm it is them; that is accepted because the rule only
+ever refuses the password of somebody who already has a passkey, so no setting locks anybody out.
+The rule is the organisation's: a company with Work and School sees the same setting in both.
+
 ## Not changed
 
 - A password session already signed in stays signed in when a rule is switched on (phones stay

@@ -223,14 +223,47 @@ export class PasskeyService {
         return this.rules.setupGraceToken(home, token);
       },
       setupCodeRedeemed: async (tenantId, userId, token) => {
+        await this.rules.markSetupToken(token);
         const home = await this.security.homes.home(tenantId, userId);
         if (home !== undefined) await this.rules.openSetupGrace(home, token);
       },
+      // Owner, 14 Dec 2026: a reset by emailed link removes every passkey, so one added by somebody
+      // who learnt the password does not outlive the reset (review M-1 follow-up). A setup code's
+      // reset keeps them: it is how a person adds one on a new phone.
+      passwordReset: (tenantId, userId, token, correlationId) =>
+        this.afterPasswordReset(tenantId, userId, token, correlationId),
     });
   }
 
   public get enabled(): boolean {
     return this.environment.IDENTITY_PASSKEYS === 'enabled';
+  }
+
+  /**
+   * After a password reset with `token`: an emailed link's reset removes every passkey of the
+   * person and answers how many (owner, 14 Dec 2026); a setup code's reset removes none.
+   */
+  public async afterPasswordReset(
+    tenantId: TenantId,
+    userId: UserId,
+    token: string,
+    correlationId: string,
+  ): Promise<number> {
+    if (await this.rules.fromSetupCode(token)) return 0;
+    const home = (await this.security.homes.home(tenantId, userId)) ?? { tenantId, userId };
+    const removed = await this.store.removeAll(home.tenantId, home.userId);
+    if (removed > 0) {
+      await this.security.audit.write(
+        anonymousAuditEvent(home.tenantId, toCorrelationId(correlationId), {
+          name: 'auth.mfa.removed',
+          outcome: 'success',
+          actor: { kind: 'user', id: home.userId },
+          target: { type: 'account', id: home.userId },
+          payload: { method: 'passkey', passkeysRemoved: removed, reason: 'password-reset-email' },
+        }),
+      );
+    }
+    return removed;
   }
 
   public get rpId(): string {
