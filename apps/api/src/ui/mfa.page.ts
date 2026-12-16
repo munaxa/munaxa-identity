@@ -9,6 +9,7 @@
  * They are drawn in the shared Identity frame (`layout.ts`), the same card as the sign-in page.
  */
 
+import { codeField } from './code-field.js';
 import { alert, escapeHtml as escape, field, frame } from './layout.js';
 import { pageProduct, type Product } from './product.js';
 import { qrSvg } from './qr-code.js';
@@ -95,20 +96,8 @@ const COPY = {
   },
 } as const;
 
-/**
- * The six-digit code (owner, 1 Dec 2026: "change the field to 6 digits"). One real input, drawn
- * over six boxes: typing moves along the boxes by itself, a pasted or autofilled code (iOS and
- * Android offer \`one-time-code\`) fills all six at once, a screen reader hears one labelled field,
- * and the page still needs no script. Digits run left to right on Arabic pages too.
- */
-export const codeField = (label: string, required: boolean): string =>
-  `<div class="field otp-field">
-      <label for="code">${escape(label)}${required ? '<span class="req" aria-hidden="true">*</span>' : ''}</label>
-      <div class="otp">
-        <div class="cells" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span></div>
-        <input id="code" name="code" dir="ltr" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" spellcheck="false"${required ? ' required' : ''} autofocus>
-      </div>
-    </div>`;
+/** The six-digit code field lives in `code-field.ts` (three boxes, a dash, three boxes). */
+export { codeField } from './code-field.js';
 
 export const mfaPage = (options: MfaPageOptions): string => {
   const copy = COPY[options.language];

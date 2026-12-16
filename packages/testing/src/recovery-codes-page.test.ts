@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { CODE_SCRIPT } from '../../../apps/api/src/ui/code-field.js';
 import { twoStepResetEmail } from '../../../apps/api/src/delivery/messages.js';
 import { recoveryCodesPage } from '../../../apps/api/src/ui/recovery-codes.page.js';
 import { signedInPage } from '../../../apps/api/src/ui/signed-in.page.js';
@@ -27,7 +28,9 @@ describe('the "Recovery codes" page', () => {
     expect(html).toContain('autocomplete="one-time-code"');
     expect(html).toContain('name="recoveryCode"');
     expect(html).toContain('<input type="hidden" name="product" value="work">');
-    expect(html).not.toContain('<script');
+    // The only script is the code boxes' own (owner, 16 Dec 2026), allowed by its hash.
+    expect(html.match(/<script/g)).toHaveLength(1);
+    expect(html).toContain(`<script>${CODE_SCRIPT}</script>`);
   });
 
   it('warns when none are left', () => {
