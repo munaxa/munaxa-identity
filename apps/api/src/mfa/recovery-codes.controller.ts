@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { safeReturnTo } from '../auth/auth.controller.js';
 import { SESSION_COOKIE } from '../auth/cookies.js';
 import { LOGGER } from '../tokens.js';
-import { withPageCsp } from '../ui/layout.js';
+import { withCodePageCsp } from '../ui/code-field.js';
 import { mfaPage } from '../ui/mfa.page.js';
 import { productOf, type Product } from '../ui/product.js';
 import {
@@ -123,7 +123,7 @@ export class RecoveryCodesController {
         this.back(response, view, started.refusal);
         return;
       }
-      withPageCsp(response)
+      withCodePageCsp(response)
         .status(200)
         .type('html')
         .send(
@@ -231,7 +231,7 @@ export class RecoveryCodesController {
       }
       response.setHeader('cache-control', 'no-store');
       response.setHeader('referrer-policy', 'same-origin');
-      withPageCsp(response)
+      withCodePageCsp(response)
         .status(200)
         .type('html')
         .send(
@@ -252,7 +252,7 @@ export class RecoveryCodesController {
   // -----------------------------------------------------------------------------------------------
 
   private render(response: Response, options: RecoveryCodesPageOptions): void {
-    withPageCsp(response).status(200).type('html').send(recoveryCodesPage(options));
+    withCodePageCsp(response).status(200).type('html').send(recoveryCodesPage(options));
   }
 
   /** Back to the page with a reason; a refusal that is not about the answer reads as "again". */
@@ -302,7 +302,7 @@ export class RecoveryCodesController {
       );
       if (!response.headersSent) {
         response.setHeader('retry-after', '15');
-        withPageCsp(response)
+        withCodePageCsp(response)
           .status(503)
           .type('html')
           .send(recoveryCodesPage({ ...view, state: { kind: 'unavailable' } }));

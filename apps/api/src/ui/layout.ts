@@ -186,17 +186,36 @@ const STYLES = `
               mask: url(${SHIELD_MARK_MASK}) center / contain no-repeat; }
   header.centred { align-items: flex-start; text-align: start; }
   .otp-field { container-type: inline-size; }
-  .otp { --gap: .625rem; --cell: min(3.25rem, calc((100cqw - 5 * var(--gap)) / 6)); position: relative; direction: ltr;
+  /* Two-step code (owner, 16 Dec 2026): six rounded gray boxes, a dash between the third and the
+     fourth, and no coloured ring when typing starts. Without the script (code-field.ts) the boxes
+     sit evenly and the digits are typed straight over them; with it (.live) the dash appears and
+     the digits are drawn inside the boxes. */
+  .otp { --gap: .625rem; --dash: 1.25rem; --cell: min(3.25rem, calc((100cqw - 5 * var(--gap)) / 6));
+         --cell-bg: #eef0f3; position: relative; direction: ltr;
          width: calc(6 * var(--cell) + 5 * var(--gap)); height: 3.75rem; overflow: clip; }
-  .otp .cells { position: absolute; inset: 0; display: flex; gap: var(--gap); pointer-events: none; }
-  .otp .cells span { flex: 0 0 var(--cell); border: 1px solid var(--input); border-radius: .75rem;
-                     background: var(--card); box-shadow: 0 1px 2px 0 rgb(16 24 40 / .05); }
-  .otp:focus-within .cells span { border-color: var(--ring); box-shadow: 0 0 0 3px rgb(var(--shadow-tint) / .14); }
+  .otp .cells { position: absolute; inset: 0; display: flex; align-items: stretch; gap: var(--gap); pointer-events: none; }
+  .otp .cells span { position: relative; display: flex; align-items: center; justify-content: center;
+                     flex: 0 0 var(--cell); border: 0; border-radius: .875rem; background: var(--cell-bg);
+                     color: var(--foreground); font: 600 1.5rem/1 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .otp .cells .dash { display: none; }
   .otp input { position: absolute; top: 0; left: 0; width: calc(100% + var(--cell) + var(--gap)); height: 100%;
                padding: 0 0 0 calc((var(--cell) - 1ch) / 2); border: 0; border-radius: 0; background: transparent;
                box-shadow: none; outline: none; color: var(--foreground);
                font: 600 1.375rem/1 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
                letter-spacing: calc(var(--cell) + var(--gap) - 1ch); }
+  .otp input:focus, .otp input:focus-visible { border: 0; box-shadow: none; outline: none; }
+  .otp.live { --cell: min(3.25rem, calc((100cqw - 6 * var(--gap) - var(--dash)) / 6));
+              width: calc(6 * var(--cell) + 6 * var(--gap) + var(--dash)); }
+  .otp.live .cells .dash { display: block; flex: 0 0 var(--dash); align-self: center; height: 2px;
+                           border-radius: 1px; background: var(--muted-foreground); }
+  .otp.live input { width: 100%; padding: 0; letter-spacing: normal; color: transparent; caret-color: transparent;
+                    -webkit-text-fill-color: transparent; }
+  .otp.live input::selection { background: transparent; }
+  .otp.live:focus-within .cells span.next::after { content: ""; width: 2px; height: 1.5rem; border-radius: 1px;
+                                                   background: var(--foreground); animation: otp-caret 1s steps(1) infinite; }
+  @keyframes otp-caret { 50% { opacity: 0; } }
+  @media (prefers-reduced-motion: reduce) { .otp.live:focus-within .cells span.next::after { animation: none; } }
+  @media (prefers-color-scheme: dark) { .otp { --cell-bg: rgb(255 255 255 / .08); } }
   details.alt summary { cursor: pointer; font-size: .875rem; font-weight: 500; color: var(--link); }
   details.alt[open] summary { margin-bottom: .75rem; }
   .side .lockup, .side .brand { position: relative; }

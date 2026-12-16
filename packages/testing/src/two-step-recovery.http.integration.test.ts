@@ -14,6 +14,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { APPLICATION_URL, OWNER_URL, createOrganisation } from './index.js';
 import { loadEnvironment } from '../../config/src/index.js';
+import { CODE_PAGE_CSP } from '../../../apps/api/src/ui/code-field.js';
 import type { createApplication as CreateApplication } from '../../../apps/api/src/application.js';
 import type { AuthService as AuthServiceType } from '../../../apps/api/src/auth/auth.service.js';
 import type { resolvePrincipal as ResolvePrincipal } from '../../../apps/api/src/auth/principal.js';
@@ -664,7 +665,9 @@ describe('the "Recovery codes" page', () => {
     expect(html).toContain('data-product="work"');
     expect(html).toContain('You have 10 of 10 recovery codes left.');
     expect(html).toContain('action="/api/auth/mfa/recovery-codes/new"');
-    expect(html).not.toContain('<script');
+    // The only script is the code boxes' own, and the policy allows exactly it.
+    expect(html.match(/<script/g)).toHaveLength(1);
+    expect(shown.headers.get('content-security-policy')).toBe(CODE_PAGE_CSP);
 
     // A wrong code is refused and changes nothing.
     const wrong = await submit(member.token, {

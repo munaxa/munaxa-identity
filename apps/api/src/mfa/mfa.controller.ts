@@ -32,7 +32,7 @@ import {
   type MfaRefusal,
   type RequestContext,
 } from './mfa-flow.service.js';
-import { withPageCsp } from '../ui/layout.js';
+import { withCodePageCsp } from '../ui/code-field.js';
 
 /**
  * The MFA API.
@@ -320,7 +320,7 @@ export class MfaController {
   private page(response: Response, status: number, options: MfaPageOptions): void {
     response.setHeader('cache-control', 'no-store');
     response.setHeader('referrer-policy', 'same-origin');
-    withPageCsp(response).status(status).type('html').send(mfaPage(options));
+    withCodePageCsp(response).status(status).type('html').send(mfaPage(options));
   }
 
   /**

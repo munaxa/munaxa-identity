@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { CODE_PAGE_CSP, CODE_SCRIPT } from '../../../apps/api/src/ui/code-field.js';
 import { mfaPage } from '../../../apps/api/src/ui/mfa.page.js';
 
 /**
@@ -58,8 +59,18 @@ describe('the two-step page design', () => {
       /<input id="code" name="code" dir="ltr" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="\[0-9\]\{6\}"/,
     );
     expect(
-      page.match(/<div class="cells" aria-hidden="true">(<span><\/span>){6}<\/div>/),
+      page.match(
+        /<div class="cells" aria-hidden="true">(<span><\/span>){3}<i class="dash"><\/i>(<span><\/span>){3}<\/div>/,
+      ),
     ).not.toBeNull();
+  });
+
+  it('draws three boxes, a dash, three boxes, with only its own hashed script (16 Dec 2026)', () => {
+    const page = mfaPage(base);
+    expect(page.match(/<script/g)).toHaveLength(1);
+    expect(page).toContain(`<script>${CODE_SCRIPT}</script>`);
+    expect(CODE_PAGE_CSP).toMatch(/; script-src 'sha256-[A-Za-z0-9+/]+=*'$/);
+    expect(CODE_PAGE_CSP).not.toContain('unsafe-inline');
   });
 
   it('keeps the recovery code, one click away', () => {
