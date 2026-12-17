@@ -29,12 +29,14 @@ FROM node:22-alpine@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d
 # BusyBox is raised to 1.37.0-r32 (2 Dec 2026) on the same terms: the pinned image ships 1.37.0-r31,
 # which the CI image scan of 2 Dec 2026 (Grype) reports with CVE-2026-140044 (HIGH) in busybox,
 # busybox-binsh and ssl_client, fixed in 1.37.0-r32.
+# Moved to 1.37.0-r34 (17 Dec 2026): Alpine replaced r32 in v3.24/main, so the r32 pin no longer resolves; r34 keeps
+# the CVE-2026-140044 fix and adds CVE-2026-38754 (r33) and CVE-2026-38753 (r34) (aports 3.24-stable main/busybox secfixes).
 # The split is the point: `apk list -I <name>` prints `<name>-<version> <arch> ...` and $1 is the first word.
 # hadolint ignore=SC2046
 RUN apk add --no-cache 'zlib=1.4-r0' 'libssl3=3.5.10-r0' 'libcrypto3=3.5.10-r0' \
-      'busybox=1.37.0-r32' 'busybox-binsh=1.37.0-r32' 'ssl_client=1.37.0-r32' && \
+      'busybox=1.37.0-r34' 'busybox-binsh=1.37.0-r34' 'ssl_client=1.37.0-r34' && \
     for want in zlib=1.4-r0 libssl3=3.5.10-r0 libcrypto3=3.5.10-r0 \
-      busybox=1.37.0-r32 busybox-binsh=1.37.0-r32 ssl_client=1.37.0-r32; do \
+      busybox=1.37.0-r34 busybox-binsh=1.37.0-r34 ssl_client=1.37.0-r34; do \
       name="${want%%=*}" && set -- $(apk list -I "$name" 2>/dev/null) && installed="${1#"$name"-}" && \
       if [ "$installed" != "${want#*=}" ]; then \
         echo "$name is '$installed', expected ${want#*=}" >&2; exit 1; \
