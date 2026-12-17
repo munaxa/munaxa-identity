@@ -19,6 +19,7 @@ import { oidcErrorPage } from '../ui/oidc-error.page.js';
 import { NativeExchangeService, TOKEN_EXCHANGE_GRANT } from './native-exchange.service.js';
 import { OidcAccountsService } from './oidc-accounts.service.js';
 import { OidcOrganisationsService } from './oidc-organisations.service.js';
+import { OidcWorkOwnerService } from './oidc-work-owner.service.js';
 import { OidcSetupCodeService } from './oidc-setup-code.service.js';
 import { OidcSignInRuleService } from './oidc-sign-in-rule.service.js';
 import {
@@ -39,6 +40,7 @@ import {
  *     POST /api/auth/oidc/accounts/setup-code                client: setup code for its no-email login
  *     POST /api/auth/oidc/sign-in-rule                       client: read or set the passkey rule (ADR-0018)
  *     POST /api/auth/oidc/organisations                      client: a new customer's own organisation
+ *     POST /api/auth/oidc/work-owner                         Work's client: that customer's first administrator
  *
  * All five answer 404 unless `IDENTITY_OIDC_PROVIDER=enabled`; `accounts` also needs
  * `IDENTITY_OIDC_ACCOUNT_INVITES=enabled` (`OidcAccountsService`).
@@ -51,6 +53,7 @@ export class OidcProviderController {
     private readonly setupCodes: OidcSetupCodeService,
     private readonly signInRule: OidcSignInRuleService,
     private readonly organisations: OidcOrganisationsService,
+    private readonly workOwner: OidcWorkOwnerService,
     private readonly exchange: NativeExchangeService,
   ) {}
 
@@ -251,6 +254,24 @@ export class OidcProviderController {
   ): Promise<void> {
     if (!this.organisations.enabled) throw new NotFoundException();
     const outcome = await this.organisations.create(body ?? {}, authorization, contextOf(request));
+    response.setHeader('cache-control', 'no-store');
+    if (outcome.ok) {
+      response.status(outcome.status).json(outcome.body);
+      return;
+    }
+    if (outcome.status === 401) response.setHeader('www-authenticate', 'Basic realm="identity"');
+    response.status(outcome.status).json({ error: outcome.error });
+  }
+
+  @Post('work-owner')
+  public async giveWorkOwner(
+    @Body() body: Record<string, unknown>,
+    @Headers('authorization') authorization: string | undefined,
+    @Req() request: Request,
+    @Res() response: Response,
+  ): Promise<void> {
+    if (!this.workOwner.enabled) throw new NotFoundException();
+    const outcome = await this.workOwner.give(body ?? {}, authorization, contextOf(request));
     response.setHeader('cache-control', 'no-store');
     if (outcome.ok) {
       response.status(outcome.status).json(outcome.body);

@@ -1,5 +1,14 @@
 # A new Munaxa Work customer
 
+**In the cloud, Munaxa Control does all of this by itself (17 Dec 2026).** An operator chooses
+"New customer" in Control, ticks Work "in the cloud" and types the owner's address. Work's
+deployment collects the request from Control, asks Identity for the organisation
+(`POST /api/auth/oidc/organisations`), gives the owner the Work roles, `work-org-admin` and the
+invitation (`POST /api/auth/oidc/work-owner`, `OidcWorkOwnerService`, the same steps as below),
+binds its own tenant, and tells Control. Its client must be a `work-` client serving `*`, named in
+`IDENTITY_OIDC_ORGANISATION_CLIENTS`. The steps below are the manual way, for an environment where
+that is not switched on, or to finish a request by hand.
+
 One guarded command makes the customer's Identity side; one printed Work command binds its Work
 tenant; Munaxa Control records the commercial side. Nobody chooses the owner's password: the owner
 is emailed a link and chooses their own, which also marks their address checked (Work walkthrough
