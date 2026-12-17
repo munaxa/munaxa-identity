@@ -20,7 +20,10 @@
 # Alpine replaces 1.4-r0 the build fails here, loudly, instead of quietly shipping something else.
 # apk verifies the package signature against the keys already in the pinned image; nothing else is
 # added or upgraded. .github/scripts/verify-image.sh checks the result in CI and before publishing.
-FROM node:22-alpine@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a AS base
+# Base moved 17 Dec 2026 to node:22-alpine3.24 (Node 22.24.0, Alpine 3.24.4, published 9 Dec 2026): the CI scan
+# (Grype) reports CVE-2026-143941, -143942, -143943 and -143948 (HIGH) in Node 22.23.5, fixed in 22.24.0.
+# The alpine3.24 tag keeps the same Alpine release (plain node:22-alpine moved to Alpine 3.25), so the package pins below still apply.
+FROM node:22-alpine3.24@sha256:c61d3350ca158f233d0089b94230c2225bbad04cf25d7c7b9f7dd1a113ff8a75 AS base
 # OpenSSL is raised to 3.5.10-r0 (1 Dec 2026, Alpine v3.24/main; fixes CVE-2026-107493, -107494, -121482, -124709 and -84786) on the same terms: the pinned image ships libssl3 and libcrypto3
 # 3.5.9-r0, which the CI image scan of 20 Nov 2026 (Grype) reports with 4 HIGH findings
 # (CVE-2026-88823, CVE-2026-95691, CVE-2026-95692, CVE-2026-107496), all fixed in Alpine's 3.5.9-r1
@@ -29,12 +32,14 @@ FROM node:22-alpine@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d
 # BusyBox is raised to 1.37.0-r32 (2 Dec 2026) on the same terms: the pinned image ships 1.37.0-r31,
 # which the CI image scan of 2 Dec 2026 (Grype) reports with CVE-2026-140044 (HIGH) in busybox,
 # busybox-binsh and ssl_client, fixed in 1.37.0-r32.
+# Moved to 1.37.0-r34 (17 Dec 2026): Alpine replaced r32 in v3.24/main, so the r32 pin no longer resolves; r34 keeps
+# the CVE-2026-140044 fix and adds CVE-2026-38754 (r33) and CVE-2026-38753 (r34) (aports 3.24-stable main/busybox secfixes).
 # The split is the point: `apk list -I <name>` prints `<name>-<version> <arch> ...` and $1 is the first word.
 # hadolint ignore=SC2046
 RUN apk add --no-cache 'zlib=1.4-r0' 'libssl3=3.5.10-r0' 'libcrypto3=3.5.10-r0' \
-      'busybox=1.37.0-r32' 'busybox-binsh=1.37.0-r32' 'ssl_client=1.37.0-r32' && \
+      'busybox=1.37.0-r34' 'busybox-binsh=1.37.0-r34' 'ssl_client=1.37.0-r34' && \
     for want in zlib=1.4-r0 libssl3=3.5.10-r0 libcrypto3=3.5.10-r0 \
-      busybox=1.37.0-r32 busybox-binsh=1.37.0-r32 ssl_client=1.37.0-r32; do \
+      busybox=1.37.0-r34 busybox-binsh=1.37.0-r34 ssl_client=1.37.0-r34; do \
       name="${want%%=*}" && set -- $(apk list -I "$name" 2>/dev/null) && installed="${1#"$name"-}" && \
       if [ "$installed" != "${want#*=}" ]; then \
         echo "$name is '$installed', expected ${want#*=}" >&2; exit 1; \
