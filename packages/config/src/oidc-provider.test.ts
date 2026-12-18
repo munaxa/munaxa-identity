@@ -124,6 +124,35 @@ describe('Identity as an OIDC provider: configuration', () => {
     );
   });
 
+  it('joins the cloud client secrets too, from their own entry', () => {
+    const school = secret();
+    const docs = secret();
+    const work = secret();
+    const clients = `school-a|acme|${REDIRECT}; docs-acme|acme|${REDIRECT}; work-nonprod|*|${REDIRECT}`;
+    const environment = loadEnvironment({
+      ...enabled(clients, `school-a=${school}`),
+      IDENTITY_OIDC_CLIENT_SECRETS_EXTRA: `docs-acme=${docs}`,
+      IDENTITY_OIDC_CLIENT_SECRETS_CLOUD: `work-nonprod=${work}`,
+    });
+    const parsed = parseOidcClients(
+      environment.IDENTITY_OIDC_CLIENTS,
+      oidcClientSecrets(environment),
+    );
+    expect(parsed.problems).toEqual([]);
+    expect(parsed.clients.map((client) => client.clientId)).toEqual([
+      'school-a',
+      'docs-acme',
+      'work-nonprod',
+    ]);
+    expect(() =>
+      loadEnvironment({
+        ...enabled(clients, `school-a=${school},work-nonprod=${work}`),
+        IDENTITY_OIDC_CLIENT_SECRETS_EXTRA: `docs-acme=${docs}`,
+        IDENTITY_OIDC_CLIENT_SECRETS_CLOUD: `work-nonprod=${work}`,
+      }),
+    ).toThrowError(/work-nonprod is listed twice/);
+  });
+
   it('requires https redirect URIs in production', () => {
     const problems = parseOidcClients(`docs|acme|http://docs.example/cb`, `docs=${secret()}`);
     expect(problems.problems).toEqual([]);
