@@ -34,6 +34,7 @@ import { OidcAccountsService } from './oidc/oidc-accounts.service.js';
 import { OidcSetupCodeService } from './oidc/oidc-setup-code.service.js';
 import { OidcSignInRuleService } from './oidc/oidc-sign-in-rule.service.js';
 import { OidcOrganisationsService } from './oidc/oidc-organisations.service.js';
+import { OidcWorkOwnerService } from './oidc/oidc-work-owner.service.js';
 import { OidcProviderService } from './oidc/oidc-provider.service.js';
 import { SsoController } from './sso/sso.controller.js';
 import { OrganisationAccountsController } from './organisation/organisation-accounts.controller.js';
@@ -101,6 +102,7 @@ import { ENVIRONMENT, LOGGER, SECURITY_STACK } from './tokens.js';
     OidcSetupCodeService,
     OidcSignInRuleService,
     OidcOrganisationsService,
+    OidcWorkOwnerService,
     OrganisationRolesService,
     OrganisationAccountsService,
     OrganisationTwoStepService,
