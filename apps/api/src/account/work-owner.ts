@@ -4,7 +4,13 @@ import { randomUUID } from 'node:crypto';
 
 import type { IdentityEnvironment } from '@identity/config';
 import { anonymousAuditEvent } from '@munaxa/audit';
-import { toCorrelationId, type CorrelationId, type TenantId, type UserId } from '@munaxa/types';
+import {
+  cacheKey,
+  toCorrelationId,
+  type CorrelationId,
+  type TenantId,
+  type UserId,
+} from '@munaxa/types';
 
 import { accountSessionFits } from '../auth/session-size.js';
 import type { PrismaService } from '../persistence/prisma.service.js';
@@ -48,7 +54,8 @@ export type WorkOwnerRefusal =
   | 'owner_disabled'
   | 'owner_not_created'
   | 'administrator_exists'
-  | 'session_too_large';
+  | 'session_too_large'
+  | 'busy';
 
 export class WorkOwnerRefused extends Error {
   public constructor(public readonly reason: WorkOwnerRefusal) {
@@ -115,9 +122,36 @@ export const setUpWorkOwner = async (
   input: WorkOwnerInput,
   roles: readonly WorkRoleDefinition[] = productionWorkRoles(),
 ): Promise<WorkOwnerResult> => {
+  // One set-up per organisation at a time (review L-5): two calls racing for one organisation
+  // could otherwise each pass the administrator check before either assigns the role.
+  const lock = cacheKey('oidc', 'work-owner', input.tenantId);
+  if (!(await deps.security.cache.setIfAbsent(lock, 1, { ttl: WORK_OWNER_LOCK_MS }))) {
+    throw new WorkOwnerRefused('busy');
+  }
+  try {
+    return await setUpLocked(deps, input, roles);
+  } finally {
+    await deps.security.cache.delete(lock);
+  }
+};
+
+/** How long a set-up holds its organisation's lock at most, should the process die holding it. */
+const WORK_OWNER_LOCK_MS = 60_000;
+
+const setUpLocked = async (
+  deps: WorkOwnerDeps,
+  input: WorkOwnerInput,
+  roles: readonly WorkRoleDefinition[],
+): Promise<WorkOwnerResult> => {
   const out = deps.out ?? (() => undefined);
   const correlationId = input.correlationId ?? toCorrelationId(`corr-${randomUUID()}`);
   const invitations = new AccountInvitations(deps.security, deps.prisma);
+
+  // Checked first, before any role or account is written (review L-5): an organisation somebody
+  // else already administers is refused with nothing changed. Checked again below, once the
+  // owner's account exists, for an account made in between.
+  const known = await invitations.find(input.tenantId, input.owner.email);
+  await refuseOtherAdministrators(deps, input.tenantId, known?.id);
 
   for (const role of roles) {
     await deps.security.roles.defineRole({
@@ -171,14 +205,18 @@ const ownerAccount = async (
 const refuseOtherAdministrators = async (
   deps: WorkOwnerDeps,
   tenantId: TenantId,
-  ownerId: UserId,
+  ownerId: UserId | undefined,
 ): Promise<void> => {
   const administering = (await deps.security.roles.listRoles(tenantId))
     .filter((role) => role.permissions.includes(ADMINISTRATION_GRANT))
     .map((role) => role.id);
   const holders = await deps.prisma.withTenant(tenantId, (tx) =>
     tx.identityRoleAssignment.findMany({
-      where: { tenantId, role: { key: { in: administering } }, accountId: { not: ownerId } },
+      where: {
+        tenantId,
+        role: { key: { in: administering } },
+        ...(ownerId === undefined ? {} : { accountId: { not: ownerId } }),
+      },
       select: { accountId: true },
       take: 1,
     }),

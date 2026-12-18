@@ -75,6 +75,7 @@ const REFUSALS: Readonly<Record<WorkOwnerRefusal, string>> = {
   administrator_exists:
     'This organisation already has a Munaxa Work administrator. Its administrators manage roles themselves; nothing more was changed.',
   session_too_large: "Refused: work-org-admin would not fit the owner's session cookie",
+  busy: 'Another set-up of this organisation is running; try again in a minute',
 };
 
 /** The production Work roles, as an operator error when the artifact is unusable. */

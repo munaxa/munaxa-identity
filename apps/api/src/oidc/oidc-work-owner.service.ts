@@ -74,6 +74,7 @@ const REFUSED: Readonly<Record<WorkOwnerRefusal, { status: 409 | 503; error: str
   owner_not_created: { status: 503, error: 'owner_unavailable' },
   administrator_exists: { status: 409, error: 'administrator_exists' },
   session_too_large: { status: 409, error: 'session_too_large' },
+  busy: { status: 503, error: 'try_again' },
 };
 
 @Injectable()

@@ -199,14 +199,25 @@ describe('Work gives a new cloud customer its first administrator', () => {
   it('never hands a company that has a Work administrator to another address', async () => {
     const key = `taken-${run}`;
     expect((await post('organisations', { key, name: 'Taken Co' })).status).toBe(201);
-    expect(
-      (await post('work-owner', { organisation: key, email: `first-${run}@example.test` })).status,
-    ).toBe(200);
+    const first = await post('work-owner', {
+      organisation: key,
+      email: `first-${run}@example.test`,
+    });
+    expect(first.status).toBe(200);
+    const { organisationId } = (await first.json()) as { organisationId: string };
     const other = `other-${run}@example.test`;
     const refused = await post('work-owner', { organisation: key, email: other });
     expect(refused.status).toBe(409);
     expect(await refused.json()).toEqual({ error: 'administrator_exists' });
     expect(await invitationsTo(other)).toBe(0);
+    // Refused before anything is written (review L-5): no account was made for the other address.
+    expect(
+      await asOwner(
+        organisationId,
+        'select 1 from identity_account where tenant_id = $1 and identifier_normalized = $2',
+        [organisationId, other],
+      ),
+    ).toEqual([]);
   });
 
   it('acts only in an organisation the client serves', async () => {
