@@ -47,6 +47,12 @@ export const OIDC_PROVIDER_FIELDS = {
    * existing ones. A client listed in both is refused at startup, like one listed twice.
    */
   IDENTITY_OIDC_CLIENT_SECRETS_EXTRA: string({ secret: true, default: '', minLength: 0 }),
+  /**
+   * A third such list, for the products' own multi-organisation (`*`) clients that make new
+   * customers (Work and Docs cloud setup). Their secrets are generated inside the cloud account into
+   * a store entry of their own, so they never join an entry an operator wrote by hand.
+   */
+  IDENTITY_OIDC_CLIENT_SECRETS_CLOUD: string({ secret: true, default: '', minLength: 0 }),
   /** How long an authorization code may wait to be redeemed. One minute; codes are single use. */
   IDENTITY_OIDC_CODE_TTL: duration({ default: 60 * 1_000 }),
   /** The id token's lifetime. It is redeemed at once by the product, never kept. */
@@ -97,12 +103,17 @@ export const inviteClientIds = (value: string): string[] =>
     .map((entry) => entry.trim())
     .filter((entry) => entry !== '');
 
-/** Every client secret this deployment holds: the main list and the extra one, joined. */
+/** Every client secret this deployment holds: the main list, the extra one and the cloud one, joined. */
 export const oidcClientSecrets = (view: {
   readonly IDENTITY_OIDC_CLIENT_SECRETS: string;
   readonly IDENTITY_OIDC_CLIENT_SECRETS_EXTRA?: string | undefined;
+  readonly IDENTITY_OIDC_CLIENT_SECRETS_CLOUD?: string | undefined;
 }): string =>
-  [view.IDENTITY_OIDC_CLIENT_SECRETS, view.IDENTITY_OIDC_CLIENT_SECRETS_EXTRA ?? '']
+  [
+    view.IDENTITY_OIDC_CLIENT_SECRETS,
+    view.IDENTITY_OIDC_CLIENT_SECRETS_EXTRA ?? '',
+    view.IDENTITY_OIDC_CLIENT_SECRETS_CLOUD ?? '',
+  ]
     .map((value) => value.trim())
     .filter((value) => value !== '')
     .join(',');
@@ -217,6 +228,7 @@ interface OidcView {
   readonly IDENTITY_OIDC_CLIENTS: string;
   readonly IDENTITY_OIDC_CLIENT_SECRETS: string;
   readonly IDENTITY_OIDC_CLIENT_SECRETS_EXTRA?: string | undefined;
+  readonly IDENTITY_OIDC_CLIENT_SECRETS_CLOUD?: string | undefined;
   readonly IDENTITY_OIDC_CODE_TTL: number;
   readonly IDENTITY_OIDC_ID_TOKEN_TTL: number;
   readonly IDENTITY_OIDC_ACCOUNT_INVITES: 'enabled' | 'disabled';

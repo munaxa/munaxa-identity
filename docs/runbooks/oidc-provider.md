@@ -32,7 +32,11 @@ id gets the Munaxa Group look. The look decides nothing else.
    `IDENTITY_OIDC_CLIENT_SECRETS_EXTRA` takes more `client_id=<secret>` entries and is joined to
    `IDENTITY_OIDC_CLIENT_SECRETS`. Give each relying party its own secret store entry (for example
    School's in one, Docs' in another), so adding a client never needs anybody to read, copy or
-   regenerate the others. A client listed in both is refused at startup.
+   regenerate the others. A client listed in two lists is refused at startup.
+
+   `IDENTITY_OIDC_CLIENT_SECRETS_CLOUD` is a third such list, for the products' own `*` clients that
+   make new customers (Work and Docs cloud setup). Its entry is generated inside AWS by the
+   platform Terraform and is never written or read by a person.
 
 3. Docs, as that tenant's administrator (`PUT /api/v1/admin/identity-provider`):
    issuer `https://<identity host>`, discovery URL
