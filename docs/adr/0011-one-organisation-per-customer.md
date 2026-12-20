@@ -86,5 +86,6 @@ deletion that is due. Each close that changes something writes one row to
 `identity_organisation_closure` (organisation id and key, client, deletion, result, accounts removed,
 homes kept, time), which outlives the organisation and its audit trail; only the close function
 writes or reads it.
+
 - **Gone** when there is no such organisation (a repeat call); **not-served** (403) for any other
   client; Munaxa's own keys are never closed.
