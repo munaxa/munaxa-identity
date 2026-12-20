@@ -40,6 +40,7 @@ import {
  *     POST /api/auth/oidc/accounts/setup-code                client: setup code for its no-email login
  *     POST /api/auth/oidc/sign-in-rule                       client: read or set the passkey rule (ADR-0018)
  *     POST /api/auth/oidc/organisations                      client: a new customer's own organisation
+ *     POST /api/auth/oidc/organisations/close                client: remove it once its data is deleted
  *     POST /api/auth/oidc/work-owner                         Work's client: that customer's first administrator
  *
  * All five answer 404 unless `IDENTITY_OIDC_PROVIDER=enabled`; `accounts` also needs
@@ -254,6 +255,24 @@ export class OidcProviderController {
   ): Promise<void> {
     if (!this.organisations.enabled) throw new NotFoundException();
     const outcome = await this.organisations.create(body ?? {}, authorization, contextOf(request));
+    response.setHeader('cache-control', 'no-store');
+    if (outcome.ok) {
+      response.status(outcome.status).json(outcome.body);
+      return;
+    }
+    if (outcome.status === 401) response.setHeader('www-authenticate', 'Basic realm="identity"');
+    response.status(outcome.status).json({ error: outcome.error });
+  }
+
+  @Post('organisations/close')
+  public async closeOrganisation(
+    @Body() body: Record<string, unknown>,
+    @Headers('authorization') authorization: string | undefined,
+    @Req() request: Request,
+    @Res() response: Response,
+  ): Promise<void> {
+    if (!this.organisations.enabled) throw new NotFoundException();
+    const outcome = await this.organisations.close(body ?? {}, authorization, contextOf(request));
     response.setHeader('cache-control', 'no-store');
     if (outcome.ok) {
       response.status(outcome.status).json(outcome.body);

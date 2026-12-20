@@ -218,6 +218,9 @@ describe('what Identity deliberately does not copy from Munaxa Work', () => {
     // trigger that keeps a linked membership naming only its own person, and two operator commands.
     expect(rows.map((row: { proname: string }) => row.proname).sort()).toEqual([
       'identity_account_linked_person_check',
+      // A product removing the organisation it made, once Munaxa Control's 90 days after
+      // cancelling ran out: it returns only an outcome and counts, never another organisation's data.
+      'identity_close_organisation',
       'identity_create_customer_organisation',
       'identity_create_organisation',
       'identity_credential_home',
