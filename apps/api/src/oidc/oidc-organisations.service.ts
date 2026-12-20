@@ -205,7 +205,12 @@ export class OidcOrganisationsService {
    * now removes the sign-in organisation it made for that customer.
    *
    *     POST /api/auth/oidc/organisations/close    client_id + client_secret, organisation (key) or
-   *                                                organisationId, deletion
+   *                                                organisationId, deletion, approval
+   *
+   * `approval` is Control's signed deletion (typ `munaxa-organisation-deletion`, `jti` = deletion,
+   * `org` = the organisation's key, `product` = this client's product); without it nothing happens.
+   * Every close that changes something is recorded in `identity_organisation_closure`, which outlives
+   * the organisation.
    *
    * Only the client that serves the organisation, and only a client allowed to create
    * organisations. An organisation the product was only let into (a Control approval), or that a
@@ -251,6 +256,23 @@ export class OidcOrganisationsService {
       key = row.key.toLowerCase();
     }
     if (!KEY.test(key)) return { ok: false, status: 400, error: 'invalid_organisation' };
+
+    // Munaxa Control's signed word that this deletion is due, for this organisation and this
+    // product (security review 20 Dec, M-1): the client secret alone never erases an organisation.
+    const check = this.approvals.check(body['approval'], {
+      organisation: key,
+      product: productOf(client.clientId),
+      typ: 'munaxa-organisation-deletion',
+    });
+    if (!check.ok || check.approval.id !== deletion) {
+      this.log('warn', 'oidc.organisations.deletion_refused', context, {
+        client: client.clientId,
+        key,
+        deletion,
+        reason: check.ok ? 'other-deletion' : check.reason,
+      });
+      return { ok: false, status: 403, error: 'approval_refused' };
+    }
 
     const shared = this.oidc.configuredClientsOf(key, client.clientId).length > 0;
     const rows = await this.prisma.$queryRaw<

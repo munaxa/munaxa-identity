@@ -26,9 +26,57 @@
 --
 -- Everything happens in one transaction: either all of it or none of it.
 
+-- What was closed, kept after the organisation and its own audit trail are gone (security review
+-- 20 Dec, L-3): which organisation, which product's client, which Control deletion, what happened,
+-- how many accounts went and how many homes stayed. No names, emails or keys of people. Written only
+-- by `identity_close_organisation`; the runtime role holds no right on it, and like
+-- `identity_passkey_directory` only a function that sets its scope sees a row.
+CREATE TABLE "identity_organisation_closure" (
+    "id"               UUID          NOT NULL DEFAULT gen_random_uuid(),
+    "organisation_id"  TEXT          NOT NULL,
+    "organisation_key" TEXT          NOT NULL,
+    "client_id"        TEXT          NOT NULL,
+    "closed_by"        TEXT          NOT NULL,
+    "result"           TEXT          NOT NULL,
+    "accounts_removed" INTEGER       NOT NULL DEFAULT 0,
+    "homes_kept"       INTEGER       NOT NULL DEFAULT 0,
+    "closed_at"        TIMESTAMPTZ(6) NOT NULL DEFAULT now(),
+
+    CONSTRAINT "identity_organisation_closure_pkey" PRIMARY KEY ("id"),
+    CONSTRAINT "ck_identity_organisation_closure_result" CHECK ("result" IN ('left', 'erased', 'closed'))
+);
+CREATE INDEX "ix_identity_organisation_closure_organisation"
+    ON "identity_organisation_closure"("organisation_id");
+
+ALTER TABLE "identity_organisation_closure" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "identity_organisation_closure" FORCE ROW LEVEL SECURITY;
+REVOKE ALL ON "identity_organisation_closure" FROM PUBLIC;
+CREATE POLICY "identity_organisation_closure_functions_only" ON "identity_organisation_closure"
+    USING (current_setting('identity.closure_scope', true) = 'on')
+    WITH CHECK (current_setting('identity.closure_scope', true) = 'on');
+
 -- The grant of a closing organisation is removed under that organisation's own context.
 CREATE POLICY tenant_delete ON "identity_oidc_client_organisation" FOR DELETE
     USING (tenant_id = identity_current_tenant());
+
+create or replace function identity_record_closure(
+    p_id text, p_key text, p_client_id text, p_closed_by text, p_result text,
+    p_removed integer, p_kept integer
+) returns void
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+begin
+    perform set_config('identity.closure_scope', 'on', true);
+    insert into identity_organisation_closure
+        (organisation_id, organisation_key, client_id, closed_by, result, accounts_removed, homes_kept)
+    values (p_id, p_key, p_client_id, p_closed_by, p_result, p_removed, p_kept);
+    perform set_config('identity.closure_scope', 'off', true);
+end
+$$;
+revoke all on function identity_record_closure(text, text, text, text, text, integer, integer)
+    from public;
 
 create or replace function identity_close_organisation(
     p_key text, p_client_id text, p_closed_by text, p_shared boolean
@@ -91,6 +139,7 @@ begin
         delete from identity_oidc_client_organisation g where g.tenant_id = v_id;
         perform set_config('identity.person_scope', 'off', true);
         perform set_config('identity.tenant_id', coalesce(v_ctx, ''), true);
+        perform identity_record_closure(v_id, v_key, p_client_id, p_closed_by, 'left', 0, 0);
         return query select 'left'::text, v_id, 0, 0;
         return;
     end if;
@@ -145,6 +194,7 @@ begin
         perform set_config('identity.person_scope', 'off', true);
         perform set_config('identity.tenant_id', coalesce(v_ctx, ''), true);
         delete from identity_tenant t where t.id = v_id;
+        perform identity_record_closure(v_id, v_key, p_client_id, p_closed_by, 'erased', v_removed, 0);
         return query select 'erased'::text, v_id, v_removed, 0;
         return;
     end if;
@@ -164,6 +214,7 @@ begin
      where t.id = v_id;
     perform set_config('identity.person_scope', 'off', true);
     perform set_config('identity.tenant_id', coalesce(v_ctx, ''), true);
+    perform identity_record_closure(v_id, v_key, p_client_id, p_closed_by, 'closed', v_removed, v_kept);
     return query select 'closed'::text, v_id, v_removed, v_kept;
 end
 $$;

@@ -90,29 +90,47 @@ const post = (
   });
 
 const create = (key: string) => post('organisations', { key, name: `Customer ${key}` });
-const close = (organisation: unknown, credentials?: [string, string] | null) =>
-  post('organisations/close', { organisation, deletion: randomUUID() }, credentials);
+/** A close as a product sends it: with Control's signed deletion for this organisation. */
+const close = (organisation: unknown, credentials?: [string, string] | null) => {
+  const deletion = randomUUID();
+  return post(
+    'organisations/close',
+    {
+      organisation,
+      deletion,
+      approval: approval(String(organisation).toLowerCase(), {
+        typ: 'munaxa-organisation-deletion',
+        jti: deletion,
+      }),
+    },
+    credentials,
+  );
+};
 
-/** An approval as Munaxa Control signs it (ADR-0011). */
-const approval = (org: string): string => {
+/** An approval as Munaxa Control signs it (ADR-0011), or its signed deletion. */
+const approval = (
+  org: string,
+  claims: { typ?: string; jti?: string; product?: string; exp?: number } = {},
+  key = control.privateKey,
+): string => {
   const now = Math.floor(Date.now() / 1_000);
   const head = Buffer.from(JSON.stringify({ alg: 'ES256', kid: 'control-test' })).toString(
     'base64url',
   );
   const body = Buffer.from(
     JSON.stringify({
-      typ: 'munaxa-organisation-approval',
+      typ: claims.typ ?? 'munaxa-organisation-approval',
       iss: 'munaxa-control',
       aud: 'munaxa-identity',
-      product: 'school',
+      product: claims.product ?? 'school',
       org,
-      jti: randomUUID(),
+      jti: claims.jti ?? randomUUID(),
       iat: now,
-      exp: now + 3_600,
+      exp: claims.exp ?? now + 3_600,
     }),
   ).toString('base64url');
   const signature = sign('sha256', Buffer.from(`${head}.${body}`), {
-    key: control.privateKey,
+    key,
     dsaEncoding: 'ieee-p1363',
   }).toString('base64url');
   return `${head}.${body}.${signature}`;
@@ -318,6 +336,33 @@ afterAll(async () => {
   process.env = saved;
 });
 
+/** The lasting record of closes of one organisation, as only a close's function may read it. */
+const closures = async (
+  organisation: string,
+): Promise<{ key: string; client: string; result: string; removed: number; kept: number }[]> => {
+  const owner = await ownerPool.connect();
+  try {
+    await owner.query('begin');
+    await owner.query("select set_config('identity.closure_scope', 'on', true)");
+    const { rows } = await owner.query<{
+      key: string;
+      client: string;
+      result: string;
+      removed: number;
+      kept: number;
+    }>(
+      `select organisation_key as key, client_id as client, result,
+              accounts_removed as removed, homes_kept as kept
+         from identity_organisation_closure where organisation_id = $1 order by closed_at`,
+      [organisation],
+    );
+    await owner.query('rollback');
+    return rows;
+  } finally {
+    owner.release();
+  }
+};
+
 describe('a product closes the organisation it made for a customer', () => {
   it('erases every row of it, and the organisation itself; again answers gone', async () => {
     const key = `closing-${run}`;
@@ -342,6 +387,11 @@ describe('a product closes the organisation it made for a customer', () => {
     expect(Object.values(await rowsOf(tenant)).every((n) => n === 0)).toBe(true);
     expect((await signIn(`admin-${run}@example.test`, key)).ok).toBe(false);
 
+    // A lasting record outlives the organisation and its audit trail (review 20 Dec, L-3).
+    expect(await closures(tenant)).toEqual([
+      { key, client: SCHOOL, result: 'erased', removed: 2, kept: 0 },
+    ]);
+
     const again = await close(key);
     expect(again.status).toBe(200);
     expect(await again.json()).toEqual({ result: 'gone', organisation: key });
@@ -354,8 +404,15 @@ describe('a product closes the organisation it made for a customer', () => {
     expect((await create(key)).status).toBe(201);
     const tenant = (await tenantOf(key))!;
     await addMember(tenant, `by-id-${run}@example.test`);
-    const byId = (organisationId: string, extra: Record<string, unknown> = {}) =>
-      post('organisations/close', { organisationId, deletion: randomUUID(), ...extra });
+    const byId = (organisationId: string, extra: Record<string, unknown> = {}) => {
+      const deletion = randomUUID();
+      return post('organisations/close', {
+        organisationId,
+        deletion,
+        approval: approval(key, { typ: 'munaxa-organisation-deletion', jti: deletion }),
+        ...extra,
+      });
+    };
 
     // Both, or an id that is not one: refused.
     expect((await byId(tenant, { organisation: key })).status).toBe(400);
@@ -387,6 +444,29 @@ describe('a product closes the organisation it made for a customer', () => {
     }
     const noDeletion = await post('organisations/close', { organisation: key });
     expect(noDeletion.status).toBe(400);
+
+    // The client secret alone never closes anything (review 20 Dec, M-1): Control's signed
+    // deletion must name this organisation, this product and this very deletion, and be current.
+    const deletion = randomUUID();
+    const refused = async (token: unknown): Promise<void> => {
+      const response = await post('organisations/close', {
+        organisation: key,
+        deletion,
+        ...(token === undefined ? {} : { approval: token }),
+      });
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({ error: 'approval_refused' });
+    };
+    const deleting = { typ: 'munaxa-organisation-deletion', jti: deletion };
+    await refused(undefined);
+    await refused('not.a.token');
+    await refused(approval(key, { jti: deletion })); // an approval to serve, not to delete
+    await refused(approval(`someone-else-${run}`, deleting));
+    await refused(approval(key, { ...deleting, product: 'docs' }));
+    await refused(approval(key, { ...deleting, jti: randomUUID() }));
+    await refused(approval(key, { ...deleting, exp: Math.floor(Date.now() / 1_000) - 3_600 }));
+    const stranger = generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).privateKey;
+    await refused(approval(key, deleting, stranger));
     for (const reserved of ['munaxa-group', 'root']) {
       const response = await close(reserved);
       expect(response.status, reserved).toBe(403);
@@ -418,6 +498,9 @@ describe('a product closes the organisation it made for a customer', () => {
     expect(rows['identity_account']).toBe(1);
     expect(rows['identity_oidc_client_organisation']).toBe(0);
     expect((await signIn(`owner-${run}@example.test`, customer.key)).ok).toBe(true);
+    expect(await closures(customer.id)).toEqual([
+      { key: customer.key, client: SCHOOL, result: 'left', removed: 0, kept: 0 },
+    ]);
     // No longer served: a second close is refused, never an erase.
     expect((await close(customer.key)).status).toBe(403);
   });
@@ -475,6 +558,9 @@ describe('a product closes the organisation it made for a customer', () => {
       ),
     );
     expect(kept.rows).toEqual([{ id: home, employee_number: null }]);
+    expect(await closures(tenant)).toEqual([
+      { key: closing, client: SCHOOL, result: 'closed', removed: 2, kept: 1 },
+    ]);
     expect(await persons(tenant)).toBe(1);
 
     // Both people still sign in where they still belong.

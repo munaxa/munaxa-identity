@@ -77,5 +77,14 @@ transaction:
   another organisation: their home account stays, with no role, session or employee number, so they
   are not locked out elsewhere. The organisation row stays with status `closed`, its key and name
   replaced, so nobody signs in to it and its key is free.
+
+The client secret alone never closes anything (security review 20 Dec 2026, M-1). The product also
+passes `approval`: a JWS Control signs with the same key as its approvals above, with `typ`
+`munaxa-organisation-deletion`, `org` the organisation's key, `product` the client's product, `jti`
+the deletion id (which must equal `deletion`) and an hour to live. Control signs it only for a
+deletion that is due. Each close that changes something writes one row to
+`identity_organisation_closure` (organisation id and key, client, deletion, result, accounts removed,
+homes kept, time), which outlives the organisation and its audit trail; only the close function
+writes or reads it.
 - **Gone** when there is no such organisation (a repeat call); **not-served** (403) for any other
   client; Munaxa's own keys are never closed.

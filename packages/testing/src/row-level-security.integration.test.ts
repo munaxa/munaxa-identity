@@ -233,6 +233,8 @@ describe('what Identity deliberately does not copy from Munaxa Work', () => {
       'identity_person_duplicates',
       'identity_person_memberships',
       'identity_person_merge',
+      // Writes the lasting record of a close; only `identity_close_organisation` calls it.
+      'identity_record_closure',
       'identity_sign_in_home',
       // ADR-0011: a product serves an existing organisation only with Munaxa Control's approval.
       'identity_use_organisation',
@@ -241,6 +243,7 @@ describe('what Identity deliberately does not copy from Munaxa Work', () => {
     for (const signature of [
       'identity_person_duplicates()',
       'identity_person_merge(text, text, text, text, text)',
+      'identity_record_closure(text, text, text, text, text, integer, integer)',
     ]) {
       const { rows: allowed } = await app.client.query<{ allowed: boolean }>(
         `select has_function_privilege(current_user, $1, 'execute') as allowed`,
@@ -254,6 +257,10 @@ describe('what Identity deliberately does not copy from Munaxa Work', () => {
     );
     // Nor the passkey directory: only `identity_passkey_owner` reads it, one id at a time.
     await expect(app.client.query('select * from identity_passkey_directory')).rejects.toThrow(
+      /permission denied/i,
+    );
+    // Nor the record of closed organisations: only a close writes it.
+    await expect(app.client.query('select * from identity_organisation_closure')).rejects.toThrow(
       /permission denied/i,
     );
     // The customer writer belongs to the operator, not to the runtime role (review 02, S2-11).

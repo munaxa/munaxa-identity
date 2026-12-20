@@ -19,6 +19,13 @@ import { createPublicKey, verify, type KeyObject } from 'node:crypto';
  * At most 30 days between `iat` and `exp` (Control issues 7), 5 minutes of clock skew.
  */
 
+/**
+ * `munaxa-organisation-deletion`: Control's word that the 90 days after a cancelled subscription ran
+ * out and this product may remove the organisation it made (`organisations/close`). Its `jti` is
+ * Control's deletion id; Control issues it for an hour.
+ */
+export type ApprovalType = 'munaxa-organisation-approval' | 'munaxa-organisation-deletion';
+
 export interface ControlApproval {
   readonly organisation: string;
   readonly product: string;
@@ -49,7 +56,12 @@ export class ControlApprovals {
 
   public check(
     token: unknown,
-    expected: { readonly organisation: string; readonly product: string },
+    expected: {
+      readonly organisation: string;
+      readonly product: string;
+      /** What the approval is for: serving an organisation (the default), or deleting one. */
+      readonly typ?: ApprovalType;
+    },
     now: number = Date.now(),
   ): ApprovalCheck {
     const key = this.#key;
@@ -85,7 +97,7 @@ export class ControlApprovals {
     const iat = claims['iat'];
     const exp = claims['exp'];
     if (
-      claims['typ'] !== 'munaxa-organisation-approval' ||
+      claims['typ'] !== (expected.typ ?? 'munaxa-organisation-approval') ||
       claims['iss'] !== 'munaxa-control' ||
       claims['aud'] !== 'munaxa-identity' ||
       typeof claims['jti'] !== 'string' ||
