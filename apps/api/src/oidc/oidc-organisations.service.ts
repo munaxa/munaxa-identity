@@ -69,6 +69,8 @@ export type CloseOutcome =
 const KEY = /^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$/;
 /** Munaxa Control's id of the deletion behind a close (its `tenant_deletion` row). */
 const DELETION = /^[A-Za-z0-9-]{1,100}$/;
+/** An organisation id as Identity mints them (a UUID). */
+const ORGANISATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * The product a client acts for, from its id's first word (`school-nonprod` is School): what a
@@ -202,7 +204,8 @@ export class OidcOrganisationsService {
    * The product deleted a customer's data (Munaxa Control's 90 days after cancelling ran out), and
    * now removes the sign-in organisation it made for that customer.
    *
-   *     POST /api/auth/oidc/organisations/close    client_id + client_secret, organisation, deletion
+   *     POST /api/auth/oidc/organisations/close    client_id + client_secret, organisation (key) or
+   *                                                organisationId, deletion
    *
    * Only the client that serves the organisation, and only a client allowed to create
    * organisations. An organisation the product was only let into (a Control approval), or that a
@@ -226,12 +229,28 @@ export class OidcOrganisationsService {
       return { ok: false, status: 403, error: 'organisations_not_allowed' };
     }
 
-    const key =
-      typeof body['organisation'] === 'string' ? body['organisation'].trim().toLowerCase() : '';
+    // By key, or by the organisation id a product keeps instead (Work's binding holds the id).
     const deletion = typeof body['deletion'] === 'string' ? body['deletion'].trim() : '';
-    if (!KEY.test(key) || !DELETION.test(deletion)) {
+    const id = typeof body['organisationId'] === 'string' ? body['organisationId'].trim() : '';
+    let key =
+      typeof body['organisation'] === 'string' ? body['organisation'].trim().toLowerCase() : '';
+    if (!DELETION.test(deletion) || (key === '') === (id === '')) {
       return { ok: false, status: 400, error: 'invalid_organisation' };
     }
+    if (id !== '') {
+      if (!ORGANISATION_ID.test(id))
+        return { ok: false, status: 400, error: 'invalid_organisation' };
+      const row = await this.prisma.identityTenant.findUnique({
+        where: { id },
+        select: { key: true, status: true },
+      });
+      // Already erased, or closed (its key replaced): nothing left for this product to remove.
+      if (row === null || row.status !== 'active') {
+        return { ok: true, status: 200, body: { result: 'gone', organisation: id } };
+      }
+      key = row.key.toLowerCase();
+    }
+    if (!KEY.test(key)) return { ok: false, status: 400, error: 'invalid_organisation' };
 
     const shared = this.oidc.configuredClientsOf(key, client.clientId).length > 0;
     const rows = await this.prisma.$queryRaw<

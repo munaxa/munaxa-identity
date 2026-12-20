@@ -349,6 +349,24 @@ describe('a product closes the organisation it made for a customer', () => {
     expect((await create(key)).status).toBe(201);
   });
 
+  it('closes by organisation id too, as Work keeps it', async () => {
+    const key = `by-id-${run}`;
+    expect((await create(key)).status).toBe(201);
+    const tenant = (await tenantOf(key))!;
+    await addMember(tenant, `by-id-${run}@example.test`);
+    const byId = (organisationId: string, extra: Record<string, unknown> = {}) =>
+      post('organisations/close', { organisationId, deletion: randomUUID(), ...extra });
+
+    // Both, or an id that is not one: refused.
+    expect((await byId(tenant, { organisation: key })).status).toBe(400);
+    expect((await byId('not-an-id')).status).toBe(400);
+    const closed = await byId(tenant);
+    expect(closed.status).toBe(200);
+    expect(await closed.json()).toEqual({ result: 'erased', organisation: key });
+    expect(await tenantOf(key)).toBeUndefined();
+    expect(await (await byId(tenant)).json()).toEqual({ result: 'gone', organisation: tenant });
+  });
+
   it('closes only what the calling client serves, and never for a client that may not create', async () => {
     const key = `not-yours-${run}`;
     expect((await create(key)).status).toBe(201);

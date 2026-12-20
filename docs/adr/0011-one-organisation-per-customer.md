@@ -65,7 +65,7 @@ its people a second membership.
 Owner decision (20 Dec 2026): 90 days after a cloud subscription is cancelled, the customer's data is
 deleted. Munaxa Control counts the days and hands the deletion to the product; the product deletes
 its own copy, then calls `POST /api/auth/oidc/organisations/close` (`organisation`, `deletion`) with
-the same client that created the organisation. `identity_close_organisation` does the work in one
+the same client that created the organisation (or `organisationId`, for a product that keeps the id, as Work does). `identity_close_organisation` does the work in one
 transaction:
 
 - **Left** when this product was only let into the organisation (a Control approval was used for its
