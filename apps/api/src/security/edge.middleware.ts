@@ -62,6 +62,8 @@ const SERVER_TO_SERVER_ROUTES: ReadonlySet<string> = new Set([
   '/api/auth/oidc/sign-in-rule',
   // A product creating a new customer's organisation (`OidcOrganisationsService`): client secret only.
   '/api/auth/oidc/organisations',
+  // The same product removing it once that customer's data is deleted: client secret only.
+  '/api/auth/oidc/organisations/close',
   // Work's client giving that new customer its first administrator (`OidcWorkOwnerService`).
   '/api/auth/oidc/work-owner',
   // A native app redeeming a code (PKCE verifier) or a refresh token, or signing its device out

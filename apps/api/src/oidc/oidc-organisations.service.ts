@@ -55,7 +55,22 @@ export type OrganisationOutcome =
       readonly error: string;
     };
 
+export type CloseOutcome =
+  | {
+      readonly ok: true;
+      readonly status: 200;
+      readonly body: {
+        readonly result: 'erased' | 'closed' | 'left' | 'gone';
+        readonly organisation: string;
+      };
+    }
+  | { readonly ok: false; readonly status: 400 | 401 | 403; readonly error: string };
+
 const KEY = /^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$/;
+/** Munaxa Control's id of the deletion behind a close (its `tenant_deletion` row). */
+const DELETION = /^[A-Za-z0-9-]{1,100}$/;
+/** An organisation id as Identity mints them (a UUID). */
+const ORGANISATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * The product a client acts for, from its id's first word (`school-nonprod` is School): what a
@@ -185,13 +200,140 @@ export class OidcOrganisationsService {
     }
   }
 
+  /**
+   * The product deleted a customer's data (Munaxa Control's 90 days after cancelling ran out), and
+   * now removes the sign-in organisation it made for that customer.
+   *
+   *     POST /api/auth/oidc/organisations/close    client_id + client_secret, organisation (key) or
+   *                                                organisationId, deletion, approval
+   *
+   * `approval` is Control's signed deletion (typ `munaxa-organisation-deletion`, `jti` = deletion,
+   * `org` = the organisation's key, `product` = this client's product); without it nothing happens.
+   * Every close that changes something is recorded in `identity_organisation_closure`, which outlives
+   * the organisation.
+   *
+   * Only the client that serves the organisation, and only a client allowed to create
+   * organisations. An organisation the product was only let into (a Control approval), or that a
+   * configured client still names, is left rather than erased: it is the customer's, and other
+   * products may still use it. Answers `gone` for an organisation that no longer exists, so a
+   * product may call again after a failure. What is removed is in the function's migration
+   * (`identity_close_organisation`).
+   */
+  public async close(
+    body: Readonly<Record<string, unknown>>,
+    authorization: string | undefined,
+    context: OidcRequestContext,
+  ): Promise<CloseOutcome> {
+    const authenticated = this.oidc.authenticateClient(body, authorization, context);
+    if (!authenticated.ok) return authenticated;
+    const client = authenticated.client;
+    if (!this.creators.has(client.clientId) || !servesManyOrganisations(client)) {
+      this.log('warn', 'oidc.organisations.client_not_allowed', context, {
+        client: client.clientId,
+      });
+      return { ok: false, status: 403, error: 'organisations_not_allowed' };
+    }
+
+    // By key, or by the organisation id a product keeps instead (Work's binding holds the id).
+    const deletion = typeof body['deletion'] === 'string' ? body['deletion'].trim() : '';
+    const id = typeof body['organisationId'] === 'string' ? body['organisationId'].trim() : '';
+    let key =
+      typeof body['organisation'] === 'string' ? body['organisation'].trim().toLowerCase() : '';
+    if (!DELETION.test(deletion) || (key === '') === (id === '')) {
+      return { ok: false, status: 400, error: 'invalid_organisation' };
+    }
+    if (id !== '') {
+      if (!ORGANISATION_ID.test(id))
+        return { ok: false, status: 400, error: 'invalid_organisation' };
+      const row = await this.prisma.identityTenant.findUnique({
+        where: { id },
+        select: { key: true, status: true },
+      });
+      // Already erased, or closed (its key replaced): nothing left for this product to remove.
+      if (row === null || row.status !== 'active') {
+        return { ok: true, status: 200, body: { result: 'gone', organisation: id } };
+      }
+      key = row.key.toLowerCase();
+    }
+    if (!KEY.test(key)) return { ok: false, status: 400, error: 'invalid_organisation' };
+
+    // Munaxa Control's signed word that this deletion is due, for this organisation and this
+    // product (security review 20 Dec, M-1): the client secret alone never erases an organisation.
+    const check = this.approvals.check(body['approval'], {
+      organisation: key,
+      product: productOf(client.clientId),
+      typ: 'munaxa-organisation-deletion',
+    });
+    if (!check.ok || check.approval.id !== deletion) {
+      this.log('warn', 'oidc.organisations.deletion_refused', context, {
+        client: client.clientId,
+        key,
+        deletion,
+        reason: check.ok ? 'other-deletion' : check.reason,
+      });
+      return { ok: false, status: 403, error: 'approval_refused' };
+    }
+
+    const shared = this.oidc.configuredClientsOf(key, client.clientId).length > 0;
+    const rows = await this.prisma.$queryRaw<
+      {
+        status: string;
+        tenant_id: string | null;
+        accounts_removed: number;
+        homes_kept: number;
+      }[]
+    >`
+      select status, tenant_id, accounts_removed, homes_kept from identity_close_organisation(
+        ${key}, ${client.clientId}, ${`cloud-deletion:${deletion}`}, ${shared})`;
+    const outcome = rows[0];
+    const fields = { client: client.clientId, key, deletion };
+    switch (outcome?.status) {
+      case 'erased':
+      case 'closed': {
+        // Nobody holds a role there any more: no cached resolution may say otherwise.
+        await this.security.resolver
+          .invalidateTenant(outcome.tenant_id as TenantId)
+          .catch(() => undefined);
+        this.log('info', `oidc.organisations.${outcome.status}`, context, {
+          ...fields,
+          accountsRemoved: Number(outcome.accounts_removed),
+          homesKept: Number(outcome.homes_kept),
+        });
+        return { ok: true, status: 200, body: { result: outcome.status, organisation: key } };
+      }
+      case 'left':
+        await this.audit(
+          outcome.tenant_id as TenantId,
+          context,
+          client.clientId,
+          key,
+          'left',
+          undefined,
+          deletion,
+        );
+        this.log('info', 'oidc.organisations.left', context, fields);
+        return { ok: true, status: 200, body: { result: 'left', organisation: key } };
+      case 'gone':
+        return { ok: true, status: 200, body: { result: 'gone', organisation: key } };
+      case 'not-served':
+        this.log('warn', 'oidc.organisations.close_refused', context, fields);
+        return { ok: false, status: 403, error: 'organisation_not_served' };
+      case 'reserved':
+        this.log('warn', 'oidc.organisations.reserved', context, fields);
+        return { ok: false, status: 403, error: 'organisation_reserved' };
+      default:
+        return { ok: false, status: 400, error: 'invalid_organisation' };
+    }
+  }
+
   private async audit(
     tenantId: TenantId,
     context: OidcRequestContext,
     clientId: string,
     key: string,
-    change: 'created' | 'granted' = 'created',
+    change: 'created' | 'granted' | 'left' = 'created',
     approval?: string,
+    deletion?: string,
   ): Promise<void> {
     await this.security.audit
       .write(
@@ -205,6 +347,8 @@ export class OidcOrganisationsService {
             client: clientId,
             // The Control approval (its `jti`, Control's onboarding request) behind a grant.
             ...(approval === undefined ? {} : { approval }),
+            // Munaxa Control's deletion behind a product leaving the organisation.
+            ...(deletion === undefined ? {} : { deletion }),
           },
         }),
       )

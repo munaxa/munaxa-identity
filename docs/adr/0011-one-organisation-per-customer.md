@@ -59,3 +59,33 @@ its people a second membership.
 - Docs created an account on first sign-in (JIT) by default, so a person School invited could have
   signed in to Docs. munaxa-docs#194 turns JIT off unless a Docs administrator turns it on: a Docs
   administrator adds people, and their first Munaxa sign-in links that account.
+
+## Addendum, 20 Dec 2026: removing an organisation after its data is deleted
+
+Owner decision (20 Dec 2026): 90 days after a cloud subscription is cancelled, the customer's data is
+deleted. Munaxa Control counts the days and hands the deletion to the product; the product deletes
+its own copy, then calls `POST /api/auth/oidc/organisations/close` (`organisation`, `deletion`) with
+the same client that created the organisation (or `organisationId`, for a product that keeps the id, as Work does). `identity_close_organisation` does the work in one
+transaction:
+
+- **Left** when this product was only let into the organisation (a Control approval was used for its
+  grant) or a configured client still names it: only the product's grant is removed. The
+  organisation is the customer's, and its people stay.
+- **Erased** when the organisation was this product's alone: accounts, second factors, passkeys,
+  sessions, tokens, roles, sign-in rule, company sign-in, the audit trail and the organisation row.
+- **Closed** when somebody's password (their ADR-0010 home) lives there and they still belong to
+  another organisation: their home account stays, with no role, session or employee number, so they
+  are not locked out elsewhere. The organisation row stays with status `closed`, its key and name
+  replaced, so nobody signs in to it and its key is free.
+
+The client secret alone never closes anything (security review 20 Dec 2026, M-1). The product also
+passes `approval`: a JWS Control signs with the same key as its approvals above, with `typ`
+`munaxa-organisation-deletion`, `org` the organisation's key, `product` the client's product, `jti`
+the deletion id (which must equal `deletion`) and an hour to live. Control signs it only for a
+deletion that is due. Each close that changes something writes one row to
+`identity_organisation_closure` (organisation id and key, client, deletion, result, accounts removed,
+homes kept, time), which outlives the organisation and its audit trail; only the close function
+writes or reads it.
+
+- **Gone** when there is no such organisation (a repeat call); **not-served** (403) for any other
+  client; Munaxa's own keys are never closed.
