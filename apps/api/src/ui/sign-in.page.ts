@@ -196,7 +196,10 @@ const messageFor = (error: SignInPageOptions['error'], copy: Copy): string | und
 };
 
 const organisationField = (options: SignInPageOptions): string => {
-  if (!options.organisationRequired || options.organisation === undefined) {
+  // Carried even where Identity has a default organisation (Testing's munaxa-group): the link after
+  // a new customer admin chooses their password names their organisation, and dropping it signed
+  // them in to the default one, where they have no account (Testing, 23 Dec 2026).
+  if (options.organisation === undefined) {
     // No box to fill in (owner, 1 Dec 2026: "Work and Docs ask for organisation"). The address
     // finds its own account (`identity_sign_in_home`) and a person who belongs to several
     // organisations picks one after the password (ADR-0010), so the box only ever asked a question
