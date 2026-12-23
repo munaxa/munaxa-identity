@@ -4,6 +4,11 @@
 -- each id used once), identity_use_organisation grants another product's client too. Closing one
 -- product's organisation leaves it (removes only that client's grant) while another still serves it.
 
+-- One grant per client and organisation (the primary key), no longer one per organisation.
+DROP INDEX "uq_identity_oidc_client_organisation_tenant";
+CREATE INDEX "ix_identity_oidc_client_organisation_tenant"
+    ON "identity_oidc_client_organisation" ("tenant_id");
+
 create or replace function identity_use_organisation(
     p_key text, p_name text, p_client_id text, p_created_by text, p_approval text
 ) returns table (status text, tenant_id text)
