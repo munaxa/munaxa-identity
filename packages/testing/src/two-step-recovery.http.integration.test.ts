@@ -665,8 +665,9 @@ describe('the "Recovery codes" page', () => {
     expect(html).toContain('data-product="work"');
     expect(html).toContain('You have 10 of 10 recovery codes left.');
     expect(html).toContain('action="/api/auth/mfa/recovery-codes/new"');
-    // The only script is the code boxes' own, and the policy allows exactly it.
-    expect(html.match(/<script/g)).toHaveLength(1);
+    // The only scripts are the code boxes' own and the password box's eye button, and the policy
+    // allows exactly them.
+    expect(html.match(/<script/g)).toHaveLength(2);
     expect(shown.headers.get('content-security-policy')).toBe(CODE_PAGE_CSP);
 
     // A wrong code is refused and changes nothing.

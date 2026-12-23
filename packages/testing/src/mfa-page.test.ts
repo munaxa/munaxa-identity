@@ -69,7 +69,10 @@ describe('the two-step page design', () => {
     const page = mfaPage(base);
     expect(page.match(/<script/g)).toHaveLength(1);
     expect(page).toContain(`<script>${CODE_SCRIPT}</script>`);
-    expect(CODE_PAGE_CSP).toMatch(/; script-src 'sha256-[A-Za-z0-9+/]+=*'$/);
+    // Its hash and the eye button's (23 Dec 2026), in one script-src.
+    expect(CODE_PAGE_CSP).toMatch(
+      /; script-src 'sha256-[A-Za-z0-9+/]+=*' 'sha256-[A-Za-z0-9+/]+=*'$/,
+    );
     expect(CODE_PAGE_CSP).not.toContain('unsafe-inline');
   });
 

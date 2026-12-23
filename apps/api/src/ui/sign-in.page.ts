@@ -19,7 +19,7 @@
  * Munaxa Group colours.
  */
 
-import { alert, escapeHtml as escape, field, frame } from './layout.js';
+import { alert, escapeHtml as escape, field, frame, passwordInput } from './layout.js';
 import { PRODUCT_NAMES, pageProduct, productOf, type Product } from './product.js';
 import { passkeyScript, signInPasskeyBlock } from './passkeys.page.js';
 
@@ -303,7 +303,10 @@ export const signInPage = (options: SignInPageOptions): string => {
     ${field(
       'password',
       copy.password,
-      '<input id="password" name="password" type="password" autocomplete="current-password" required>',
+      passwordInput(
+        options.language,
+        'id="password" name="password" autocomplete="current-password" required',
+      ),
       true,
     )}
     ${byNumber ? '' : organisationField(options)}

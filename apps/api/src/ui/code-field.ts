@@ -17,9 +17,7 @@
  * caret in the next empty box, in the text colour (and it does not blink with reduced motion).
  */
 
-import { createHash } from 'node:crypto';
-
-import { PAGE_CSP, escapeHtml as escape } from './layout.js';
+import { escapeHtml as escape, pageCspWith } from './layout.js';
 
 export const CODE_SCRIPT = `(function () {
   var fields = document.querySelectorAll('.otp');
@@ -65,9 +63,7 @@ export const CODE_SCRIPT = `(function () {
 })();`;
 
 /** The page policy, plus exactly {@link CODE_SCRIPT} by its hash. Nothing may be fetched. */
-export const CODE_PAGE_CSP = `${PAGE_CSP}; script-src 'sha256-${createHash('sha256')
-  .update(CODE_SCRIPT, 'utf8')
-  .digest('base64')}'`;
+export const CODE_PAGE_CSP = pageCspWith([CODE_SCRIPT]);
 
 /** Sets {@link CODE_PAGE_CSP} on a response that may carry a code field. */
 export const withCodePageCsp = <R extends { setHeader(name: string, value: string): unknown }>(
