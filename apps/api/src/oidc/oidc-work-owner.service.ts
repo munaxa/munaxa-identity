@@ -8,7 +8,12 @@ import {
 import { toCorrelationId } from '@munaxa/types';
 import type { Logger } from 'pino';
 
-import { displayNameOf, invitableAddress, localeOf } from '../account/account-invitations.js';
+import {
+  displayNameOf,
+  invitableAddress,
+  localeOf,
+  productHomeOf,
+} from '../account/account-invitations.js';
 import {
   setUpWorkOwner,
   WorkOwnerRefused,
@@ -150,6 +155,7 @@ export class OidcWorkOwnerService {
           createdBy: `oidc-client:${client.clientId}`,
           correlationId: toCorrelationId(context.correlationId),
           via: 'oidc-work-owner',
+          productHome: productHomeOf(client, 'work', served.key),
         },
       );
       this.log('info', 'oidc.work_owner.ready', context, {
@@ -159,6 +165,7 @@ export class OidcWorkOwnerService {
         created: result.ownerCreated,
         roleGiven: result.roleGiven,
         invitation: result.invitation,
+        accessNotice: result.accessNotice ?? false,
       });
       return {
         ok: true,

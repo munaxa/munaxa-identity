@@ -98,6 +98,11 @@ export interface WorkOwnerInput {
   /** Shown in the audit payload: which way in made the change. */
   readonly via: string;
   readonly reference?: string;
+  /**
+   * Where Work opens, from the calling client's configuration. When given, an owner who already
+   * has a Munaxa account is told Work was added (owner test of 23 Dec 2026).
+   */
+  readonly productHome?: string | undefined;
 }
 
 export interface WorkOwnerDeps {
@@ -115,6 +120,8 @@ export interface WorkOwnerResult {
   readonly ownerCreated: boolean;
   readonly roleGiven: boolean;
   readonly invitation: WorkOwnerInvitation;
+  /** Whether an owner with an account already was emailed that Work was added. */
+  readonly accessNotice?: boolean;
 }
 
 export const setUpWorkOwner = async (
@@ -169,7 +176,18 @@ const setUpLocked = async (
   await refuseOtherAdministrators(deps, input.tenantId, owner.id);
   const roleGiven = await giveOwnerRole(deps, input, owner.id, correlationId, out);
   const invitation = await invite(invitations, input, owner);
-  return { ownerAccountId: owner.id, ownerCreated: created, roleGiven, invitation };
+  // An owner who already has an account (one product's setup made it) hears no invitation for
+  // Work; without this their only email names the first product (owner test of 23 Dec 2026).
+  const accessNotice =
+    invitation === 'not-needed' || invitation === 'already-sent'
+      ? await invitations.notifyAccess(
+          input.tenantId,
+          owner,
+          { product: 'work', link: input.productHome },
+          correlationId,
+        )
+      : false;
+  return { ownerAccountId: owner.id, ownerCreated: created, roleGiven, invitation, accessNotice };
 };
 
 const ownerAccount = async (
@@ -288,5 +306,8 @@ const invite = async (
     product: 'work',
     locale: localeOf(owner.locale) ?? input.locale,
   });
-  return sent === 'sent' ? 'sent' : 'not-sent';
+  if (sent !== 'sent') return 'not-sent';
+  // The invitation named Work: a retry inside the window is not told again that Work was added.
+  await invitations.claimAccessNotice(input.tenantId, input.owner.email, 'work');
+  return 'sent';
 };

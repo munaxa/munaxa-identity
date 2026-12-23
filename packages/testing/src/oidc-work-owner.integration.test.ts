@@ -6,6 +6,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { defaultPasswordHasher } from '@munaxa/crypto';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
@@ -98,6 +99,19 @@ const rolesOf = async (tenant: string, account: string): Promise<string[]> =>
       [tenant, account],
     )
   ).map((row) => row.key);
+
+const mailsTo = async (address: string): Promise<{ subject: string; body: string }[]> => {
+  const found: { subject: string; body: string }[] = [];
+  for (const name of await readdir(outbox)) {
+    const message = JSON.parse(await readFile(join(outbox, name), 'utf8')) as {
+      subject: string;
+      body: string;
+      recipient: { email?: string };
+    };
+    if (message.recipient.email?.toLowerCase() === address.toLowerCase()) found.push(message);
+  }
+  return found;
+};
 
 const invitationsTo = async (address: string): Promise<number> => {
   let count = 0;
@@ -194,6 +208,39 @@ describe('Work gives a new cloud customer its first administrator', () => {
     expect(second.invitation).toBe('already-sent');
     expect(await invitationsTo(email)).toBe(1);
     expect(await rolesOf(body.organisationId, body.accountId)).toEqual(['work-org-admin']);
+  });
+
+  it('tells an owner who already has a Munaxa account that Work was added, once', async () => {
+    const key = `added-${run}`;
+    const email = `rami-${run}@example.test`;
+    expect((await post('organisations', { key, name: 'Added Work Co' })).status).toBe(201);
+    const [tenant] = (
+      await ownerPool.query<{ id: string }>('select id from identity_tenant where key = $1', [key])
+    ).rows;
+    const encoded = await defaultPasswordHasher.hash(`Rami-password-${randomUUID()}`);
+    await asOwner(
+      tenant!.id,
+      `insert into identity_account
+         (id, tenant_id, identifier, identifier_normalized, password_hash, password_algorithm,
+          password_updated_at, status, token_version, mfa_enrolled, must_change_password,
+          identity_source, email_verified_at, created_at, updated_at, version)
+       values ($1, $2, $3, $3, $4, $5, now(), 'active', 1, false, false, 'local', now(), now(),
+               now(), 1)`,
+      [randomUUID(), tenant!.id, email, encoded, encoded.split('$')[1] ?? 'unknown'],
+    );
+
+    const first = await post('work-owner', { organisation: key, email });
+    expect(first.status).toBe(200);
+    expect(((await first.json()) as { invitation: string }).invitation).toBe('not-needed');
+    const mails = await mailsTo(email);
+    expect(mails).toHaveLength(1);
+    expect(mails[0]!.subject).toBe('You now have Munaxa Work');
+    expect(mails[0]!.body).toContain(`Open Munaxa Work: ${new URL(REDIRECT).origin}/`);
+    expect(mails[0]!.body).not.toMatch(/token=/);
+
+    // A retry by Work inside the window sends nothing more.
+    expect((await post('work-owner', { organisation: key, email })).status).toBe(200);
+    expect(await mailsTo(email)).toHaveLength(1);
   });
 
   it('never hands a company that has a Work administrator to another address', async () => {

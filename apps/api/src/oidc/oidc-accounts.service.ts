@@ -13,6 +13,7 @@ import type { SecurityStack } from '../platform/security.js';
 import {
   AccountInvitations,
   invitableAddress,
+  productHomeOf,
   unusedInvitation,
 } from '../account/account-invitations.js';
 import type { InvitingProduct } from '../delivery/messages.js';
@@ -178,6 +179,21 @@ export class OidcAccountsService {
     // At most one invitation per address per organisation per window: no mailbox flooding through
     // a product's resend button, and no guessing at scale. Counted before anything is looked up.
     if (!(await this.invitations.claimSend(tenantId, address.email))) {
+      // Another product of the same customer may have just invited this person (Work and Docs set
+      // up together): the answer stays the same, but they still hear this product was added, by
+      // its own once-per-window notice (owner test of 23 Dec 2026).
+      const member = await this.invitations.find(tenantId, address.email);
+      if (member !== undefined && member.status === 'active' && member.identitySource === 'local') {
+        await this.invitations.notifyAccess(
+          tenantId,
+          member,
+          {
+            product: delivery.product,
+            link: productHomeOf(client, delivery.product, organisation),
+          },
+          correlationId,
+        );
+      }
       return { ok: false, status: 429, error: 'invited_recently' };
     }
 
@@ -191,9 +207,24 @@ export class OidcAccountsService {
       }
       // Invited again only when an invitation made it and nobody has set a password since: an
       // account an operator made, or one in use, is never sent a link from here.
-      if (!unusedInvitation(existing)) return this.done(200, 'exists', undefined, client, context);
+      if (!unusedInvitation(existing)) {
+        // Already a member with a password: no link to send, but they are told the product was
+        // added, so a customer's admin given a second product hears about it (owner test of
+        // 23 Dec 2026). Inside the window `claimSend` took above.
+        await this.invitations.notifyAccess(
+          tenantId,
+          existing,
+          {
+            product: delivery.product,
+            link: productHomeOf(client, delivery.product, organisation),
+          },
+          correlationId,
+        );
+        return this.done(200, 'exists', undefined, client, context);
+      }
       const sent = await this.invitations.send(delivery);
       if (sent !== 'sent') return this.undelivered(sent, client, context);
+      await this.invitations.claimAccessNotice(tenantId, address.email, delivery.product);
       if (!(await this.numbered(tenantId, existing.id, number, invitedBy))) {
         return { ok: false, status: 409, error: 'employee_number_taken' };
       }
@@ -232,6 +263,7 @@ export class OidcAccountsService {
       // Keep the account (an unchecked local account can be invited again), report the failure.
       return this.undelivered(sent, client, context);
     }
+    await this.invitations.claimAccessNotice(tenantId, address.email, delivery.product);
     return this.done(201, 'invited', id, client, context);
   }
 

@@ -277,6 +277,53 @@ export const joinInvitationEmail = (input: {
       });
 };
 
+/**
+ * A product was added for somebody who already has a Munaxa account in the organisation (owner
+ * test of 23 Dec 2026): the customer's admin made by one product's setup, given a second product,
+ * would otherwise hear only about the first. No password is chosen and no token travels: the link
+ * is the product's own address from configuration. Fixed wording, like every message here.
+ */
+export const productAccessEmail = (input: {
+  readonly locale: EmailLocale;
+  readonly link: string;
+  readonly product: InvitingProduct;
+  readonly organisationName?: string | null | undefined;
+}): RenderedEmail => {
+  const name = productName(input.product, input.locale);
+  const organisation = organisationNameOf(input.organisationName);
+  const whoAr = organisation === undefined ? 'مؤسستك' : `«${organisation}»`;
+  const whoEn = organisation ?? 'Your organisation';
+  return input.locale === 'ar'
+    ? render({
+        locale: 'ar',
+        subject: `أصبح لديك ${name}`,
+        paragraphs: [
+          `أضافت ${whoAr} ${name} إلى حسابك في Munaxa.`,
+          'سجّل الدخول بهذا البريد الإلكتروني وكلمة مرورك في Munaxa: هي نفسها لكل تطبيقات Munaxa.',
+        ],
+        link: { href: input.link, label: `فتح ${name}` },
+        after: [
+          'إذا لم تختر كلمة المرور بعد، فاستخدم أولًا رسالة الدعوة التي أرسلتها لك Munaxa.',
+          'لن يطلب منك أحد من Munaxa كلمة مرورك أبدًا.',
+        ],
+        other: `${whoEn} has added ${productName(input.product, 'en')} to your Munaxa account. Sign in with your Munaxa password.`,
+      })
+    : render({
+        locale: 'en',
+        subject: `You now have ${name}`,
+        paragraphs: [
+          `${whoEn} has added ${name} to your Munaxa account.`,
+          'Sign in with this email address and your Munaxa password: it is the same one for every Munaxa app.',
+        ],
+        link: { href: input.link, label: `Open ${name}` },
+        after: [
+          'If you have not chosen your password yet, use the invitation email Munaxa sent you first.',
+          'Nobody at Munaxa will ever ask you for your password.',
+        ],
+        other: `أضافت ${whoAr} ${productName(input.product, 'ar')} إلى حسابك في Munaxa. سجّل الدخول بكلمة مرورك في Munaxa.`,
+      });
+};
+
 export const passwordChangedEmail = (input: {
   readonly locale: EmailLocale;
   readonly when: Date;
