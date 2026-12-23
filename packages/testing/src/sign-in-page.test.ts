@@ -104,6 +104,17 @@ describe('no organisation box (owner, 1 Dec 2026)', () => {
     expect(page).not.toContain('id="organisation"');
   });
 
+  it('carries it where Identity has a default organisation too (Testing, 23 Dec 2026)', () => {
+    const page = signInPage({
+      ...base,
+      organisationRequired: false,
+      organisation: 'test-customer',
+    });
+    expect(page).toContain('<input type="hidden" name="organisation" value="test-customer">');
+    expect(page).toContain('<input type="hidden" name="organisation_fixed" value="1">');
+    expect(page).not.toContain('id="organisation"');
+  });
+
   it('reads a remembered organisation cookie only when it has the shape of a key', () => {
     expect(rememberedOrganisation('nour-logistics')).toBe('nour-logistics');
     for (const value of ['"><script>', '', ' nour', 'a'.repeat(200), undefined, 7]) {

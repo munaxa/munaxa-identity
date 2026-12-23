@@ -505,6 +505,34 @@ describe('a product closes the organisation it made for a customer', () => {
     expect((await close(customer.key)).status).toBe(403);
   });
 
+  it("only leaves the organisation it made while the customer's other product still serves it", async () => {
+    const key = `two-products-${run}`;
+    expect((await create(key)).status).toBe(201);
+    const tenant = (await tenantOf(key))!;
+    await addMember(tenant, `shared-${run}@example.test`);
+    // The customer's second product joins with Control's approval (Docs and Work, 23 Dec 2026).
+    const joined = await post('organisations', { key, name: 'Customer', approval: approval(key) }, [
+      OTHER,
+      OTHER_SECRET,
+    ]);
+    expect(joined.status).toBe(200);
+
+    const closed = await close(key);
+    expect(closed.status).toBe(200);
+    expect(await closed.json()).toEqual({ result: 'left', organisation: key });
+    expect(await tenantOf(key)).toBe(tenant);
+    const servers = await ownerPool.query<{ client_id: string }>(
+      'select client_id from identity_oidc_client_organisation where tenant_id = $1',
+      [tenant],
+    );
+    expect(servers.rows.map((row) => row.client_id)).toEqual([OTHER]);
+    expect((await rowsOf(tenant))['identity_account']).toBe(1);
+    expect((await signIn(`shared-${run}@example.test`, key)).ok).toBe(true);
+    expect(await closures(tenant)).toEqual([
+      { key, client: SCHOOL, result: 'left', removed: 0, kept: 0 },
+    ]);
+  });
+
   it("keeps a person's password when they sign in to another organisation with it (ADR-0010)", async () => {
     const closing = `home-here-${run}`;
     const elsewhere = { key: `elsewhere-${run}`, id: randomUUID() };
