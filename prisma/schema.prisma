@@ -76,53 +76,53 @@ model IdentityAccount {
   /// The `sub` claim, and an opaque platform identifier rather than a uuid. Identity mints UUIDs;
   /// the column does not require one, because `UserId` is a branded string and a column that
   /// rejects what the platform can produce fails on the platform's own vocabulary.
-  id                       String         @id
-  tenantId                 String         @map("tenant_id")
+  id                   String         @id
+  tenantId             String         @map("tenant_id")
   /// As the person typed it. Shown back to nobody; kept for correspondence.
-  identifier               String
+  identifier           String
   /// Lower-cased and trimmed. The only column ever matched against.
-  identifierNormalized     String         @map("identifier_normalized")
+  identifierNormalized String         @map("identifier_normalized")
   /// Null for an account that authenticates another way entirely. Absence never permits a sign-in.
-  passwordHash             String?        @map("password_hash")
+  passwordHash         String?        @map("password_hash")
   /// Which hasher produced `password_hash`, so a legacy algorithm can be upgraded on next login.
-  passwordAlgorithm        String?        @map("password_algorithm")
-  passwordUpdatedAt        DateTime?      @map("password_updated_at") @db.Timestamptz(6)
-  status                   AccountStatus  @default(pending_verification)
+  passwordAlgorithm    String?        @map("password_algorithm")
+  passwordUpdatedAt    DateTime?      @map("password_updated_at") @db.Timestamptz(6)
+  status               AccountStatus  @default(pending_verification)
   /// Bumped to invalidate every token issued before the change. Copied into the `ver` claim.
-  tokenVersion             Int            @default(1) @map("token_version")
-  mfaEnrolled              Boolean        @default(false) @map("mfa_enrolled")
-  mustChangePassword       Boolean        @default(false) @map("must_change_password")
-  identitySource           IdentitySource @default(local) @map("identity_source")
-  externalId               String?        @map("external_id")
-  identityProviderId       String?        @map("identity_provider_id") @db.Uuid
+  tokenVersion         Int            @default(1) @map("token_version")
+  mfaEnrolled          Boolean        @default(false) @map("mfa_enrolled")
+  mustChangePassword   Boolean        @default(false) @map("must_change_password")
+  identitySource       IdentitySource @default(local) @map("identity_source")
+  externalId           String?        @map("external_id")
+  identityProviderId   String?        @map("identity_provider_id") @db.Uuid
   /// When this address was shown to belong to the person: a completed recovery link, or a Munaxa
   /// operator's recorded confirmation. Null means nobody has checked it. A federated account bound
   /// to its company directory is checked by that directory instead (see `emailVerified`).
-  emailVerifiedAt          DateTime?      @map("email_verified_at") @db.Timestamptz(6)
+  emailVerifiedAt      DateTime?      @map("email_verified_at") @db.Timestamptz(6)
   /// The name the inviting product knows the person by, so that organisation's administrators can
   /// tell people apart. Not a credential and never shown outside that organisation.
-  displayName              String?        @map("display_name") @db.VarChar(200)
+  displayName          String?        @map("display_name") @db.VarChar(200)
   /// The language Identity writes to this person in (`en` or `ar`). Null: the request's, else `en`.
-  locale                   String?        @db.VarChar(8)
-  createdAt                DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
-  createdBy                String?        @map("created_by")
-  updatedAt                DateTime       @updatedAt @map("updated_at") @db.Timestamptz(6)
-  updatedBy                String?        @map("updated_by")
-  disabledAt               DateTime?      @map("disabled_at") @db.Timestamptz(6)
-  version                  Int            @default(1)
+  locale               String?        @db.VarChar(8)
+  createdAt            DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  createdBy            String?        @map("created_by")
+  updatedAt            DateTime       @updatedAt @map("updated_at") @db.Timestamptz(6)
+  updatedBy            String?        @map("updated_by")
+  disabledAt           DateTime?      @map("disabled_at") @db.Timestamptz(6)
+  version              Int            @default(1)
   /// Set on a **linked membership**: this organisation's account of a person whose one credential
   /// (password, second factor, checked address) is their home account in another organisation
   /// (ADR-0010). Null on every other account, which is its own credential. A linked membership has
   /// no password and no factor of its own, and can only name the person with its own address
   /// (migration `20261202090000_identity_person_memberships`).
-  linkedPersonId           String?        @map("linked_person_id") @db.Uuid
+  linkedPersonId       String?        @map("linked_person_id") @db.Uuid
   /// The number this person's employer knows them by (ADR-0015), as the product sent it. With the
   /// organisation, it signs the person in instead of an address. Null: no sign-in by number.
-  employeeNumber           String?        @map("employee_number") @db.VarChar(64)
+  employeeNumber           String?    @map("employee_number") @db.VarChar(64)
   /// Lower-cased and trimmed. Unique per organisation; the only form ever matched.
-  employeeNumberNormalized String?        @map("employee_number_normalized") @db.VarChar(64)
+  employeeNumberNormalized String?    @map("employee_number_normalized") @db.VarChar(64)
 
-  tenant           IdentityTenant            @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  tenant        IdentityTenant            @relation(fields: [tenantId], references: [id], onDelete: Restrict)
   /// The company directory a federated account signs in through; null for a local account.
   ssoConnection    IdentitySsoConnection?    @relation(fields: [identityProviderId, tenantId], references: [id, tenantId], onDelete: Restrict)
   assignments      IdentityRoleAssignment[]
