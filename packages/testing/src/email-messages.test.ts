@@ -4,6 +4,7 @@ import {
   invitationEmail,
   passwordChangedEmail,
   passwordResetEmail,
+  productAccessEmail,
 } from '../../../apps/api/src/delivery/messages.js';
 
 /**
@@ -122,5 +123,34 @@ describe('the reset and password-changed notices', () => {
     expect(en.text).toContain('All your passkeys were removed too.');
     const ar = passwordChangedEmail({ locale: 'ar', when, forgotUrl: LINK, passkeysRemoved: 1 });
     expect(ar.text).toContain('أُزيلت أيضًا جميع مفاتيح المرور');
+  });
+});
+
+describe('the notice that a product was added', () => {
+  const HOME = 'https://work.example.test/';
+
+  it('names the product and the organisation, links only to the product, and carries no token', () => {
+    const mail = productAccessEmail({
+      locale: 'en',
+      link: HOME,
+      product: 'work',
+      organisationName: 'Test <Customer>',
+    });
+    expect(mail.subject).toBe('You now have Munaxa Work');
+    expect(mail.text).toContain('Test <Customer> has added Munaxa Work to your Munaxa account.');
+    expect(mail.text).toContain(`Open Munaxa Work: ${HOME}`);
+    expect(mail.text).toContain('If you have not chosen your password yet');
+    expect(mail.text).not.toMatch(/token=/);
+    expect(mail.html).toContain('Test &lt;Customer&gt;');
+    expect(mail.html.match(/<a /g)).toHaveLength(1);
+    expect(mail.html).toContain(`href="${HOME}"`);
+  });
+
+  it('is written in Arabic, right to left, keeping Munaxa in Latin letters', () => {
+    const mail = productAccessEmail({ locale: 'ar', link: HOME, product: 'docs' });
+    expect(mail.subject).toBe('أصبح لديك Munaxa Docs');
+    expect(mail.html).toContain('<html lang="ar" dir="rtl">');
+    expect(mail.text).toContain('أضافت مؤسستك Munaxa Docs إلى حسابك في Munaxa.');
+    expect(mail.text).toContain('Your organisation has added Munaxa Docs');
   });
 });

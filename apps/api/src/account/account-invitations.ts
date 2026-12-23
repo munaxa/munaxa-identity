@@ -53,6 +53,34 @@ export interface InvitedAddress {
   readonly email: string;
 }
 
+/**
+ * Where a product's people open it, from the client's own registered redirect address (operator
+ * configuration, never a request): its origin, and for Docs the page that names the organisation.
+ * `undefined` for a client with no https address.
+ */
+export const productHomeOf = (
+  client: { readonly redirectUris: readonly string[] },
+  product: InvitingProduct | undefined,
+  organisation: string,
+): string | undefined => {
+  const registered = client.redirectUris
+    .map((uri) => {
+      try {
+        return new URL(uri);
+      } catch {
+        return undefined;
+      }
+    })
+    .find((url) => url?.protocol === 'https:');
+  if (registered === undefined) return undefined;
+  if (product === 'docs') {
+    const page = new URL('/login/company', registered.origin);
+    page.searchParams.set('organisation', organisation);
+    return page.toString();
+  }
+  return `${registered.origin}/`;
+};
+
 /** The address, if it is one an invitation can be sent to. */
 export const invitableAddress = (raw: unknown): InvitedAddress | undefined => {
   const identifier = typeof raw === 'string' ? raw.trim() : '';
@@ -354,6 +382,48 @@ export class AccountInvitations {
         }),
       );
     }
+  }
+
+  /**
+   * Tell somebody who already has an account here that a product was added for them (owner test
+   * of 23 Dec 2026): a customer's admin given Docs and then Work otherwise hears only about Docs.
+   * At most one notice per address, organisation and product in the invitation window, so a
+   * product's retry is not a way to flood a mailbox. `false` when none was sent.
+   */
+  public async notifyAccess(
+    tenantId: TenantId,
+    account: ExistingAccount,
+    access: { readonly product: InvitingProduct | undefined; readonly link: string | undefined },
+    correlationId: CorrelationId,
+  ): Promise<boolean> {
+    if (access.product === undefined || access.link === undefined) return false;
+    const email = account.identifier?.trim().toLowerCase();
+    if (email === undefined || !EMAIL.test(email)) return false;
+    if (!(await this.claimAccessNotice(tenantId, email, access.product))) return false;
+    return this.security.recovery.notifyProductAccess(tenantId, account.id, correlationId, {
+      product: access.product,
+      link: access.link,
+    });
+  }
+
+  /**
+   * Take this address's one product notice in the window. An invitation that named the product
+   * takes it too, so a product's retry after its own invitation sends nothing more.
+   */
+  public claimAccessNotice(
+    tenantId: TenantId,
+    email: string,
+    product: InvitingProduct | undefined,
+  ): Promise<boolean> {
+    return this.security.cache.setIfAbsent(
+      cacheKey(
+        'oidc',
+        'access',
+        sha256Hex(`${tenantId}\n${email.trim().toLowerCase()}\n${product ?? ''}`),
+      ),
+      1,
+      { ttl: INVITE_INTERVAL_MS },
+    );
   }
 
   /** Email the invitation link (`PasswordRecovery.invite`): `sent` is the only success. */

@@ -35,6 +35,7 @@ import {
   passwordChangedEmail,
   twoStepResetEmail,
   passkeyAddedEmail,
+  productAccessEmail,
   passwordResetCodeEmail,
   passwordResetEmail,
   type EmailLocale,
@@ -122,7 +123,8 @@ export interface PasswordRecoveryOptions {
  * app, which keeps the whole reset on the app's screens (owner request, 1 Dec 2026).
  */
 export type ResetDelivery =
-  { readonly kind: 'link' } | { readonly kind: 'code'; readonly clientId: string };
+  | { readonly kind: 'link' }
+  | { readonly kind: 'code'; readonly clientId: string };
 
 /** What typing a reset code did (`redeemCode`). Only `redeemed` carries a reset token. */
 export type RedeemCodeOutcome =
@@ -1425,6 +1427,49 @@ export class PasswordRecovery {
       return true;
     } catch (error) {
       this.#log('warn', 'auth.passkey_added.notice_failed', {
+        correlationId,
+        error: (error as Error).name,
+      });
+      return false;
+    }
+  }
+
+  /**
+   * Tell a person who already has an account in the organisation that a product was added for them
+   * (owner test of 23 Dec 2026), at their own address, in their own language. `link` is the
+   * product's own address from configuration, never from a request. `false` when it could not be
+   * sent. Never throws: the access is given either way.
+   */
+  public async notifyProductAccess(
+    tenantId: TenantId,
+    userId: UserId,
+    correlationId: CorrelationId,
+    access: { readonly product: InvitingProduct; readonly link: string },
+  ): Promise<boolean> {
+    const transport = this.#options.transport;
+    if (transport === undefined) return false;
+    try {
+      const account = await this.#options.directory.findById(tenantId, userId);
+      if (account === undefined || !EMAIL.test(account.identifier)) return false;
+      const locale = (await this.#localeOf(tenantId, userId)) ?? 'en';
+      const organisation = await this.#options.prisma.identityTenant.findUnique({
+        where: { id: tenantId },
+        select: { name: true },
+      });
+      await this.#send(
+        transport,
+        { tenantId, userId, identifier: account.identifier },
+        productAccessEmail({
+          locale,
+          link: access.link,
+          product: access.product,
+          organisationName: organisation?.name,
+        }),
+        'security.product-access',
+      );
+      return true;
+    } catch (error) {
+      this.#log('warn', 'auth.product_access.notice_failed', {
         correlationId,
         error: (error as Error).name,
       });

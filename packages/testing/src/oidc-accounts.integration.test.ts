@@ -118,6 +118,25 @@ const mailsTo = async (address: string): Promise<{ subject: string; body: string
   return found;
 };
 
+/** The "you now have" notices to an address. */
+const noticesTo = async (address: string): Promise<{ subject: string; body: string }[]> => {
+  const found: { subject: string; body: string }[] = [];
+  for (const name of await readdir(outbox)) {
+    const message = JSON.parse(await readFile(join(outbox, name), 'utf8')) as {
+      subject: string;
+      body: string;
+      recipient: { email?: string };
+    };
+    if (
+      message.recipient.email?.toLowerCase() === address.toLowerCase() &&
+      /^You now have /.test(message.subject)
+    ) {
+      found.push(message);
+    }
+  }
+  return found;
+};
+
 /** Forget the one-invitation-per-window record, as if the window had passed. */
 const windowPassed = async (email: string, tenant: TenantId = org.id): Promise<void> => {
   await security.cache.delete(
@@ -326,6 +345,15 @@ describe('inviting a new member', () => {
     expect(id).toEqual(expect.any(String));
     expect(await mailsTo(email)).toHaveLength(0);
     expect((await signIn(email, password)).ok).toBe(true);
+    // No link, but they are told the product was added, with its own address and no token.
+    const notices = await noticesTo(email);
+    expect(notices).toHaveLength(1);
+    expect(notices[0]!.subject).toBe('You now have Munaxa School');
+    expect(notices[0]!.body).toContain('Open Munaxa School: https://school.example.test/');
+    expect(notices[0]!.body).not.toMatch(/token=/);
+    // Asked again in the same window (another product's invitation took it), still told once.
+    expect((await invite(email)).status).toBe(429);
+    expect(await noticesTo(email)).toHaveLength(1);
   });
 });
 
