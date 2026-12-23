@@ -123,8 +123,7 @@ export interface PasswordRecoveryOptions {
  * app, which keeps the whole reset on the app's screens (owner request, 1 Dec 2026).
  */
 export type ResetDelivery =
-  | { readonly kind: 'link' }
-  | { readonly kind: 'code'; readonly clientId: string };
+  { readonly kind: 'link' } | { readonly kind: 'code'; readonly clientId: string };
 
 /** What typing a reset code did (`redeemCode`). Only `redeemed` carries a reset token. */
 export type RedeemCodeOutcome =

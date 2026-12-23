@@ -64,12 +64,7 @@ import { OidcProviderService, type OidcRequestContext } from './oidc-provider.se
  */
 
 export type InviteResult =
-  | 'invited'
-  | 'reinvited'
-  | 'exists'
-  | 'company-sign-in'
-  | 'disabled'
-  | 'without-email';
+  'invited' | 'reinvited' | 'exists' | 'company-sign-in' | 'disabled' | 'without-email';
 
 /** At most this many logins with no email address per organisation per UTC day, per client. */
 export const WITHOUT_EMAIL_PER_DAY = 200;
