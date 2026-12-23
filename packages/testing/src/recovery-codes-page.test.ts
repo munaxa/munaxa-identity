@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { CODE_SCRIPT } from '../../../apps/api/src/ui/code-field.js';
 import { twoStepResetEmail } from '../../../apps/api/src/delivery/messages.js';
+import { REVEAL_SCRIPT } from '../../../apps/api/src/ui/layout.js';
 import { recoveryCodesPage } from '../../../apps/api/src/ui/recovery-codes.page.js';
 import { signedInPage } from '../../../apps/api/src/ui/signed-in.page.js';
 
@@ -28,9 +29,12 @@ describe('the "Recovery codes" page', () => {
     expect(html).toContain('autocomplete="one-time-code"');
     expect(html).toContain('name="recoveryCode"');
     expect(html).toContain('<input type="hidden" name="product" value="work">');
-    // The only script is the code boxes' own (owner, 16 Dec 2026), allowed by its hash.
-    expect(html.match(/<script/g)).toHaveLength(1);
+    // The only scripts are the code boxes' own (owner, 16 Dec 2026) and the password box's eye
+    // button (23 Dec 2026), each allowed by its hash.
+    expect(html.match(/<script/g)).toHaveLength(2);
     expect(html).toContain(`<script>${CODE_SCRIPT}</script>`);
+    expect(html).toContain(`<script>${REVEAL_SCRIPT}</script>`);
+    expect(html).toContain('class="reveal" hidden');
   });
 
   it('warns when none are left', () => {

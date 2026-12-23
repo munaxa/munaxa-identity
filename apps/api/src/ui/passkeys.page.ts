@@ -11,9 +11,7 @@
  * stays hidden and the page is exactly the password page it was.
  */
 
-import { createHash } from 'node:crypto';
-
-import { PAGE_CSP, alert, escapeHtml as escape, frame, type Language } from './layout.js';
+import { alert, pageCspWith, escapeHtml as escape, frame, type Language } from './layout.js';
 import { pageProduct, type Product } from './product.js';
 
 export const PASSKEY_SIGN_IN_OPTIONS_PATH = '/api/auth/passkey/options';
@@ -164,9 +162,7 @@ export const PASSKEY_SCRIPT = `(function () {
 })();`;
 
 /** The page policy, plus exactly this script by its hash, allowed to call Identity's own origin. */
-export const PASSKEY_PAGE_CSP = `${PAGE_CSP}; script-src 'sha256-${createHash('sha256')
-  .update(PASSKEY_SCRIPT, 'utf8')
-  .digest('base64')}'; connect-src 'self'`;
+export const PASSKEY_PAGE_CSP = pageCspWith([PASSKEY_SCRIPT], "; connect-src 'self'");
 
 export const withPasskeyPageCsp = <R extends { setHeader(name: string, value: string): unknown }>(
   response: R,

@@ -11,7 +11,14 @@
  * Plain HTML, no script, in the shared frame and the product's colours, like every Identity page.
  */
 
-import { alert, escapeHtml as escape, field, frame, type Language } from './layout.js';
+import {
+  alert,
+  escapeHtml as escape,
+  field,
+  frame,
+  passwordInput,
+  type Language,
+} from './layout.js';
 import { codeField } from './mfa.page.js';
 import { pageProduct, type Product } from './product.js';
 import { SHIELD } from './shield.js';
@@ -160,7 +167,10 @@ export const recoveryCodesPage = (options: RecoveryCodesPageOptions): string => 
   const passwordField = field(
     'password',
     copy.password,
-    '<input id="password" name="password" type="password" autocomplete="current-password" required>',
+    passwordInput(
+      options.language,
+      'id="password" name="password" autocomplete="current-password" required',
+    ),
     true,
   );
   switch (options.state.kind) {
@@ -202,7 +212,7 @@ export const recoveryCodesPage = (options: RecoveryCodesPageOptions): string => 
     ${hidden}
     <h2>${escape(copy.turnOffTitle)}</h2>
     <p class="lead">${escape(copy.turnOffLead)}</p>
-    ${field('offPassword', copy.password, '<input id="offPassword" name="password" type="password" autocomplete="current-password" required>', true)}
+    ${field('offPassword', copy.password, passwordInput(options.language, 'id="offPassword" name="password" autocomplete="current-password" required'), true)}
     ${field('offCode', copy.code, '<input id="offCode" name="code" dir="ltr" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" spellcheck="false">', false)}
     <details class="alt">
       <summary>${escape(copy.useRecovery)}</summary>

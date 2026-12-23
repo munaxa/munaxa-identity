@@ -155,6 +155,15 @@ const STYLES = `
           color: var(--foreground); background: transparent; border: 1px solid var(--input); border-radius: .625rem;
           box-shadow: 0 1px 2px 0 rgb(16 24 40 / .05); }
   input:focus { outline: none; border-color: var(--ring); box-shadow: 0 0 0 4px rgb(var(--shadow-tint) / .14); }
+  .pw { position: relative; }
+  .pw input { padding-inline-end: 3rem; }
+  .pw .reveal { position: absolute; inset-block: 0; inset-inline-end: .25rem; margin: auto 0; width: 2.5rem; height: 2.5rem;
+                padding: 0; border-radius: .5rem; background: none; color: var(--muted-foreground); box-shadow: none; }
+  .pw .reveal:hover { background: none; color: var(--foreground); }
+  .pw .reveal[hidden] { display: none; }
+  .pw .reveal .shut { display: none; }
+  .pw .reveal[aria-pressed="true"] .open { display: none; }
+  .pw .reveal[aria-pressed="true"] .shut { display: inline; }
   input:focus-visible, .button:focus-visible, button:focus-visible, a:focus-visible {
           outline: 2px solid var(--ring); outline-offset: 2px; }
   button, .button { display: inline-flex; align-items: center; justify-content: center; width: 100%; height: 3rem;
@@ -251,19 +260,58 @@ const STYLES = `
               background: var(--background); font-size: .8125rem; }
 `;
 
+const PAGE_CSP_BASE = `default-src 'none'; style-src 'sha256-${createHash('sha256')
+  .update(STYLES, 'utf8')
+  .digest('base64')}'; img-src data:; frame-ancestors 'none'; base-uri 'none'`;
+
+/**
+ * The eye button beside a password box (owner, 23 Dec 2026: "eye icon in password field to show
+ * the password"). The only script every page may run, allowed by its hash: it shows the buttons
+ * (hidden without script, so the page still works without one) and switches its own box between
+ * hidden and shown text. Nothing is read, stored or sent.
+ */
+export const REVEAL_SCRIPT = `(function () {
+  var buttons = document.querySelectorAll('.pw .reveal');
+  for (var i = 0; i < buttons.length; i++) {
+    (function (button) {
+      var input = button.parentNode.querySelector('input');
+      if (!input) return;
+      var show = button.getAttribute('aria-label');
+      var hide = button.getAttribute('data-hide');
+      button.hidden = false;
+      button.addEventListener('click', function () {
+        var shown = input.type === 'password';
+        input.type = shown ? 'text' : 'password';
+        button.setAttribute('aria-pressed', shown ? 'true' : 'false');
+        button.setAttribute('aria-label', shown ? hide : show);
+        input.focus();
+      });
+    })(buttons[i]);
+  }
+})();`;
+
+const hashOf = (script: string): string =>
+  `'sha256-${createHash('sha256').update(script, 'utf8').digest('base64')}'`;
+
+/**
+ * The page policy with these scripts allowed by their hashes, the eye button's always among them,
+ * and any extra directives (`connect-src 'self'` for passkeys). One `script-src`: a browser obeys
+ * only the first of two.
+ */
+export const pageCspWith = (scripts: readonly string[], extra = ''): string =>
+  `${PAGE_CSP_BASE}; script-src ${[REVEAL_SCRIPT, ...scripts].map(hashOf).join(' ')}${extra}`;
+
 /**
  * The Content-Security-Policy every page response carries, replacing the edge's API policy.
  *
  * The edge (Platform's `apiOnly` headers) answers every route with `default-src 'none'`, which is
  * right for JSON and wrong for these pages: the browser refused the inline styles and the data-URI
- * mark, and the operator saw an unstyled form (Testing, 26 Nov 2026). This policy opens exactly two
- * things: the one stylesheet below, by its hash rather than `'unsafe-inline'`, and `data:` images
- * for the mark. Still no script source at all, no framing, no `<base>`, and nothing else may load.
- * `form-action` is left as before (not governed by `default-src`).
+ * mark, and the operator saw an unstyled form (Testing, 26 Nov 2026). This policy opens exactly
+ * three things: the one stylesheet below, by its hash rather than `'unsafe-inline'`, `data:` images
+ * for the mark, and the eye button's script by its hash. No framing, no `<base>`, and nothing else
+ * may load. `form-action` is left as before (not governed by `default-src`).
  */
-export const PAGE_CSP = `default-src 'none'; style-src 'sha256-${createHash('sha256')
-  .update(STYLES, 'utf8')
-  .digest('base64')}'; img-src data:; frame-ancestors 'none'; base-uri 'none'`;
+export const PAGE_CSP = pageCspWith([]);
 
 /** Sets {@link PAGE_CSP} on a response that is about to carry one of these pages. */
 export const withPageCsp = <R extends { setHeader(name: string, value: string): unknown }>(
@@ -343,11 +391,30 @@ export const frame = (options: FrameOptions): string => {
 <div class="top">${switchLink}</div>
 <main>
   <div class="card">
-${options.body}
+${options.body}${options.body.includes('class="pw"') ? `\n<script>${REVEAL_SCRIPT}</script>` : ''}
   </div>
 </main>
 <p class="audited">${escapeHtml(copy.audited)}</p>
 </div>
 </body>
 </html>`;
+};
+
+const EYE =
+  '<svg class="open" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>' +
+  '<svg class="shut" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.6 5.1A10.4 10.4 0 0 1 12 5c6.5 0 10 7 10 7a17.7 17.7 0 0 1-2.2 3.2M6.6 6.6C3.7 8.4 2 12 2 12s3.5 7 10 7a9.7 9.7 0 0 0 5.4-1.6M9.9 9.9a3 3 0 0 0 4.2 4.2M2 2l20 20"/></svg>';
+
+const REVEAL_COPY = {
+  en: { show: 'Show password', hide: 'Hide password' },
+  ar: { show: 'إظهار كلمة المرور', hide: 'إخفاء كلمة المرور' },
+} as const;
+
+/**
+ * A password box with the eye button that shows what was typed. `attributes` are the input's own
+ * (id, name, autocomplete, required, autofocus), already safe. The button stays hidden until the
+ * page's one script ({@link REVEAL_SCRIPT}) runs.
+ */
+export const passwordInput = (language: Language, attributes: string): string => {
+  const copy = REVEAL_COPY[language];
+  return `<div class="pw"><input ${attributes} type="password"><button type="button" class="reveal" hidden aria-pressed="false" aria-label="${escapeHtml(copy.show)}" data-hide="${escapeHtml(copy.hide)}">${EYE}</button></div>`;
 };

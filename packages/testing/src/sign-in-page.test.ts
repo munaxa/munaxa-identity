@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { rememberedOrganisation } from '../../../apps/api/src/auth/cookies.js';
+import { PAGE_CSP, REVEAL_SCRIPT } from '../../../apps/api/src/ui/layout.js';
 import { signInPage, signInProductOf } from '../../../apps/api/src/ui/sign-in.page.js';
 
 /**
@@ -137,5 +138,23 @@ describe('the Daylight split frame (owner, 14 Dec 2026)', () => {
     expect(signInPage({ ...base, language: 'ar' })).toMatch(
       /\.side \.mark \{ position: absolute; right: /,
     );
+  });
+});
+
+describe('the eye button beside the password (owner, 23 Dec 2026)', () => {
+  it('shows what was typed, in both languages, and is hidden until its script runs', () => {
+    const en = signInPage(base);
+    expect(en).toContain('<div class="pw"><input id="password" name="password"');
+    expect(en).toContain('type="password"><button type="button" class="reveal" hidden');
+    expect(en).toContain('aria-label="Show password" data-hide="Hide password"');
+    expect(en).toContain(`<script>${REVEAL_SCRIPT}</script>`);
+    const ar = signInPage({ ...base, language: 'ar' });
+    expect(ar).toContain('aria-label="إظهار كلمة المرور"');
+  });
+
+  it("is the one script every page policy allows, beside a page's own", () => {
+    expect(PAGE_CSP.match(/script-src/g)).toHaveLength(1);
+    expect(PAGE_CSP).toMatch(/; script-src 'sha256-[A-Za-z0-9+/]+=*'$/);
+    expect(PAGE_CSP).not.toContain('unsafe-inline');
   });
 });

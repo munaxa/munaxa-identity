@@ -16,7 +16,14 @@
  */
 
 import { SIGNED_IN_PATH } from './signed-in.page.js';
-import { type Language, alert, escapeHtml as escape, field, frame } from './layout.js';
+import {
+  type Language,
+  alert,
+  escapeHtml as escape,
+  field,
+  frame,
+  passwordInput,
+} from './layout.js';
 import type { Product } from './product.js';
 
 export type { Language };
@@ -189,8 +196,8 @@ export const resetPage = (options: {
         : `
     <input type="hidden" name="product" value="${options.product}">`
     }
-    ${field('password', copy.password, '<input id="password" name="password" type="password" autocomplete="new-password" required autofocus>', true)}
-    ${field('confirm', copy.confirm, '<input id="confirm" name="confirm" type="password" autocomplete="new-password" required>', true)}
+    ${field('password', copy.password, passwordInput(options.language, 'id="password" name="password" autocomplete="new-password" required autofocus'), true)}
+    ${field('confirm', copy.confirm, passwordInput(options.language, 'id="confirm" name="confirm" autocomplete="new-password" required'), true)}
     <button type="submit">${escape(copy.save)}</button>
   </form>`,
     options.product,
