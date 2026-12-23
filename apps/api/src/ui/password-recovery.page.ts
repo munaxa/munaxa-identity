@@ -24,7 +24,7 @@ import {
   frame,
   passwordInput,
 } from './layout.js';
-import type { Product } from './product.js';
+import { PRODUCT_NAMES, type Product } from './product.js';
 
 export type { Language };
 
@@ -55,6 +55,9 @@ const COPY = {
     doneTitle: 'Password changed',
     done: 'Your password has been changed and every device has been signed out. Sign in with your new password.',
     signInNow: 'Sign in',
+    openApp: 'Open {app}',
+    doneApp:
+      'Your password has been saved. Open the app and sign in with this email address and your new password.',
     organisationOptional: 'Organisation (only if you were asked for it)',
     joinTitle: 'Join with your Munaxa account',
     joinLead: (organisation: string) =>
@@ -93,6 +96,9 @@ const COPY = {
     doneTitle: 'تم تغيير كلمة المرور',
     done: 'تم تغيير كلمة المرور وتسجيل الخروج من جميع الأجهزة. سجّل الدخول بكلمة المرور الجديدة.',
     signInNow: 'تسجيل الدخول',
+    openApp: 'فتح {app}',
+    doneApp:
+      'حُفظت كلمة المرور. افتح التطبيق وسجّل الدخول بهذا البريد الإلكتروني وكلمة المرور الجديدة.',
     organisationOptional: 'المؤسسة (فقط إن طُلبت منك)',
     joinTitle: 'الانضمام بحسابك في Munaxa',
     joinLead: (organisation: string) =>
@@ -233,9 +239,26 @@ export const unavailablePage = (language: Language): string => {
  */
 export const donePage = (
   language: Language,
-  carry: { readonly organisation?: string; readonly product?: Product | undefined } = {},
+  carry: {
+    readonly organisation?: string;
+    readonly product?: Product | undefined;
+    /** The product's own address, from configuration (`productHomeFor`): its button goes there. */
+    readonly home?: string | undefined;
+  } = {},
 ): string => {
   const copy: Copy = COPY[language];
+  if (carry.home !== undefined && carry.product !== undefined) {
+    // Straight on to the app the invitation was for (owner, 23 Dec 2026), not to a Munaxa page
+    // that ends in "You are signed in". The app's own sign-in brings the person back here.
+    return shell(
+      language,
+      copy.doneTitle,
+      `  <h1>${escape(copy.doneTitle)}</h1>
+  ${note(copy.doneApp)}
+  <a class="link" href="${escape(carry.home)}">${escape(copy.openApp.replace('{app}', PRODUCT_NAMES[carry.product]))}</a>`,
+      carry.product,
+    );
+  }
   const signIn = `/api/auth/login?lang=${language}&amp;returnTo=${encodeURIComponent(SIGNED_IN_PATH)}${
     carry.organisation === undefined
       ? ''
@@ -292,8 +315,20 @@ export const joinedPage = (options: {
   readonly organisation: string;
   readonly organisationName: string;
   readonly product?: Product | undefined;
+  /** The product's own address, from configuration: its button goes there. */
+  readonly home?: string | undefined;
 }): string => {
   const copy: Copy = COPY[options.language];
+  if (options.home !== undefined && options.product !== undefined) {
+    return shell(
+      options.language,
+      copy.joinedTitle,
+      `  <h1>${escape(copy.joinedTitle)}</h1>
+  ${note(copy.joined(options.organisationName))}
+  <a class="link" href="${escape(options.home)}">${escape(copy.openApp.replace('{app}', PRODUCT_NAMES[options.product]))}</a>`,
+      options.product,
+    );
+  }
   const signIn = `/api/auth/login?lang=${options.language}&amp;returnTo=${encodeURIComponent(
     SIGNED_IN_PATH,
   )}&amp;organisation=${encodeURIComponent(

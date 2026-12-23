@@ -2,7 +2,7 @@ import { ORGANISATION_KEY_SHAPE } from '../auth/cookies.js';
 import { signInProductOf } from '../ui/sign-in.page.js';
 import { Body, Controller, Get, HttpCode, Inject, Post, Query, Req, Res } from '@nestjs/common';
 import { toCorrelationId } from '@munaxa/types';
-import type { IdentityEnvironment } from '@identity/config';
+import { oidcClientSecrets, parseOidcClients, type IdentityEnvironment } from '@identity/config';
 import type { Request, Response } from 'express';
 import { randomUUID } from 'node:crypto';
 
@@ -24,6 +24,7 @@ import {
 } from '../ui/password-recovery.page.js';
 import type { PasswordRecovery } from './password-recovery.js';
 import { withPageCsp } from '../ui/layout.js';
+import { productHomeFor } from '../account/account-invitations.js';
 
 /** The products whose staff may have no email address (ADR-0015); anything else is Work. */
 const setupProductOf = (value: string | undefined): 'work' | 'school' =>
@@ -53,6 +54,23 @@ export class PasswordRecoveryController {
     @Inject(SECURITY_STACK) private readonly security: SecurityStack,
     @Inject(ENVIRONMENT) private readonly environment: IdentityEnvironment,
   ) {}
+
+  /** Where each product opens: from the configured OIDC clients, never from a request. */
+  private homeOf(
+    product: ReturnType<typeof signInProductOf>,
+    organisation: string,
+  ): string | undefined {
+    if (product === undefined || this.environment.IDENTITY_OIDC_PROVIDER !== 'enabled') {
+      return undefined;
+    }
+    this.clients ??= parseOidcClients(
+      this.environment.IDENTITY_OIDC_CLIENTS,
+      oidcClientSecrets(this.environment),
+    ).clients;
+    return productHomeFor(this.clients, product, organisation);
+  }
+
+  private clients: ReturnType<typeof parseOidcClients>['clients'] | undefined;
 
   private get recovery(): PasswordRecovery {
     return this.security.recovery;
@@ -338,6 +356,7 @@ export class PasswordRecoveryController {
               donePage(language, {
                 ...(ORGANISATION_KEY_SHAPE.test(organisation) ? { organisation } : {}),
                 product,
+                home: this.homeOf(product, organisation),
               }),
             );
           return;
@@ -460,6 +479,7 @@ export class PasswordRecoveryController {
             organisation,
             organisationName: await this.organisationName(organisation),
             product,
+            home: this.homeOf(product, organisation),
           }),
         );
         return;
