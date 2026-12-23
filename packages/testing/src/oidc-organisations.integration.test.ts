@@ -351,11 +351,28 @@ describe('a product creates a new customer organisation', () => {
     expect(await granted.json()).toEqual({ result: 'exists', organisation: customer.key });
     expect(await servedBy(customer.id)).toBe(SCHOOL);
     expect((await withApproval(good)).status).toBe(200);
-    // Another multi-organisation client cannot then take it, even approved.
-    // One multi-organisation client per organisation: the grant is already School's (`taken`).
-    const busy = await withApproval(good, [BUSY, BUSY_SECRET]);
-    expect(busy.status).toBe(409);
-    expect(await busy.json()).toEqual({ error: 'organisation_taken' });
+    // Another multi-organisation client (the customer's second product) never gets it unapproved,
+    // nor with an approval already used, but joins with its own (23 Dec 2026: Docs and Work both
+    // made from Control); the first keeps it.
+    const unapproved = await post('organisations', { key: customer.key, name: 'Customer' }, [
+      BUSY,
+      BUSY_SECRET,
+    ]);
+    expect(unapproved.status).toBe(409);
+    expect(await unapproved.json()).toEqual({ error: 'organisation_taken' });
+    const reused = await withApproval(good, [BUSY, BUSY_SECRET]);
+    expect(reused.status).toBe(403);
+    expect(await reused.json()).toEqual({ error: 'approval_refused' });
+    const joined = await withApproval(approval({ org: customer.key }), [BUSY, BUSY_SECRET]);
+    expect(joined.status).toBe(200);
+    expect(await joined.json()).toEqual({ result: 'exists', organisation: customer.key });
+    const servers = (
+      await ownerPool.query<{ client_id: string }>(
+        'select client_id from identity_oidc_client_organisation where tenant_id = $1 order by 1',
+        [customer.id],
+      )
+    ).rows.map((row) => row.client_id);
+    expect(servers).toEqual([BUSY, SCHOOL].sort());
     // Each approval grants once: with the grant removed (an operator taking it back), the same
     // approval does not grant again, and the grant's audit names the approval behind it.
     const again = { key: `again-${run}`, id: randomUUID() as TenantId };

@@ -38,9 +38,14 @@ its people a second membership.
    cannot grant again. ES256 needs a P-256 key and RS256 a plain RSA key.
 5. Control approves only for a customer that already has a Docs or Work tenant, and only an
    organisation no other customer's request named; its approvals last 1 day.
-6. Unchanged: Munaxa's own keys stay reserved; one multi-organisation client per organisation (a
-   second one gets `409 organisation_taken` even with an approval); the per-client hourly bound;
-   nothing is granted to people. What a person may do in School stays in School.
+6. Unchanged: Munaxa's own keys stay reserved; the per-client hourly bound; nothing is granted to
+   people. What a person may do in School stays in School.
+7. Amended 23 Dec 2026 (Docs and Work both set up from Control): a customer's second
+   multi-organisation product joins too. The rule "one multi-organisation client per organisation"
+   (a second one got `409 organisation_taken` even with an approval) turned away whichever of Docs
+   and Work came second. Now another product's client is granted with its own unused approval, as
+   School is; without one it still gets `organisation_taken`. Closing an organisation that another
+   product's client still serves only removes the closing client's grant (`left`), never erases it.
 
 ## Consequences
 
