@@ -73,12 +73,33 @@ export const productHomeOf = (
     })
     .find((url) => url?.protocol === 'https:');
   if (registered === undefined) return undefined;
-  if (product === 'docs') {
-    const page = new URL('/login/company', registered.origin);
-    page.searchParams.set('organisation', organisation);
-    return page.toString();
-  }
+  // Docs' Munaxa sign-in page: one button, and Munaxa finds the person's organisation (docs#219).
+  if (product === 'docs') return new URL('/login/company', registered.origin).toString();
+  void organisation;
   return `${registered.origin}/`;
+};
+
+/**
+ * Where a product opens for an organisation, from the configured clients alone: that product's
+ * client bound to this organisation, else its client that serves many. `undefined` when none.
+ */
+export const productHomeFor = (
+  clients: readonly {
+    readonly clientId: string;
+    readonly organisation: string;
+    readonly redirectUris: readonly string[];
+  }[],
+  product: InvitingProduct | undefined,
+  organisation: string | undefined,
+): string | undefined => {
+  if (product === undefined) return undefined;
+  const own = clients.filter((client) => client.clientId.split('-')[0] === product);
+  const key = organisation?.trim().toLowerCase();
+  const client =
+    own.find(
+      (candidate) => key !== undefined && candidate.organisation.trim().toLowerCase() === key,
+    ) ?? own.find((candidate) => candidate.organisation === '*');
+  return client === undefined ? undefined : productHomeOf(client, product, organisation ?? '');
 };
 
 /** The address, if it is one an invitation can be sent to. */

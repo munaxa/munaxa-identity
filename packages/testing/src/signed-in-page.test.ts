@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { donePage, joinedPage } from '../../../apps/api/src/ui/password-recovery.page.js';
 import { SIGNED_IN_PATH, signedInPage } from '../../../apps/api/src/ui/signed-in.page.js';
+import { productHomeFor } from '../../../apps/api/src/account/account-invitations.js';
 
 /**
  * Testing B-1: after setting a password or joining an organisation, the "Sign in" link led to a
@@ -43,5 +44,72 @@ describe('sign-in with no product waiting (Testing B-1)', () => {
     expect(out).not.toContain('You are signed in');
     expect(out).toContain(`/api/auth/login?lang=en&amp;${target}`);
     expect(signedInPage('ar', false)).not.toMatch(/منكسا|مُناخة/);
+  });
+});
+
+describe('after setting a password, straight on to the app it was for (owner, 23 Dec 2026)', () => {
+  const clients = [
+    {
+      clientId: 'docs-munaxa-group',
+      organisation: 'munaxa-group',
+      redirectUris: ['https://docs.example.test/auth/federation/callback'],
+    },
+    {
+      clientId: 'docs-cloud',
+      organisation: '*',
+      redirectUris: ['https://docs.example.test/auth/federation/callback'],
+    },
+    {
+      clientId: 'work-cloud',
+      organisation: '*',
+      redirectUris: ['https://work.example.test/oidc/not-used'],
+    },
+    {
+      clientId: 'school-plain',
+      organisation: 'school-a',
+      redirectUris: ['http://school.example.test/cb'],
+    },
+  ];
+
+  it('finds the product address from the configured clients only', () => {
+    expect(productHomeFor(clients, 'docs', 'test-customer')).toBe(
+      'https://docs.example.test/login/company',
+    );
+    expect(productHomeFor(clients, 'work', 'test-customer')).toBe('https://work.example.test/');
+    // Not https: no address.
+    expect(productHomeFor(clients, 'school', 'school-a')).toBeUndefined();
+    expect(productHomeFor(clients, undefined, 'x')).toBeUndefined();
+  });
+
+  it('the password-set page opens the app, escaped, with no Munaxa sign-in in between', () => {
+    const html = donePage('en', {
+      organisation: 'test-customer',
+      product: 'docs',
+      home: 'https://docs.example.test/login/company',
+    });
+    expect(html).toContain('href="https://docs.example.test/login/company"');
+    expect(html).toContain('Open Munaxa Docs');
+    expect(html).not.toContain('/api/auth/login');
+    expect(donePage('ar', { product: 'work', home: 'https://work.example.test/' })).toContain(
+      'فتح Munaxa Work',
+    );
+  });
+
+  it('the joined page opens the app too', () => {
+    const html = joinedPage({
+      language: 'en',
+      organisation: 'test-customer',
+      organisationName: 'Test Customer',
+      product: 'work',
+      home: 'https://work.example.test/',
+    });
+    expect(html).toContain('href="https://work.example.test/"');
+    expect(html).toContain('Open Munaxa Work');
+  });
+
+  it('without an address keeps the Munaxa sign-in', () => {
+    expect(donePage('en', { organisation: 'test-customer', product: 'docs' })).toContain(
+      '/api/auth/login',
+    );
   });
 });
