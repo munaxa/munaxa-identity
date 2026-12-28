@@ -163,7 +163,7 @@ beforeAll(async () => {
   const auth = new AuthService(security, environment, prisma, rules);
   passkeys = new PasskeyService(security, environment, logger, prisma, store, rules, auth);
   authController = new AuthController(auth, logger, passkeys);
-  pageController = new PasskeysController(passkeys, security, logger);
+  pageController = new PasskeysController(passkeys, security, logger, environment);
 });
 
 afterAll(async () => {
