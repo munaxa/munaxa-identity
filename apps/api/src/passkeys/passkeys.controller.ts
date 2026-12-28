@@ -14,11 +14,14 @@ import type { Request, Response } from 'express';
 import type { Logger } from 'pino';
 import { randomUUID } from 'node:crypto';
 
+import { oidcClientSecrets, parseOidcClients, type IdentityEnvironment } from '@identity/config';
+
+import { productHomeFor, productHomeOf } from '../account/account-invitations.js';
 import { safeReturnTo } from '../auth/auth.controller.js';
 import { SESSION_COOKIE, rememberPasskeyLater } from '../auth/cookies.js';
 import { resolvePrincipal, type Principal } from '../auth/principal.js';
 import type { SecurityStack } from '../platform/security.js';
-import { LOGGER, SECURITY_STACK } from '../tokens.js';
+import { ENVIRONMENT, LOGGER, SECURITY_STACK } from '../tokens.js';
 import {
   PASSKEY_OFFER_PATH,
   PASSKEYS_PATH,
@@ -56,7 +59,34 @@ export class PasskeysController {
     private readonly passkeys: PasskeyService,
     @Inject(SECURITY_STACK) private readonly security: SecurityStack,
     @Inject(LOGGER) private readonly logger: Logger,
+    @Inject(ENVIRONMENT) private readonly environment: IdentityEnvironment,
   ) {}
+
+  private clients: ReturnType<typeof parseOidcClients>['clients'] | undefined;
+
+  /**
+   * Where "Back" goes when the product sent no page of its own to return to (School's account menu
+   * opens this page with `product=school` alone): the product's own address, from the configured
+   * OIDC clients, never from the request. Without it "Back" led to Identity's "You are signed in"
+   * page, which has no way back to the app (owner test, 28 Dec 2026).
+   */
+  private backOf(view: View): string | undefined {
+    if (view.returnTo !== SIGNED_IN_PATH || view.product === undefined) return undefined;
+    if (this.environment.IDENTITY_OIDC_PROVIDER !== 'enabled') return undefined;
+    try {
+      this.clients ??= parseOidcClients(
+        this.environment.IDENTITY_OIDC_CLIENTS,
+        oidcClientSecrets(this.environment),
+      ).clients;
+    } catch {
+      return undefined;
+    }
+    const product = view.product;
+    const shared = productHomeFor(this.clients, product, undefined);
+    if (shared !== undefined) return shared;
+    const own = this.clients.find((client) => client.clientId.split('-')[0] === product);
+    return own === undefined ? undefined : productHomeOf(own, product, '');
+  }
 
   @Get()
   public async page(
@@ -95,6 +125,7 @@ export class PasskeysController {
         .send(
           passkeysPage({
             ...view,
+            backTo: this.backOf(view),
             passkeys: held.map((passkey) => ({
               id: passkey.id,
               name: passkey.name,

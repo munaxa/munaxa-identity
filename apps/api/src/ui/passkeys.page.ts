@@ -12,7 +12,7 @@
  */
 
 import { alert, pageCspWith, escapeHtml as escape, frame, type Language } from './layout.js';
-import { pageProduct, type Product } from './product.js';
+import { PRODUCT_NAMES, pageProduct, type Product } from './product.js';
 
 export const PASSKEY_SIGN_IN_OPTIONS_PATH = '/api/auth/passkey/options';
 export const PASSKEY_SIGN_IN_PATH = '/api/auth/passkey';
@@ -333,6 +333,7 @@ const PAGE_COPY = {
     signInAgain: 'Sign in again',
     unsupported: 'This browser cannot make passkeys. Add one from your phone or another browser.',
     back: 'Back',
+    backTo: (name: string) => `Back to ${name}`,
     removed: 'The passkey was removed.',
     addedNotice: 'Your passkey was added.',
     lastRequired:
@@ -361,6 +362,7 @@ const PAGE_COPY = {
     signInAgain: 'تسجيل الدخول مجددًا',
     unsupported: 'لا يستطيع هذا المتصفح إنشاء مفاتيح مرور. أضف واحدًا من هاتفك أو متصفح آخر.',
     back: 'رجوع',
+    backTo: (name: string) => `الرجوع إلى ${name}`,
     removed: 'أُزيل مفتاح المرور.',
     addedNotice: 'أُضيف مفتاح المرور.',
     lastRequired:
@@ -388,6 +390,8 @@ export const passkeysPage = (options: {
   readonly passwordOff: boolean;
   readonly notice?: 'removed' | 'added' | undefined;
   readonly error?: 'last-required' | 'not-found' | undefined;
+  /** The product's own address for "Back", when no page of the product's was given to return to. */
+  readonly backTo?: string | undefined;
 }): string => {
   const copy = PAGE_COPY[options.language];
   const product = pageProduct(options.product, options.returnTo);
@@ -450,7 +454,11 @@ export const passkeysPage = (options: {
     <div class="pk-state"><b>${escape(options.passwordOff ? copy.passwordOff : copy.passwordOn)}</b>${escape(
       options.passwordOff ? copy.passwordOffBody : copy.passwordOnBody,
     )}</div>
-    <a class="link" href="${escape(options.returnTo)}">${escape(copy.back)}</a>
+    <a class="${options.backTo === undefined ? 'link' : 'button secondary'}" href="${escape(options.backTo ?? options.returnTo)}">${escape(
+      options.backTo !== undefined && product !== undefined
+        ? copy.backTo(PRODUCT_NAMES[product])
+        : copy.back,
+    )}</a>
     ${passkeyScript()}`,
   });
 };
