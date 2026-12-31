@@ -468,6 +468,23 @@ describe('Work grants by introspection, not in the cookie (MW-012)', () => {
     }
   });
 
+  it('tells Work how many organisations the bearer belongs to, and only beside its grants', async () => {
+    const someone = await person();
+    await give(omit.security, someone.id, 'work-employee');
+    const result = await signIn(omit.auth, someone.email);
+    if (!result.ok) throw new Error('refused');
+
+    const asked = await introspectAccessToken(
+      omit.security,
+      result.access,
+      undefined,
+      introspectedProduct('munaxa-work'),
+    );
+    expect(asked).toMatchObject({ kind: 'answered', answer: { active: true, organisations: 1 } });
+    const plain = await introspectAccessToken(omit.security, result.access);
+    expect(plain.kind === 'answered' && 'organisations' in plain.answer).toBe(false);
+  });
+
   it('keeps other products’ grants in the token in omit mode, and everything in embed mode', () => {
     const grants = ['control:tenant:read', 'work:leave:read'];
     expect(tokenGrants(grants, 'omit')).toEqual(['control:tenant:read']);

@@ -48,7 +48,10 @@ import { introspectedProduct, type IntrospectedProduct } from './product-grants.
  * without a restart. The bearer learns its own grants, which the token used to carry in plain
  * base64; nothing about anybody else is reachable through it. The same answer carries the bearer's
  * own address and `email_verified` (Work walkthrough C-1): Work accepts an invitation only for a
- * checked address that matches it, and never reads an address from anywhere else.
+ * checked address that matches it, and never reads an address from anywhere else. And
+ * `organisations`: how many organisations the bearer's own account is an active member of, so the
+ * product offers "Switch organisation" only to somebody who has another one to switch to (owner, 31
+ * Dec 2026). A number about the bearer alone, never which organisations.
  *
  * **When Identity cannot tell.** A database or cache failure is `503` with `Retry-After`, never
  * `{ active: false }` and never `{ active: true }`. The caller must treat it as "not verified" and
@@ -107,6 +110,8 @@ export type IntrospectionAnswer =
        */
       readonly email?: string;
       readonly email_verified?: boolean;
+      /** With `grants`: how many organisations the bearer's own account is an active member of. */
+      readonly organisations?: number;
     }
   | { readonly active: false };
 
@@ -155,7 +160,7 @@ const INACTIVE: IntrospectionOutcome = { kind: 'answered', answer: { active: fal
  */
 export const introspectAccessToken = async (
   security: Pick<SecurityStack, 'tokens' | 'sessions' | 'directory'> &
-    Partial<Pick<SecurityStack, 'productGrants'>>,
+    Partial<Pick<SecurityStack, 'productGrants' | 'homes'>>,
   accessToken: string | undefined,
   limiter?: Pick<RateLimiter, 'check'>,
   product?: IntrospectedProduct,
@@ -190,6 +195,12 @@ export const introspectAccessToken = async (
   try {
     const grants = await security.productGrants.forProduct(tenantId, userId, product);
     const contact = await security.productGrants.contactOf(tenantId, userId);
+    const organisations =
+      security.homes === undefined
+        ? undefined
+        : (await security.homes.memberships(tenantId, userId)).filter(
+            (membership) => membership.status === 'active',
+          ).length;
     return {
       kind: 'answered',
       answer: {
@@ -198,6 +209,7 @@ export const introspectAccessToken = async (
         ...(contact === undefined
           ? {}
           : { email: contact.email, email_verified: contact.emailVerified }),
+        ...(organisations === undefined ? {} : { organisations }),
       },
     };
   } catch {
